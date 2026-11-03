@@ -734,27 +734,4 @@ final class ConversationSessionControllerTests: XCTestCase {
         XCTAssertTrue(controller.presentsConversation)
         XCTAssertNil(controller.modeSwitch)
     }
-
-    func testDefaultModeAppliesOnceOnExplicitOpenAndBusyKeepsTheMode() async throws {
-        let controller = makeController()
-        controller.start()
-        controller.handleClosed(.exited)
-        controller.noteExplicitOpen(preferred: .gui)
-        await settle()
-        XCTAssertTrue(switchCommands().isEmpty, "nothing is written before the native mode is known")
-        controller.handleControlReady(mode: "tui", running: false)
-        await settle()
-        let command = try XCTUnwrap(switchCommands().first)
-        XCTAssertEqual(command["force"] as? Bool, false, "the preference never forces")
-        var consent = 0
-        controller.onConsentNeeded = { _ in consent += 1 }
-        controller.handleEvent(event(["type": "response", "id": command["id"] as Any, "command": "switch_mode", "success": false,
-                                      "error": "当前任务正在运行", "data": ["mode": "tui", "busy": true]]))
-        await settle()
-        XCTAssertEqual(consent, 0, "an automatic switch never interrupts work")
-        XCTAssertEqual(controller.headerState().notice, "Pi 正在运行任务，已保持终端")
-        controller.handleControlReady(mode: "tui", running: false)
-        await settle()
-        XCTAssertEqual(switchCommands().count, 1, "the preference is applied once per explicit open")
-    }
 }

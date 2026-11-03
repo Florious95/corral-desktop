@@ -40,6 +40,8 @@ final class ConversationActionsController {
     var onTransition: (String, String?) -> Void = { _, _ in }
     var onNeedFreshView: () -> Void = {}
     var onNotice: (String) -> Void = { _ in }
+    /// The host relays Pi's own responses (a plain stream): a new session is confirmed without being named.
+    var nativeReceipts = false
     private(set) var panel: CorralSessionActionPanel?
     private(set) var activeAction: CorralActionID?
     private var opened: Context?
@@ -180,7 +182,11 @@ final class ConversationActionsController {
         }
         if request.command == "list_sessions" { acceptHistory(data); return true }
         if request.command == "fork_points" { acceptForkPoints(data, origin: request.origin); return true }
-        if request.changesSession {
+        if request.changesSession, nativeReceipts, request.command == "new_session" {
+            guard data["cancelled"] as? Bool == false else { fail("原生未确认是否已开始新会话，请核对会话"); return true }
+            clearPending()
+            finish("已开始新会话")
+        } else if request.changesSession {
             guard let target = data["session_id"] as? String, !target.isEmpty,
                   request.action == .history || target != request.origin.sessionID else { fail("原生会话身份未确认，未重置视口"); return true }
             pending?.target = target; pending?.draft = data["draft"] as? String

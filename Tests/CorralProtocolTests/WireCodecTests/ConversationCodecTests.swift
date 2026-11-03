@@ -53,11 +53,11 @@ final class ConversationCodecTests: XCTestCase {
         XCTAssertTrue(value.sourceOmitted)
         XCTAssertEqual(value.historySupport, "retained_window")
 
-        let legacy = try codec.decodeControlMessage(Data(#"{"v":1,"type":"conversation_ready","payload":{"ref":"r","stream":"s","head_seq":3,"mode":"tui","running":true}}"#.utf8))
-        XCTAssertEqual(legacy, .conversationControlReady(reference: try SessionReference("r"), mode: "tui", running: true),
-                       "a non-windowed ready opens only a mode-control lane; its replay is never adopted")
+        let legacy = try codec.decodeControlMessage(Data(#"{"v":1,"type":"conversation_ready","payload":{"ref":"r","stream":"s","head_seq":3,"reset":true,"history_truncated":true,"mode":"tui","running":true}}"#.utf8))
+        XCTAssertEqual(legacy, .conversationControlReady(reference: try SessionReference("r"), mode: "tui", running: true, stream: "s", reset: true, truncated: true),
+                       "a non-windowed ready names the plain stream it replays")
         let olderWorker = try codec.decodeControlMessage(Data(#"{"v":1,"type":"conversation_ready","payload":{"ref":"r","stream":"s","head_seq":3}}"#.utf8))
-        XCTAssertEqual(olderWorker, .conversationControlReady(reference: try SessionReference("r"), mode: "rpc", running: false))
+        XCTAssertEqual(olderWorker, .conversationControlReady(reference: try SessionReference("r"), mode: "rpc", running: false, stream: "s"))
 
         XCTAssertEqual(try codec.decodeControlMessage(Data(#"{"v":1,"type":"conversation_ready","payload":{"ref":"r","history_mode":"windowed","view_id":"v"}}"#.utf8)),
                        .conversationMalformed(reference: try SessionReference("r"), type: "conversation_ready"),
@@ -81,6 +81,10 @@ final class ConversationCodecTests: XCTestCase {
         guard case let .conversationEvent(raw) = event else { return XCTFail("\(event)") }
         let native = try object(raw.event)
         XCTAssertEqual(native["id"] as? String, "gs-1")
+        XCTAssertEqual(raw.seq, 0, "windowed events carry no stream seq")
+        let record = try codec.decodeControlMessage(Data(#"{"v":1,"type":"conversation_event","payload":{"ref":"r","seq":42,"ts":7,"event":{"type":"agent_start"}}}"#.utf8))
+        guard case let .conversationEvent(streamed) = record else { return XCTFail("\(record)") }
+        XCTAssertEqual(streamed.seq, 42)
 
         XCTAssertEqual(try codec.decodeControlMessage(Data(#"{"v":1,"type":"conversation_resync","payload":{"ref":"r","view_id":"v","source_epoch":"e","reason":"gap"}}"#.utf8)),
                        .conversationResync(reference: try SessionReference("r"), viewID: "v", sourceEpoch: "e", reason: "gap"))
@@ -102,6 +106,10 @@ final class ConversationCodecTests: XCTestCase {
         let control = try object(codec.encodeClientCommand(.conversationSubscribeControl(reference: ref)))
         XCTAssertEqual(control["type"] as? String, "conversation_subscribe")
         XCTAssertEqual(control["payload"] as? [String: String], ["ref": ref.rawValue], "no history_mode, stream or after_seq")
+        let resumed = try object(codec.encodeClientCommand(.conversationSubscribeControl(reference: ref, stream: "s1", afterSeq: 15)))
+        let resumedPayload = try XCTUnwrap(resumed["payload"] as? [String: Any])
+        XCTAssertEqual(resumedPayload["stream"] as? String, "s1"); XCTAssertEqual(resumedPayload["after_seq"] as? Int, 15)
+        XCTAssertNil(resumedPayload["history_mode"])
 
         let request = CreateAgentRequest(requestID: 9, workspace: "/w", anchorReference: ref, provider: "pi", name: "GUI Pi", bypass: false)
         let create = try object(codec.encodeClientCommand(.conversationCreate(request)))

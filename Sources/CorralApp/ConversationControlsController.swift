@@ -23,6 +23,8 @@ final class ConversationControlsController {
     private(set) var modelStatus = "点击刷新读取原生模型与思考选项"
     private(set) var commandStatus = ""
     private(set) var settingsPending = false
+    var modelsLoading: Bool { requests.values.contains { $0.kind == "get_available_models" } }
+    var levelsLoading: Bool { requests.values.contains { $0.kind == "get_available_thinking_levels" } }
     private var requests: [String: Request] = [:]
     private var catalogErrors: [String: String] = [:]
     private var timeouts: [String: Task<Void, Never>] = [:]
@@ -96,7 +98,7 @@ final class ConversationControlsController {
             models = rows.compactMap { row in
                 guard let id = row["id"] as? String, let provider = row["provider"] as? String,
                       Self.validToken(id), Self.validToken(provider), seen.insert(provider + "\u{1F}" + id).inserted else { return nil }
-                return CorralModelChoice(id: id, provider: provider, name: String((row["name"] as? String ?? id).prefix(160)))
+                return CorralModelChoice(id: id, provider: provider, name: String((row["name"] as? String ?? id).prefix(160)), reasoning: row["reasoning"] as? Bool ?? false)
             }
             modelStatus = models.isEmpty ? "原生未提供可用模型" : "选项来自当前原生会话"
         case "get_available_thinking_levels":

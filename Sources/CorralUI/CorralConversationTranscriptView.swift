@@ -147,12 +147,17 @@ public final class CorralConversationTranscriptView: NSView {
         return compact(previous) && compact(current) ? Self.groupedSpacing : Self.rowSpacing
     }
 
+    /// The centered reading column for a transcript `width` wide. The composer's input card sits on the same column.
+    static func readingColumn(width: CGFloat) -> (x: CGFloat, width: CGFloat) {
+        let side: CGFloat = width < 560 ? 16 : 28
+        let column = max(120, min(maximumColumn, width - side * 2))
+        return (floor((width - column) / 2), column)
+    }
+
     private func relayout(anchor: (String, CGFloat)?) {
         let width = scrollView.contentSize.width
         guard width > 0 else { return }
-        let side: CGFloat = width < 560 ? 16 : 28
-        columnWidth = max(120, min(Self.maximumColumn, width - side * 2))
-        columnX = floor((width - columnWidth) / 2)
+        (columnX, columnWidth) = Self.readingColumn(width: width)
         var y = Self.topInset
         let statusVisible = !rows.isEmpty && topStatus.isMeaningful
         topStatus.isHidden = !statusVisible
@@ -1217,6 +1222,7 @@ final class ToolHeaderView: NSView {
         case "running": "运行中"
         case "succeeded": "完成"
         case "failed": "失败"
+        case "interrupted": "已中断"
         case let other?: other
         case nil: "状态未知"
         }

@@ -1263,7 +1263,7 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
         window.close()
     }
 
-    func testColdStartRestoresListedSessionIntoDarkStageWhenActiveTabIsBlank() async throws {
+    func testColdStartRestoresListedSessionIntoBlankActiveTabWithTheStoredLightTheme() async throws {
         let supportDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("corral-native-cold-start-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: supportDirectory) }
@@ -1333,19 +1333,18 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
         let rendered = await waitUntil { self.visibleText(in: terminalView).contains("COLD-START-CONTENT") }
         XCTAssertTrue(rendered, "the restored session snapshot must mount and render in its SwiftTerm view")
 
-        let stageColor = try XCTUnwrap(coordinator.workspaceView.stageContainer.layer?.backgroundColor)
-        let stageNSColor = try XCTUnwrap(NSColor(cgColor: stageColor))
-        let stageRGB = try XCTUnwrap(stageNSColor.usingColorSpace(.deviceRGB))
-        XCTAssertEqual(Int((stageRGB.redComponent * 255).rounded()), 16)
-        XCTAssertEqual(Int((stageRGB.greenComponent * 255).rounded()), 17)
-        XCTAssertEqual(Int((stageRGB.blueComponent * 255).rounded()), 21)
+        // The stored light theme reaches the terminal stage and the terminal itself at launch, without a Settings round trip.
+        func rgb(_ color: NSColor?) -> [Int] {
+            guard let color = color?.usingColorSpace(.deviceRGB) else { return [] }
+            return [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
+        }
+        let light = [251, 250, 248]
+        XCTAssertEqual(rgb(coordinator.workspaceView.stageContainer.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))), light)
         let stageHost = try XCTUnwrap(coordinator.workspaceView.stageContainer.subviews.first { $0 is NativeTerminalStageView })
-        let stageHostColor = try XCTUnwrap(stageHost.layer?.backgroundColor)
-        let stageHostRGB = try XCTUnwrap(NSColor(cgColor: stageHostColor)?.usingColorSpace(.deviceRGB))
-        XCTAssertEqual(Int((stageHostRGB.redComponent * 255).rounded()), 16)
-        XCTAssertEqual(Int((stageHostRGB.greenComponent * 255).rounded()), 17)
-        XCTAssertEqual(Int((stageHostRGB.blueComponent * 255).rounded()), 21)
-        XCTAssertEqual(coordinator.workspaceView.stageContainer.appearance?.name, .darkAqua)
+        XCTAssertEqual(rgb(stageHost.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))), light)
+        XCTAssertEqual(coordinator.workspaceView.stageContainer.appearance?.name, .aqua)
+        XCTAssertEqual(stageHost.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), .aqua)
+        XCTAssertEqual(rgb(terminalView.nativeBackgroundColor), light)
 
         await coordinator.stop()
         window.close()

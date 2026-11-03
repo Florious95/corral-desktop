@@ -126,9 +126,12 @@ final class ConversationComposerTests: XCTestCase {
         let (window, pane) = mount()
         let composer = pane.composer
         var opens: [String] = [], sends = 0, picked: [String] = []
-        composer.onSlash = { opens.append("slash") }; composer.onShortcuts = { opens.append("shortcuts") }; composer.onAttach = { opens.append("attach") }
-        composer.slashButton.performClick(nil); composer.shortcutsButton.performClick(nil); composer.attachButton.performClick(nil)
-        XCTAssertEqual(opens, ["slash", "shortcuts", "attach"])
+        composer.onAttach = { opens.append("attach") }
+        composer.attachButton.performClick(nil)
+        XCTAssertEqual(opens, ["attach"])
+        let accessories = composer.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }.compactMap { $0.accessibilityIdentifier() }
+        XCTAssertFalse(accessories.contains("corral.composer.slash"), "typing / opens commands; the bar has no / button")
+        XCTAssertFalse(accessories.contains("corral.composer.shortcuts"), "no emoji quick-command button")
         composer.onSubmit = { sends += 1 }
         composer.onChooseSuggestion = { entry in picked.append(entry.id); composer.restoreDraft(entry.text); composer.setSuggestions([], title: "", visible: false) }
         composer.restoreDraft("/re")
@@ -164,5 +167,84 @@ final class ConversationComposerTests: XCTestCase {
         XCTAssertEqual(composer.editor.selectedRange(), NSRange(location: 2, length: 3))
         XCTAssertEqual(composer.draft, "draft A")
         XCTAssertTrue(composer.editor.undoManager?.canUndo == true)
+    }
+
+    func testInputCardSitsOnTheTranscriptReadingColumnAtAnyWidth() {
+        let (window, pane) = mount()
+        for width: CGFloat in [3000, 1200, 700, 420] {
+            window.setContentSize(NSSize(width: width, height: 480)); pane.frame.size = NSSize(width: width, height: 480)
+            pane.layoutSubtreeIfNeeded()
+            let column = CorralConversationTranscriptView.readingColumn(width: width)
+            let card = pane.composer.frame.insetBy(dx: CorralConversationComposer.cardInset, dy: 0)
+            XCTAssertEqual(card.minX, column.x, accuracy: 0.5, "card left edge on the column at \(width)")
+            XCTAssertEqual(card.width, column.width, accuracy: 0.5, "card as wide as the column at \(width)")
+            XCTAssertTrue(pane.composer.bounds.contains(pane.composer.actionButton.frame))
+            XCTAssertTrue(pane.composer.bounds.contains(pane.composer.attachButton.frame))
+        }
+        XCTAssertEqual(CorralConversationTranscriptView.readingColumn(width: 3000).width, CorralConversationTranscriptView.maximumColumn)
+    }
+
+    func testAttachButtonShowsHoverPressAndOpenPanelStates() {
+        let (_, pane) = mount()
+        let button = pane.composer.attachButton
+        let idle = button.layer?.backgroundColor
+        let crossing = { (type: NSEvent.EventType) in
+            NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+        }
+        button.mouseEntered(with: crossing(.mouseEntered))
+        let hover = button.layer?.backgroundColor
+        XCTAssertNotEqual(idle, hover, "hover fills the button")
+        button.isActive = true
+        XCTAssertNotEqual(button.layer?.backgroundColor, hover, "an open panel keeps the button lit")
+        XCTAssertEqual(button.contentTintColor, CorralAestheticTokens.accent)
+        button.isActive = false; button.mouseExited(with: crossing(.mouseExited))
+        XCTAssertEqual(button.layer?.backgroundColor, idle)
+    }
+
+    /// The shelf paints in Corral's theme colours, never the system cell's: a dark appearance around a light pane
+    /// used to draw every unselected command white on the light shelf.
+    func testCompletionRowsUseTheThemeWhateverAppearanceThePaneInherits() throws {
+        let previous = CorralAestheticTokens.themeMode
+        defer { CorralAestheticTokens.themeMode = previous }
+        for (theme, foreign) in [(CorralThemeMode.light, NSAppearance.Name.darkAqua), (.dark, .aqua)] {
+            CorralAestheticTokens.themeMode = theme
+            let (window, pane) = mount()
+            window.appearance = NSAppearance(named: foreign)
+            pane.refreshTheme()
+            let composer = pane.composer
+            composer.setSuggestions([.init(id: "clear", title: "/clear", detail: "Start a new session", text: "/clear "),
+                                     .init(id: "compact", title: "/compact", detail: "", text: "/compact ")], title: "Commands", visible: true)
+            pane.layoutSubtreeIfNeeded()
+            let table = try XCTUnwrap(composer.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTableView }
+                .first { $0.accessibilityIdentifier() == "corral.composer.suggestions" })
+            func colours(_ row: Int) -> (title: String, detail: String?) {
+                let label = table.view(atColumn: 0, row: row, makeIfNecessary: true)?.subviews.compactMap { $0 as? NSTextField }.first
+                let text = label?.attributedStringValue ?? NSAttributedString()
+                func hex(_ index: Int) -> String? {
+                    guard index < text.length, let colour = (text.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor)?.usingColorSpace(.sRGB) else { return nil }
+                    return String(format: "%02X%02X%02X%02X", Int(colour.redComponent * 255), Int(colour.greenComponent * 255), Int(colour.blueComponent * 255), Int(colour.alphaComponent * 255))
+                }
+                return (hex(0) ?? "none", text.string.contains("   ") ? hex(text.length - 1) : nil)
+            }
+            func hex(_ colour: NSColor) -> String {
+                let c = colour.usingColorSpace(.sRGB)!
+                return String(format: "%02X%02X%02X%02X", Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255), Int(c.alphaComponent * 255))
+            }
+            let text = hex(CorralAestheticTokens.text), selected = hex(CorralAestheticTokens.choiceSelectedForeground)
+            XCTAssertEqual(table.selectedRow, 0)
+            XCTAssertTrue(table.rowView(atRow: 0, makeIfNecessary: true) is CorralCompletionRowView)
+            XCTAssertEqual(colours(0).title, selected, "\(theme): the selected command uses the selected-choice foreground")
+            XCTAssertEqual(colours(0).detail, hex(CorralAestheticTokens.choiceSelectedForeground.withAlphaComponent(0.72)))
+            XCTAssertEqual(colours(1).title, text, "\(theme): an unselected command uses the theme's primary text")
+            let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                        context: nil, characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125)!
+            composer.editor.keyDown(with: down)
+            XCTAssertEqual(table.selectedRow, 1)
+            XCTAssertEqual(colours(0).title, text, "\(theme): leaving a row restores the primary text")
+            XCTAssertEqual(colours(0).detail, hex(CorralAestheticTokens.textSecondary), "\(theme): descriptions use the secondary text")
+            XCTAssertEqual(colours(1).title, selected)
+            let heading = composer.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Commands" }
+            XCTAssertEqual(heading?.textColor.map(hex), hex(CorralAestheticTokens.textSecondary))
+        }
     }
 }

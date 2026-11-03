@@ -47,7 +47,7 @@ public struct CorralSettingsValues: Equatable, Sendable {
     public var fontSize: Double
     public var directoryTracking: Bool
     public var piOpenMode: PiOpenMode
-    public init(theme: CorralThemeMode = .system, fontFamily: String = "Cascadia Code, Consolas, Fira Code, JetBrains Mono, Menlo, Monaco, monospace", fontSize: Double = 13, directoryTracking: Bool = false, piOpenMode: PiOpenMode = .gui) {
+    public init(theme: CorralThemeMode = .system, fontFamily: String = "Cascadia Code, Consolas, Fira Code, JetBrains Mono, Menlo, Monaco, monospace", fontSize: Double = 13, directoryTracking: Bool = false, piOpenMode: PiOpenMode = .tui) {
         self.theme = theme; self.fontFamily = fontFamily; self.fontSize = min(24, max(10, fontSize)); self.directoryTracking = directoryTracking; self.piOpenMode = piOpenMode
     }
 }
@@ -650,11 +650,11 @@ public final class SettingsDialogViewController: CorralDialogViewController {
         let trackingHint = label("切换 Agent 时，自动定位并展开左侧目录。", size: 11, color: CorralAestheticTokens.textSecondary)
         directoryTrackingSwitch.target = self; directoryTrackingSwitch.action = #selector(trackingChanged); directoryTrackingSwitch.setAccessibilityIdentifier("corral.settings.tracking")
         let piModeTitle = label("Pi 默认打开模式", size: 13, weight: .semibold, color: CorralAestheticTokens.text)
-        let piModeHint = label("新建或打开空闲的受管理 Pi 时使用", size: 11, color: CorralAestheticTokens.textSecondary)
+        let piModeHint = label("新建受管理 Pi 时使用", size: 11, color: CorralAestheticTokens.textSecondary)
         piModeHint.lineBreakMode = .byTruncatingTail
-        piModeHint.toolTip = "新建 Pi，或在 Pi 空闲时打开它的视口，会使用这里的模式；运行中的会话保持当前模式，保存设置不会切换已打开的会话。"
+        piModeHint.toolTip = "新建 Pi 时使用这里的模式；选中或打开已有会话不会切换它的模式，只有视口顶栏的切换器或操作菜单会切换。"
         piModeHint.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        piOpenModeControl.onSelect = { [weak self] id in self?.setPiOpenMode(PiOpenMode(rawValue: id) ?? .gui) }
+        piOpenModeControl.onSelect = { [weak self] id in self?.setPiOpenMode(PiOpenMode(rawValue: id) ?? .tui) }
         piOpenModeControl.setContentHuggingPriority(.required, for: .horizontal)
         piOpenModeControl.setContentCompressionResistancePriority(.required, for: .horizontal)
         let workspaceDivider = NSView(); workspaceDivider.wantsLayer = true; workspaceDivider.layer?.backgroundColor = CorralAestheticTokens.border.cgColor

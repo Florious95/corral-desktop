@@ -80,23 +80,8 @@ final class BundledRuntimeTests: XCTestCase {
     }
 
     func testAnExistingListenerIsReusedWithoutCreatingAnOwnedServiceOrToken() async throws {
-        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
-        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        let (descriptor, port) = privateListener()
         defer { Darwin.close(descriptor) }
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let bound = withUnsafeMutablePointer(to: &address) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(descriptor, $0, length) == 0 && getsockname(descriptor, $0, &length) == 0
-            }
-        }
-        XCTAssertTrue(bound)
-        XCTAssertEqual(listen(descriptor, 2), 0)
-        let port = Int(UInt16(bigEndian: address.sin_port))
-        XCTAssertNotEqual(port, 9900)
         let root = try root()
         defer { try? FileManager.default.removeItem(at: root) }
         let resources = try fixture(root.appendingPathComponent("resources"), version: "one")
@@ -110,6 +95,78 @@ final class BundledRuntimeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/LaunchAgents").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Application Support/agentmirror").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: support.appendingPathComponent("runtime/service-owner.json").path))
+    }
+
+    func testAssuranceAdoptsAListeningPortWithoutStartingOrOwningAnything() async throws {
+        let (descriptor, port) = privateListener()
+        defer { Darwin.close(descriptor) }
+        let root = try root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("home"), support = root.appendingPathComponent("support")
+        let assurance = LocalServiceAssurance(bundledRuntime: nil, home: home, support: support, port: port, siblingRuntime: nil)
+        let outcome = await assurance.ensure()
+        XCTAssertEqual(outcome, .ready)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.path), "No LaunchAgent, no state dir, no Pi probe")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: support.path), "No install, no ownership record")
+    }
+
+    func testAssuranceNeverStartsAnUnverifiedRuntimeAndExplainsOnlyAfterItsBudget() async throws {
+        let (free, port) = privateListener()
+        Darwin.close(free)
+        let root = try root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appendingPathComponent("home"), support = root.appendingPathComponent("support")
+        let tampered = try fixture(support.appendingPathComponent("runtime/tampered"), version: "one")
+        try Data("tampered".utf8).write(to: tampered.appendingPathComponent("agentmirrord"))
+        XCTAssertThrowsError(try BundledRuntime.verify(tampered))
+        let assurance = LocalServiceAssurance(bundledRuntime: nil, home: home, support: support, port: port,
+                                              budget: .milliseconds(300), siblingRuntime: nil)
+        let started = ContinuousClock.now
+        let outcome = await assurance.ensure()
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(300), "Nothing is reported while the port may still come up")
+        guard case let .unavailable(message, _) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertTrue(message.contains("运行时"))
+        XCTAssertFalse(message.contains("NSURLErrorDomain"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.path), "An unverified binary is never registered or run")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: support.appendingPathComponent("runtime/service-owner.json").path))
+    }
+
+    func testAssuranceAttachesToADaemonThatComesUpWithinTheBudget() async throws {
+        let (free, port) = privateListener()
+        Darwin.close(free)
+        let root = try root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assurance = LocalServiceAssurance(bundledRuntime: nil, home: root.appendingPathComponent("home"),
+                                              support: root.appendingPathComponent("support"), port: port,
+                                              budget: .seconds(5), siblingRuntime: nil)
+        let pending = Task { await assurance.ensure() }
+        try await Task.sleep(for: .milliseconds(300))
+        let (late, _) = privateListener(port: port)
+        defer { Darwin.close(late) }
+        let outcome = await pending.value
+        XCTAssertEqual(outcome, .ready)
+    }
+
+    /// A loopback listener on `port`, or on a free one; never the production 9900.
+    private func privateListener(port: Int = 0) -> (descriptor: Int32, port: Int) {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(port).bigEndian
+        address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(descriptor, $0, length) == 0 && getsockname(descriptor, $0, &length) == 0
+            }
+        }
+        XCTAssertTrue(bound)
+        XCTAssertEqual(Darwin.listen(descriptor, 2), 0)
+        let actual = Int(UInt16(bigEndian: address.sin_port))
+        XCTAssertNotEqual(actual, 9900)
+        return (descriptor, actual)
     }
 
     private func root() throws -> URL {

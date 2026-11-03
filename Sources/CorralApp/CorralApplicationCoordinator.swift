@@ -62,6 +62,8 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
     public private(set) var lastConnectionError: String?
     public private(set) var discardedAutoReplyByteCount = 0
     private(set) var devicesCardPanel: CorralAnchoredCardPanel?
+    /// Set by the interactive app only; nil keeps every dial as is (tests, explicit endpoints, acceptance).
+    var localServiceAssurance: LocalServiceAssurance?
 
     private struct TabPresentation {
         let title: String
@@ -286,8 +288,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
     private var pointerMotionGate: PointerMotionGate?
     private var pointerMotionGateGeneration = 0
     public private(set) var pointerMotionStatistics = PointerMotionStatistics()
-    // Keep the legacy dark terminal until a preference or system appearance change is applied.
-    private var hasAppliedTerminalThemePreference = false
 
     public init(
         deviceRepository: any DeviceRepositoryProtocol,
@@ -357,7 +357,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         applyPreferences(initialUserPreferences)
         workspaceView.onEffectiveAppearanceChanged = { [weak self] in
             guard let self else { return }
-            self.hasAppliedTerminalThemePreference = true
             self.applyTerminalStageAppearance()
             let isDark = self.isDarkTerminalTheme
             for (_, view) in self.terminalRegistry.allViews { view.applyTerminalTheme(isDark: isDark) }
@@ -489,12 +488,22 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             }
             cachedDevices = devices
             updateSidebar(devices: devices)
-            guard let configuration = try await connectionConfiguration(devices: devices, localToken: localToken) else {
-                await writeTelemetry()
-                return
+            // A down local daemon is started before the first dial, and before its token is read. If it does
+            // not come up, its own notice has said why; the quiet per-host pass below still retries it.
+            var localServiceReady = true
+            if localServiceAssurance != nil, let startupHost = primaryDevice(in: devices), Self.isLocalService(startupHost.endpoint) {
+                localServiceReady = await assureLocalService(announce: true)
+                // The daemon's file is its credential; one started just now wrote it after the discovery above.
+                localToken = LocalDaemonTokenDiscovery.fileToken(environment: environment) ?? localToken
             }
-            try await connect(configuration: configuration)
-            primaryDeviceID = configuration.deviceID
+            if localServiceReady {
+                guard let configuration = try await connectionConfiguration(devices: devices, localToken: localToken) else {
+                    await writeTelemetry()
+                    return
+                }
+                try await connect(configuration: configuration)
+                primaryDeviceID = configuration.deviceID
+            }
             await writeTelemetry()
         } catch {
             lastConnectionError = String(describing: error)
@@ -552,7 +561,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             guard let self else { return }
             if let tabID {
                 await self.focusWorkspacePane(sessionID, in: tabID)
-                self.noteExplicitOpen(key)
             } else {
                 await self.openSession(key, gesture: .singleClick)
             }
@@ -597,7 +605,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             }
             _ = try await workspaceStore.smartOpenSession(descriptor, gesture: gesture)
             await applyWorkspaceState(await workspaceStore.snapshot())
-            noteExplicitOpen(key)
             if targetTabWasStale {
                 lastConnectionError = "The requested workspace Tab no longer exists; opened in the active Tab."
                 showToast("目标标签页已失效，会话已在当前标签页打开", kind: .warning)
@@ -711,7 +718,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
 
     public func updateUserPreferences(_ preferences: UserPreferences) async throws {
         let stored = try await userPreferencesStore.update(preferences)
-        hasAppliedTerminalThemePreference = true
         applyPreferences(stored)
         await writeTelemetry()
     }
@@ -739,13 +745,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         }
     }
 
-    private var terminalAppearanceOverride: NSAppearance? {
-        guard hasAppliedTerminalThemePreference else { return NSAppearance(named: .darkAqua) }
-        return workspaceAppearanceOverride
-    }
-
     private var isDarkTerminalTheme: Bool {
-        guard hasAppliedTerminalThemePreference else { return true }
         switch userPreferences.theme {
         case .dark: return true
         case .light: return false
@@ -761,10 +761,10 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
 
     private func applyTerminalStageAppearance() {
         let background = terminalStageBackground.cgColor
-        workspaceView.stageContainer.appearance = terminalAppearanceOverride
+        workspaceView.stageContainer.appearance = workspaceAppearanceOverride
         workspaceView.stageContainer.wantsLayer = true
         workspaceView.stageContainer.layer?.backgroundColor = background
-        terminalStageView.appearance = terminalAppearanceOverride
+        terminalStageView.appearance = workspaceAppearanceOverride
         terminalStageView.wantsLayer = true
         terminalStageView.layer?.backgroundColor = background
     }
@@ -1572,7 +1572,14 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
 
     private func connectDevice(_ id: DeviceID, redial: Bool = false, announceFailure: Bool, announceSuccess: Bool = false) async {
         guard let device = cachedDevices.first(where: { $0.id == id }) else { return }
-        if !redial, let live = deviceLinks[id], live.connected || live.pendingConnects > 0 { return }
+        func alreadyDialed() -> Bool { !redial && deviceLinks[id].map { $0.connected || $0.pendingConnects > 0 } == true }
+        if alreadyDialed() { return }
+        if Self.isLocalService(device.endpoint) {
+            guard await assureLocalService(announce: announceFailure) else { return }
+            // The wait can outlast a deselection, a deletion or another dial of this host; the newer intent wins.
+            guard !alreadyDialed(), cachedDevices.contains(where: { $0.id == id }),
+                  !hasDeviceSelectionFilter || selectedDeviceIDs.contains(id) else { return }
+        }
         do {
             guard let token = try await credentialForDevice(device), !token.isEmpty else {
                 throw SessionLinkFailure.protocolViolation("device credential is unavailable")
@@ -1589,6 +1596,34 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             updateSidebar(devices: cachedDevices)
             if announceFailure { showToast("连接设备失败：\(device.name)：\(error)", kind: .error) }
         }
+    }
+
+    /// Leaves the local daemon accepting before a dial to it. Nothing red is shown while it starts; only a
+    /// budget that runs out produces one actionable line, never the raw connection-refused error.
+    private func assureLocalService(announce: Bool) async -> Bool {
+        guard let localServiceAssurance else { return true }
+        // Adopting a live daemon is instant; only a real start lasts long enough to show this.
+        let notice = announce ? Task { @MainActor [weak self] in
+            try await Task.sleep(for: .seconds(1))
+            self?.showToast("正在启动本机服务…", kind: .info)
+        } : nil
+        let outcome = await localServiceAssurance.ensure()
+        notice?.cancel()
+        guard case let .unavailable(message, detail) = outcome else { return true }
+        lastConnectionError = "\(message) (\(detail))"
+        if announce { showToast(message, kind: .warning) }
+        return false
+    }
+
+    /// Only the local daemon's own loopback port can be started from here.
+    private static func isLocalService(_ endpoint: ApprovedEndpoint) -> Bool {
+        ApprovedEndpoint.route(forHost: endpoint.host) == .loopback && endpoint.port == LocalDaemonTokenDiscovery.endpoint.port
+    }
+
+    /// The host a startup dial goes to: the one selected host, else the first saved one.
+    private func primaryDevice(in devices: [DeviceRecord]) -> DeviceRecord? {
+        let selected = selectedDeviceIDs.count == 1 ? selectedDeviceIDs.first : nil
+        return devices.first(where: { $0.id == selected }) ?? devices.first
     }
 
     /// The host whose link answers app-wide questions (launchers, route): the visible pane's host,
@@ -1975,8 +2010,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             endpoint = try ApprovedEndpoint(url: url)
             device = devices.first { $0.endpoint == endpoint }
         } else {
-            let selected = selectedDeviceIDs.count == 1 ? selectedDeviceIDs.first : nil
-            guard let stored = devices.first(where: { $0.id == selected }) ?? devices.first else { return nil }
+            guard let stored = primaryDevice(in: devices) else { return nil }
             device = stored
             endpoint = stored.endpoint
         }
@@ -2227,8 +2261,9 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
                 await writeTelemetry()
             case let .conversationReady(ready):
                 conversationController(for: ready.reference, origin: envelope.origin)?.handleReady(ready)
-            case let .conversationControlReady(reference, mode, running):
-                conversationController(for: reference, origin: envelope.origin)?.handleControlReady(mode: mode, running: running)
+            case let .conversationControlReady(reference, mode, running, stream, reset, truncated):
+                conversationController(for: reference, origin: envelope.origin)?.handleControlReady(mode: mode, running: running, stream: stream,
+                                                                                                    reset: reset, truncated: truncated)
             case let .conversationCreated(created):
                 let result = CreateAgentResult(requestID: created.requestID, ok: created.ok, reference: created.reference, name: created.name,
                                                naming: created.ok ? .tmux : nil, reason: created.reason.flatMap(CreateAgentFailureReason.init(rawValue:)))
@@ -2398,11 +2433,20 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
 
     // MARK: Structured conversations
 
-    /// GUI frames are used only when this host's epoch auth_ack echoed both conversation capabilities.
+    /// GUI frames are used once this host's epoch auth_ack echoed `conversation_v1`, as the Android client does.
     private func conversationEnabled(on device: DeviceLink) -> Bool {
+        negotiatedConversation(on: device)?.contains(ConversationCapability.conversation) == true
+    }
+
+    /// Windowed history is an optional extension; without it each pane projects its plain native stream.
+    private func conversationWindowed(on device: DeviceLink) -> Bool {
+        negotiatedConversation(on: device)?.contains(ConversationCapability.window) == true
+    }
+
+    private func negotiatedConversation(on device: DeviceLink) -> Set<String>? {
         guard let connection = device.connection, let negotiated = device.conversationCapabilities,
-              negotiated.epoch == connection.connectionEpoch else { return false }
-        return ConversationCapability.offered.allSatisfy(negotiated.values.contains)
+              negotiated.epoch == connection.connectionEpoch else { return nil }
+        return negotiated.values
     }
 
     private func presentsConversation(_ key: SessionKey) -> Bool {
@@ -2440,6 +2484,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
                 continue
             }
             let controller = ConversationSessionController(key: key, connectionEpoch: connection.connectionEpoch, promptDefaults: promptDefaults)
+            controller.windowed = conversationWindowed(on: device)
             controller.title = sessions[key]?.descriptor.name ?? key.reference.rawValue
             controller.provider = sessions[key]?.descriptor.provider
             controller.restoreDraft(conversationDrafts[key]?[""] ?? .init())
@@ -2455,9 +2500,9 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             controller.upload = { [weak self, weak controller] file in
                 guard let self, let controller, let device = self.deviceLinks[key.deviceID], device.connected, controller.controlReady,
                       let token = device.configuration?.token else { throw ConversationUploadFailure("unavailable") }
-                let epoch = controller.connectionEpoch, sid = controller.ready?.sessionID
+                let epoch = controller.connectionEpoch, sid = controller.sessionID
                 guard let route = await device.link.activeEndpoint(), self.deviceLinks[key.deviceID]?.connection?.connectionEpoch == epoch,
-                      controller.ready?.sessionID == sid else { throw ConversationUploadFailure("stale_session") }
+                      controller.sessionID == sid else { throw ConversationUploadFailure("stale_session") }
                 return try await self.conversationUploadClient.upload(file: file, route: route, token: token)
             }
             controller.exportDownload = { [weak self, weak controller] sid in
@@ -2523,12 +2568,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         dialog.present(over: windowController.window)
     }
 
-    /// An explicit open applies the Pi default open mode once, only to a managed pane that is idle.
-    private func noteExplicitOpen(_ key: SessionKey) {
-        let preferred: CorralViewportHeaderState.Mode = userPreferences.piOpenMode == .gui ? .gui : .tui
-        conversations[key]?.noteExplicitOpen(preferred: preferred)
-    }
-
     private func rebindConversations(on device: DeviceLink) {
         guard let connection = device.connection else { return }
         let hosted = conversations.filter { $0.key.deviceID == device.deviceID }
@@ -2539,7 +2578,8 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             }
             return
         }
-        for controller in hosted.values { controller.rebind(to: connection.connectionEpoch) }
+        let windowed = conversationWindowed(on: device)
+        for controller in hosted.values { controller.windowed = windowed; controller.rebind(to: connection.connectionEpoch) }
     }
 
     private func scheduleSubscriptionUpdate() {
