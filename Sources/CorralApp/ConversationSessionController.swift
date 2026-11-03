@@ -104,6 +104,8 @@ final class ConversationSessionController {
     var windowed = true
     private(set) var projection = ConversationStreamProjection()
     private(set) var nativeMode: NativeMode = .unknown
+    // Host state alone never authorizes replacing the terminal viewport.
+    private var guiSelected = false
     /// Core proved this pane is a managed structured agent (a windowed or control ready arrived).
     private(set) var managed = false
     /// Neither lane can attach: the pane is not (or no longer) a managed agent; plain terminal.
@@ -216,7 +218,7 @@ final class ConversationSessionController {
     }
 
     /// Whether this pane should currently show the structured view instead of the terminal.
-    var presentsConversation: Bool { !unavailable && nativeMode != .tui }
+    var presentsConversation: Bool { guiSelected && !unavailable && nativeMode == .rpc }
     /// The native session this pane shows: the windowed ready's, or Pi's own `get_state` on a plain stream.
     var sessionID: String? { ready?.sessionID ?? (windowed ? nil : nativeState.sessionID) }
     /// Managed panes (and panes still being identified) carry the viewport header in either presentation.
@@ -227,7 +229,7 @@ final class ConversationSessionController {
         mutationRefreshPending = false
         retiredViewID = nil
         phase = .subscribing
-        lane = windowed ? .windowed : .control
+        lane = windowed && guiSelected ? .windowed : .control
         operations.nativeReceipts = !windowed
         publish()
         subscribe(lane)
@@ -316,7 +318,11 @@ final class ConversationSessionController {
         unavailable = false
         controlProbeAttempted = false
         nativeMode = value.mode == "tui" ? .tui : .rpc
-        if modeSwitch?.target == .gui { finishSwitch(notice: nil) }
+        if nativeMode == .tui { guiSelected = false }
+        if modeSwitch?.target == .gui {
+            guiSelected = nativeMode == .rpc
+            finishSwitch(notice: nil)
+        }
         ready = value
         transcript = ConversationTranscript(ready: value)
         buffered.removeAll()
@@ -367,11 +373,14 @@ final class ConversationSessionController {
                 publish()
                 return
             }
-            // Not a TUI after all: the structured view belongs on the windowed lane.
+            if modeSwitch?.target == .gui { guiSelected = true }
+            // An RPC worker does not imply that this client selected its GUI.
+            if guiSelected { subscribe(.windowed) }
+            publish()
             onPresentationChange()
-            subscribe(.windowed)
             return
         }
+        guiSelected = false
         if let pending = modeSwitch {
             if pending.target == .tui { finishSwitch(notice: nil) }
             else if pending.commandID == nil { sendSwitch() }
@@ -394,6 +403,8 @@ final class ConversationSessionController {
         mutationRefreshPending = false
         let confirmed: NativeMode = mode == "tui" ? .tui : .rpc
         nativeMode = confirmed
+        if confirmed == .tui { guiSelected = false }
+        else if modeSwitch?.target == .gui { guiSelected = true }
         phase = .ready
         liveState = ConversationLiveState(running: running, queued: projection.queued, mode: mode)
         if let target = modeSwitch?.target, modeSwitch?.awaitingConsent == false, (target == .tui) == (confirmed == .tui) { finishSwitch(notice: nil) }
@@ -563,8 +574,15 @@ final class ConversationSessionController {
             showNotice("请等待发送或停止确认，再切换模式", tone: .warning)
             return
         }
-        let current: CorralViewportHeaderState.Mode = nativeMode == .tui ? .tui : .gui
+        let current: CorralViewportHeaderState.Mode = presentsConversation ? .gui : .tui
         guard target != current else { return }
+        if target == .gui, nativeMode == .rpc {
+            guiSelected = true
+            if windowed, lane == .control { subscribe(.windowed) }
+            publish()
+            onPresentationChange()
+            return
+        }
         // Each direction needs its own attached lane; otherwise nothing is written. A plain stream serves both.
         let attached = !windowed || target == .gui ? (lane == .control && phase == .ready) : (lane == .windowed && transcript != nil)
         guard attached else {
@@ -593,7 +611,7 @@ final class ConversationSessionController {
         guard modeSwitch?.awaitingConsent == true else { return }
         finishSwitch(notice: nil)
         // The refusal left only the control lane attached to a still-running RPC Pi; resume the live view.
-        if windowed, lane == .control, nativeMode == .rpc { subscribe(.windowed) }
+        if guiSelected, windowed, lane == .control, nativeMode == .rpc { subscribe(.windowed) }
     }
 
     private func sendSwitch() {
@@ -626,6 +644,7 @@ final class ConversationSessionController {
             let confirmed: NativeMode = (data?["mode"] as? String ?? (pending.target == .tui ? "tui" : "rpc")) == "tui" ? .tui : .rpc
             if confirmed != nativeMode { invalidateControls(); closeUsage(); invalidateInput(); operations.invalidate("显示模式已改变，操作结果未确认") }
             nativeMode = confirmed
+            guiSelected = confirmed == .rpc && pending.target == .gui
             finishSwitch(notice: nil)
             onPresentationChange()
             return
@@ -637,6 +656,7 @@ final class ConversationSessionController {
                 subscribe(.control)
             } else {
                 nativeMode = .rpc
+                guiSelected = true
                 // worker_mode usually arrives first and already moved to the windowed lane.
                 if lane == .control { subscribe(.windowed) }
             }
@@ -660,8 +680,10 @@ final class ConversationSessionController {
         guard confirmed != nativeMode || modeSwitch != nil else { return }
         if confirmed != nativeMode { invalidateControls(); closeUsage(); invalidateInput(); operations.invalidate("显示模式已改变，操作结果未确认") }
         nativeMode = confirmed
-        if confirmed == .rpc, lane == .control, windowed {
-            // Another client (or our own control-lane switch) brought the pane back to RPC.
+        if confirmed == .tui { guiSelected = false }
+        else if modeSwitch?.target == .gui { guiSelected = true }
+        if guiSelected, confirmed == .rpc, lane == .control, windowed {
+            // Only an explicit local GUI choice may attach the structured view.
             subscribe(.windowed)
         } else if confirmed == .tui, modeSwitch?.target == .tui {
             finishSwitch(notice: nil)
@@ -1238,7 +1260,7 @@ final class ConversationSessionController {
 
     private func actionContext() -> CorralActionContext {
         CorralActionContext(ready: managed && !unavailable && phase == .ready,
-                            mode: nativeMode == .tui ? .tui : .gui, running: liveState?.running,
+                            mode: presentsConversation ? .gui : .tui, running: liveState?.running,
                             switching: modeSwitch != nil, implemented: Set(actions.map { $0.spec.presentation }),
                             operationPending: operations.isBusy || pendingPrompt != nil || pendingAbort != nil || controls.settingsPending)
     }
@@ -1259,7 +1281,7 @@ final class ConversationSessionController {
         return action.perform(in: actionContext()) { presentation in
             switch presentation {
             case .metricsPanel: openUsage()
-            case .modeSwitch: requestSwitch(to: nativeMode == .tui ? .gui : .tui)
+            case .modeSwitch: requestSwitch(to: presentsConversation ? .tui : .gui)
             default: operations.open(id)
             }
         }
@@ -1405,7 +1427,7 @@ final class ConversationSessionController {
         let ready = managed && (lane == .control ? phase == .ready : transcript != nil)
         return CorralViewportHeaderState(
             title: pane.title, provider: provider, modelLabel: pane.modelLabel, phase: pane.phase, running: pane.running, queued: pane.queued,
-            mode: nativeMode == .tui ? .tui : .gui, pendingMode: modeSwitch.flatMap { $0.awaitingConsent ? nil : $0.target },
+            mode: presentsConversation ? .gui : .tui, pendingMode: modeSwitch.flatMap { $0.awaitingConsent ? nil : $0.target },
             canSwitch: managed ? ready && modeSwitch?.awaitingConsent != true : nil,
             switchHint: ready ? nil : "会话尚未就绪",
             notice: notice?.text, noticeTone: notice?.tone ?? .info, hasActions: managed && !unavailable)

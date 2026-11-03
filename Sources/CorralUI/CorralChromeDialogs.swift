@@ -561,9 +561,6 @@ public final class SettingsDialogViewController: CorralDialogViewController {
     public let fontSizeDecrementButton = NSButton(title: "−", target: nil, action: nil)
     public let fontSizeIncrementButton = NSButton(title: "+", target: nil, action: nil)
     public let directoryTrackingSwitch = NSSwitch()
-    public let piOpenModeControl = CorralSegmentedControl(segments: [
-        .init(id: PiOpenMode.gui.rawValue, title: "原生 GUI", icon: .message), .init(id: PiOpenMode.tui.rawValue, title: "终端 TUI", icon: .terminal)
-    ], size: .compact, identifier: "corral.settings.pi-open-mode")
     public private(set) var fontPreviewLabel: NSTextField?
     private let previewSizeCaption = NSTextField(labelWithString: "")
     private let bodyScroll = NSScrollView()
@@ -649,18 +646,14 @@ public final class SettingsDialogViewController: CorralDialogViewController {
         let trackingTitle = label("目录跟踪", size: 13, weight: .semibold, color: CorralAestheticTokens.text)
         let trackingHint = label("切换 Agent 时，自动定位并展开左侧目录。", size: 11, color: CorralAestheticTokens.textSecondary)
         directoryTrackingSwitch.target = self; directoryTrackingSwitch.action = #selector(trackingChanged); directoryTrackingSwitch.setAccessibilityIdentifier("corral.settings.tracking")
-        let piModeTitle = label("Pi 默认打开模式", size: 13, weight: .semibold, color: CorralAestheticTokens.text)
-        let piModeHint = label("新建受管理 Pi 时使用", size: 11, color: CorralAestheticTokens.textSecondary)
-        piModeHint.lineBreakMode = .byTruncatingTail
-        piModeHint.toolTip = "新建 Pi 时使用这里的模式；选中或打开已有会话不会切换它的模式，只有视口顶栏的切换器或操作菜单会切换。"
-        piModeHint.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        piOpenModeControl.onSelect = { [weak self] id in self?.setPiOpenMode(PiOpenMode(rawValue: id) ?? .tui) }
-        piOpenModeControl.setContentHuggingPriority(.required, for: .horizontal)
-        piOpenModeControl.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let piModeTitle = label("会话打开方式", size: 13, weight: .semibold, color: CorralAestheticTokens.text)
+        let piModeHint = label("默认使用终端 TUI；仅在视口顶栏或菜单中手动切换 GUI。", size: 11, color: CorralAestheticTokens.textSecondary)
+        piModeHint.lineBreakMode = .byWordWrapping
+        piModeHint.maximumNumberOfLines = 2
         let workspaceDivider = NSView(); workspaceDivider.wantsLayer = true; workspaceDivider.layer?.backgroundColor = CorralAestheticTokens.border.cgColor
         workspaceDivider.heightAnchor.constraint(equalToConstant: 1).isActive = true
         let trackingCard = card([horizontal([vertical([trackingTitle, trackingHint], spacing: 4), spacer(), directoryTrackingSwitch]), workspaceDivider,
-                                 horizontal([vertical([piModeTitle, piModeHint], spacing: 4), spacer(), piOpenModeControl], spacing: 16)], spacing: [12, 12])
+                                 vertical([piModeTitle, piModeHint], spacing: 4)], spacing: [12, 12])
 
         let body = vertical([section("界面外观", themeCard), section("终端外观", typographyCard), section("工作区行为", trackingCard)], spacing: 12)
         // The cards scroll inside the dialog when the window is shorter than the settings, so the footer stays reachable.
@@ -728,7 +721,6 @@ public final class SettingsDialogViewController: CorralDialogViewController {
     public func setFontSize(_ size: Double) { values.fontSize = min(24, max(10, size.rounded())); syncControls(); apply() }
     public func setDirectoryTracking(_ enabled: Bool) { values.directoryTracking = enabled; syncControls(); apply() }
     /// Saving only changes what new and idle-opened Pi sessions use; running sessions are never switched in bulk.
-    public func setPiOpenMode(_ mode: PiOpenMode) { values.piOpenMode = mode; syncControls(); apply() }
 
     public static func primaryFamily(_ stack: String) -> String {
         (stack.split(separator: ",", maxSplits: 1).first.map(String.init) ?? stack).trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
@@ -772,7 +764,6 @@ public final class SettingsDialogViewController: CorralDialogViewController {
         fontSizeDecrementButton.isEnabled = values.fontSize > 10; fontSizeIncrementButton.isEnabled = values.fontSize < 24
         previewSizeCaption.stringValue = "\(Int(values.fontSize)) px"
         directoryTrackingSwitch.state = values.directoryTracking ? .on : .off
-        piOpenModeControl.selectedID = values.piOpenMode.rawValue
         let previewFont = NSFont(name: Self.primaryFamily(values.fontFamily), size: CGFloat(values.fontSize)) ?? .monospacedSystemFont(ofSize: values.fontSize, weight: .regular)
         let sample = NSMutableAttributedString(string: "❯ ", attributes: [.foregroundColor: CorralAestheticTokens.success, .font: previewFont])
         sample.append(NSAttributedString(string: "Aa Bb 012345 · 清晰可见", attributes: [.foregroundColor: CorralAestheticTokens.previewForeground, .font: previewFont]))

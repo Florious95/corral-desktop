@@ -6,7 +6,7 @@ public enum ThemePreference: String, Codable, Sendable {
     case system
 }
 
-/// How Corral opens managed Pi sessions: the native structured GUI or Pi's own terminal TUI.
+/// Legacy preference retained for file compatibility; opening/creating sessions always defaults to TUI.
 public enum PiOpenMode: String, Codable, Sendable {
     case gui
     case tui

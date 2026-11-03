@@ -111,6 +111,8 @@ final class ConversationPlainStreamTests: XCTestCase {
         XCTAssertEqual(windowedSubscribes, 0, "no windowed subscription on a host that does not offer it")
 
         controller.handleControlReady(mode: "rpc", running: false, stream: "s1", reset: true)
+        XCTAssertFalse(controller.presentsConversation, "Even a ready plain RPC stream defaults to the terminal")
+        controller.requestSwitch(to: .gui)
         for (seq, object) in turn(from: 1) { controller.handleEvent(record(seq, object)) }
         controller.publishNow()
         XCTAssertTrue(controller.presentsConversation)
@@ -152,6 +154,7 @@ final class ConversationPlainStreamTests: XCTestCase {
         let controller = makeController()
         controller.start()
         controller.handleControlReady(mode: "rpc", running: false, stream: "s1", reset: true)
+        controller.requestSwitch(to: .gui)
         controller.requestSwitch(to: .tui)
         await settle()
         let switchCommand = try XCTUnwrap(commands("switch_mode").last)
@@ -160,7 +163,7 @@ final class ConversationPlainStreamTests: XCTestCase {
         XCTAssertFalse(controller.presentsConversation, "a confirmed TUI shows the terminal")
         XCTAssertNil(controller.modeSwitch)
         controller.handleEvent(record(4, ["type": "worker_mode", "mode": "rpc"]))
-        XCTAssertTrue(controller.presentsConversation, "another client's switch back to RPC returns to the GUI")
+        XCTAssertFalse(controller.presentsConversation, "another client's RPC switch must not select our GUI")
         XCTAssertEqual(windowedSubscribes, 0)
         XCTAssertEqual(streamSubscribes.count, 1, "the stream carries on in either mode; nothing re-subscribes")
         controller.stop()
@@ -170,6 +173,7 @@ final class ConversationPlainStreamTests: XCTestCase {
         let controller = makeController()
         controller.start()
         controller.handleControlReady(mode: "rpc", running: false, stream: "s1", reset: true)
+        controller.requestSwitch(to: .gui)
         await settle()
         let state = try XCTUnwrap(commands("get_state").last)
         controller.handleEvent(record(0, ["type": "response", "id": state.id, "command": "get_state", "success": true, "data": ["sessionId": "pi-1"]]))

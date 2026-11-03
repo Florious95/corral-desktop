@@ -21,6 +21,51 @@ final class ConversationSessionControllerTests: XCTestCase {
         return controller
     }
 
+    private func startGUI(_ controller: ConversationSessionController) {
+        controller.start()
+        controller.handleControlReady(mode: "rpc", running: false)
+        controller.requestSwitch(to: .gui)
+    }
+
+    func testDefaultViewportStaysTerminalWhileUnknownAndAfterRPCReports() async {
+        let controller = makeController()
+        controller.start()
+        XCTAssertFalse(controller.presentsConversation)
+        XCTAssertEqual(controller.headerState().mode, .tui)
+        controller.handleControlReady(mode: "rpc", running: false)
+        controller.handleEvent(event(["type": "worker_mode", "mode": "tui"]))
+        controller.handleEvent(event(["type": "worker_mode", "mode": "rpc"]))
+        await settle()
+        XCTAssertFalse(controller.presentsConversation)
+        XCTAssertEqual(controller.headerState().mode, .tui)
+        XCTAssertEqual(controlSubscribes, 1)
+        XCTAssertEqual(subscribes, 0)
+        XCTAssertTrue(switchCommands().isEmpty, "Opening a session must never change its host mode")
+        controller.rebind(to: ConnectionEpoch(2))
+        controller.handleControlReady(mode: "rpc", running: false)
+        await settle()
+        XCTAssertFalse(controller.presentsConversation)
+        XCTAssertEqual(subscribes, 0, "Reconnect is not a GUI selection")
+    }
+
+    func testExplicitGUISelectionOfRPCWorkerDoesNotRestartIt() async {
+        let controller = makeController()
+        controller.start()
+        controller.handleControlReady(mode: "rpc", running: true)
+        XCTAssertFalse(controller.presentsConversation)
+        XCTAssertTrue(controller.performAction(.terminal))
+        await settle()
+        XCTAssertTrue(controller.presentsConversation)
+        XCTAssertEqual(controller.headerState().mode, .gui)
+        XCTAssertEqual(subscribes, 1)
+        XCTAssertTrue(switchCommands().isEmpty, "The worker is already RPC; select its view, do not restart it")
+        controller.handleEvent(event(["type": "worker_mode", "mode": "tui"]))
+        controller.handleEvent(event(["type": "worker_mode", "mode": "rpc"]))
+        await settle()
+        XCTAssertFalse(controller.presentsConversation, "An external mode change must not reauthorize the GUI")
+        XCTAssertEqual(subscribes, 1)
+    }
+
     private func ready(view: String, sid: String = "sid") -> ConversationReady {
         ConversationReady(reference: ref, mode: "rpc", running: true, sessionID: sid, viewID: view, sourceEpoch: "e",
                           snapshotSeq: 4, windowToken: "tok-\(view)", historySupport: "complete", sourceOmitted: false)
@@ -61,7 +106,7 @@ final class ConversationSessionControllerTests: XCTestCase {
     /// A ready windowed controller whose initial page has been adopted.
     private func readyController() async throws -> ConversationSessionController {
         let controller = makeController()
-        controller.start()
+        startGUI(controller)
         controller.handleReady(ready(view: "v1"))
         await settle()
         let initial = pending.removeFirst()
@@ -84,7 +129,7 @@ final class ConversationSessionControllerTests: XCTestCase {
 
     func testSlowHistoryDoesNotGateInputOrRunStateButNeverGrantsLiveCredit() async throws {
         let controller = makeController()
-        controller.start(); controller.handleReady(ready(view: "v1"))
+        startGUI(controller); controller.handleReady(ready(view: "v1"))
         await settle()
         controller.restoreDraft(.init(text: "补充指令", sessionID: "sid"))
         controller.publishNow()
@@ -436,7 +481,7 @@ final class ConversationSessionControllerTests: XCTestCase {
 
     func testRetiredInitialHTTPResponseCannotCancelSourceResubscription() async throws {
         let controller = makeController()
-        controller.start()
+        startGUI(controller)
         controller.handleReady(ready(view: "retired"))
         await settle()
         let initial = pending.removeFirst()
@@ -557,7 +602,7 @@ final class ConversationSessionControllerTests: XCTestCase {
 
     func testInitialPageIsAdoptedBeforeBufferedLiveCommitsWhichAreAcknowledgedOnce() async throws {
         let controller = makeController()
-        controller.start()
+        startGUI(controller)
         await settle()
         XCTAssertEqual(subscribes, 1)
         controller.handleReady(ready(view: "v1"))
@@ -589,7 +634,7 @@ final class ConversationSessionControllerTests: XCTestCase {
 
     func testAGapRecoversWithAFreshViewInsteadOfAdoptingOutOfOrderData() async throws {
         let controller = makeController()
-        controller.start()
+        startGUI(controller)
         controller.handleReady(ready(view: "v1"))
         await settle()
         let initial = pending.removeFirst()
@@ -604,7 +649,7 @@ final class ConversationSessionControllerTests: XCTestCase {
 
     func testHistoryFailureIsLocalAndRetriesWithoutTouchingTheSubscription() async throws {
         let controller = makeController()
-        controller.start()
+        startGUI(controller)
         controller.handleReady(ready(view: "v1"))
         await settle()
         pending.removeFirst().continuation.resume(throwing: ConversationHistoryFailure("busy"))
@@ -620,7 +665,7 @@ final class ConversationSessionControllerTests: XCTestCase {
 
     func testALateResultForARetiredViewIsNeverAdopted() async throws {
         let controller = makeController()
-        controller.start()
+        startGUI(controller)
         controller.handleReady(ready(view: "v1"))
         await settle()
         let stale = pending.removeFirst()
@@ -639,10 +684,10 @@ final class ConversationSessionControllerTests: XCTestCase {
 
     func testClosedUnavailableFallsBackToTheTerminalAndToolBodiesParseOnlyWhenComplete() async {
         let controller = makeController()
-        XCTAssertTrue(controller.presentsConversation, "a managed pane shows the structured view while it connects")
+        XCTAssertFalse(controller.presentsConversation, "a connecting pane keeps the terminal viewport")
         controller.handleClosed(.unavailable)
         await settle()
-        XCTAssertEqual(controlSubscribes, 1, "a closed windowed view first asks the worker itself (a TUI has no window)")
+        XCTAssertEqual(controlSubscribes, 1, "an unopened GUI starts on the control lane")
         controller.handleClosed(.unavailable)
         XCTAssertFalse(controller.presentsConversation)
         XCTAssertFalse(controller.presentsHeader, "an unmanaged pane is a plain terminal: no switcher")
@@ -666,7 +711,7 @@ final class ConversationSessionControllerTests: XCTestCase {
         XCTAssertEqual(controller.headerState().mode, .gui, "the selected segment waits for the native mode")
         controller.handleResync(viewID: "v1", reason: "source_changed")
         await settle()
-        XCTAssertEqual(controlSubscribes, 1)
+        XCTAssertEqual(controlSubscribes, 2, "initial TUI probe plus switch confirmation probe")
         controller.handleControlReady(mode: "rpc", running: false)
         await settle()
         XCTAssertTrue(controller.presentsConversation, "mid-switch the GUI stays until the worker confirms")
@@ -728,7 +773,7 @@ final class ConversationSessionControllerTests: XCTestCase {
         controller.handleEvent(event(["type": "worker_mode", "mode": "rpc"]))
         controller.handleEvent(event(["type": "response", "id": command["id"] as Any, "command": "switch_mode", "success": true, "data": ["mode": "rpc"]]))
         await settle()
-        XCTAssertEqual(subscribes, 2, "start plus exactly one windowed resubscribe")
+        XCTAssertEqual(subscribes, 1, "only the explicit GUI switch subscribes to the structured view")
         controller.handleReady(ready(view: "v9"))
         await settle()
         XCTAssertTrue(controller.presentsConversation)

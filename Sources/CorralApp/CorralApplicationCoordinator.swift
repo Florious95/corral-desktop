@@ -258,7 +258,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
     private let conversationUploadClient = ConversationUploadClient()
     private static let maximumConversationViews = 8
     /// CLI providers whose managed structured launch follows the Pi default open mode.
-    private static let structuredCreateProviders: Set<String> = ["pi"]
 
     private struct PendingInput {
         let session: SessionKey
@@ -1023,13 +1022,11 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         let requestID = try allocateRequestID()
         let request = CreateAgentRequest(requestID: requestID, workspace: workspace, anchorReference: anchorReference, provider: provider, name: name, bypass: bypass)
         pendingCreateAgentRequests[requestID] = PendingCreateAgent(request: request, deviceID: hostID)
-        // The Pi default open mode decides how a new Pi starts: its structured RPC (native GUI) or its TUI.
-        let structured = Self.structuredCreateProviders.contains(provider) && userPreferences.piOpenMode == .gui && conversationEnabled(on: device) && !bypass
+        // Always launch the terminal. Historical GUI preferences must not opt new sessions into RPC.
         do {
-            let receipt = try await device.link.send(structured ? .conversationCreate(request) : .createAgent(request))
+            let receipt = try await device.link.send(.createAgent(request))
             guard receipt.socketWritten else { throw SessionLinkFailure.disconnected }
-            // A structured launch confirms Pi's native I/O before answering (Core allows 35 s).
-            if pendingCreateAgentRequests[requestID] != nil { scheduleActionTimeout(requestID, seconds: structured ? 45 : 10) }
+            if pendingCreateAgentRequests[requestID] != nil { scheduleActionTimeout(requestID, seconds: 10) }
             return requestID
         } catch {
             pendingCreateAgentRequests.removeValue(forKey: requestID)

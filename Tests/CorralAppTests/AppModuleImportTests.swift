@@ -1047,6 +1047,33 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
         try? FileManager.default.removeItem(at: url)
     }
 
+    func testNewPiIgnoresPersistedGUIDefaultAndAlwaysCreatesTerminal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("corral-default-tui-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let preferences = try UserPreferencesStore(applicationSupportDirectory: root)
+        _ = try await preferences.update(UserPreferences(piOpenMode: .gui))
+        let link = RecordingSessionLink()
+        let coordinator = try await makeCoordinator(link: link, atlas: .shared, environment: [
+            "CORRAL_NATIVE_ENDPOINT": "ws://127.0.0.1:9927/ws",
+            "CORRAL_NATIVE_TOKEN": "fixture-only-token",
+            "CORRAL_NATIVE_TEST_MODE": "1"
+        ], supportDirectory: root)
+        await coordinator.start()
+        try await link.emit(.control(.authAck(ok: false, reason: "awaiting-capability-probe")))
+        let probeReceived = await waitUntil { coordinator.lastConnectionError == "awaiting-capability-probe" }
+        XCTAssertTrue(probeReceived)
+        try await link.emit(.control(.authAck(ok: true, reason: nil, capabilities: [ConversationCapability.conversation, ConversationCapability.window])))
+        let acknowledged = await waitUntil { coordinator.lastConnectionError == nil }
+        XCTAssertTrue(acknowledged)
+        let requestID = try await coordinator.createAgent(workspace: "/fixture", anchorReference: SessionReference("anchor"),
+                                                        provider: "pi", name: "New Pi", bypass: false)
+        let commands = await link.commands()
+        XCTAssertTrue(commands.contains { if case let .createAgent(request) = $0 { request.requestID == requestID } else { false } })
+        XCTAssertFalse(commands.contains { if case .conversationCreate = $0 { true } else { false } }, "Old GUI preferences must not launch Pi in RPC mode")
+        await coordinator.stop()
+        coordinator.windowController.window?.close()
+    }
+
     func testLoopback9900ConnectsThroughFakeLink() async throws {
         let link = RecordingSessionLink()
         let coordinator = try await makeCoordinator(link: link, atlas: .shared, environment: [
