@@ -6,6 +6,8 @@ public final class CorralAnchoredCardPanel: NSPanel {
     public static let windowLeftInset: CGFloat = 10
     public static let anchorGap: CGFloat = 15
     public private(set) var lastDismissedAt: TimeInterval?
+    /// The window whose control the card hangs from.
+    public private(set) weak var anchorWindow: NSWindow?
 
     public init(contentViewController: NSViewController, anchoredTo sourceView: NSView) {
         contentViewController.loadViewIfNeeded()
@@ -43,6 +45,7 @@ public final class CorralAnchoredCardPanel: NSPanel {
 
     public func updateContentSizeAndPosition(anchoredTo sourceView: NSView) {
         guard let window = sourceView.window else { return }
+        anchorWindow = window
         contentViewController?.loadViewIfNeeded()
         let contentSize = contentViewController?.preferredContentSize ?? frame.size
         let sourceRect = window.convertToScreen(sourceView.convert(sourceView.bounds, to: nil))

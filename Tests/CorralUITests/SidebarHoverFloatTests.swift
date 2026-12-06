@@ -159,12 +159,12 @@ final class SidebarHoverFloatTests: XCTestCase {
         wait(3 * CorralSidebarHoverController.closeGrace)
         XCTAssertTrue(workspace.isSidebarFloating, "an open context menu holds the columns")
         NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
-        wait(CorralSidebarHoverController.closeGrace + 0.2)
+        wait(2 * CorralSidebarHoverController.closeGrace + 0.25)
         XCTAssertTrue(workspace.isSidebarFloating, "an item chosen over the columns leaves them open, whatever the menu's own tracking reported")
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
         cursor = outside
         NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
-        wait(CorralSidebarHoverController.closeGrace + 0.2)
+        wait(2 * CorralSidebarHoverController.closeGrace + 0.25)
         XCTAssertFalse(workspace.isSidebarFloating, "a menu dismissed with the cursor away lets them go")
 
         try float(workspace, window)
@@ -176,9 +176,89 @@ final class SidebarHoverFloatTests: XCTestCase {
         wait(3 * CorralSidebarHoverController.closeGrace)
         XCTAssertTrue(workspace.isSidebarFloating, "a press begun on a row holds the columns while it is out of them")
         window.sendEvent(try mouseEvent(.leftMouseUp, at: NSPoint(x: elsewhere.midX, y: elsewhere.midY), in: window))
-        wait(CorralSidebarHoverController.closeGrace + 0.2)
+        wait(2 * CorralSidebarHoverController.closeGrace + 0.25)
         XCTAssertFalse(workspace.isSidebarFloating, "the release ends the hold")
         XCTAssertTrue(opened.isEmpty, "a press released on another row opens nothing")
+    }
+
+    func testSettingsOrTheHostsCardOpenedFromTheColumnsHoldThemAndTheCursorDecidesWhenTheyClose() throws {
+        let (workspace, window, content) = try makeWorkspace()
+        defer { window.close() }
+        populate(workspace.sidebar)
+        var settings: SettingsDialogViewController?
+        workspace.onSettings = {
+            let dialog = SettingsDialogViewController()
+            dialog.present(over: window)
+            settings = dialog
+        }
+        try click(workspace.titleBar.collapseButton, in: window)
+        settle(window)
+        XCTAssertTrue(window.makeFirstResponder(content))
+        let stage = windowRect(of: workspace.stageContainer)
+        content.resetCounts()
+        let outside = NSPoint(x: stage.maxX - 40, y: stage.midY)
+        var cursor = outside
+        workspace.sidebarHover.cursorLocation = { cursor }
+        let release = 2 * CorralSidebarHoverController.closeGrace + 0.25
+
+        for (layout, closesOverTheColumns) in [(SidebarLayout.singleColumn, false), (.singleColumn, true), (.twoColumn, false), (.twoColumn, true)] {
+            let label = "\(layout), " + (closesOverTheColumns ? "closed over the columns" : "closed away from them")
+            workspace.setSidebarLayout(layout)
+            try float(workspace, window)
+            let cards = layout == .twoColumn ? [workspace.sidebarCard, workspace.sessionCard] : [workspace.sidebarCard]
+            // The floating footer's own Settings button takes the click over the stage. (The packaged-app probe sends the
+            // window-routed press; this inactive test app does not deliver one to a content-area button, so it presses it.)
+            let footer = workspace.sidebar.settingsButton
+            move(to: center(of: footer), in: workspace)
+            XCTAssertTrue(window.contentView?.hitTest(center(of: footer)) === footer, "\(label): the floating footer is hit, not the stage")
+            footer.performClick(nil)
+            let dialog = try XCTUnwrap(settings, "\(label): the floating footer's Settings opens the dialog")
+            XCTAssertTrue(window.makeFirstResponder(dialog.fontFamilyField))
+            XCTAssertTrue((window.firstResponder as? NSText)?.delegate === dialog.fontFamilyField, "\(label): the custom font field is being edited")
+            move(to: outside, in: workspace)
+            wait(3 * CorralSidebarHoverController.closeGrace)
+            XCTAssertTrue(workspace.isSidebarFloating, "\(label): Settings over the window holds the columns while its field has the keyboard")
+            XCTAssertTrue(cards.allSatisfy { !$0.isHidden && $0.frame.width > 0 }, "\(label): every floating card stays out")
+            XCTAssertEqual(windowRect(of: workspace.stageContainer), stage)
+            cursor = closesOverTheColumns ? center(of: workspace.sidebarCard) : outside
+            dialog.dismiss()
+            settings = nil
+            wait(release)
+            XCTAssertEqual(workspace.isSidebarFloating, closesOverTheColumns, "\(label): once Settings closes, where the cursor really is decides")
+            XCTAssertTrue(window.firstResponder === content, "\(label): the pane has the keyboard again")
+            if closesOverTheColumns {
+                move(to: cursor, in: workspace)
+                cursor = outside
+                move(to: outside, in: workspace)
+                wait(CorralSidebarHoverController.closeGrace + 0.2)
+                XCTAssertFalse(workspace.isSidebarFloating)
+            }
+        }
+
+        // The hosts card hangs off the floating footer in its own panel; it holds the columns the same way.
+        try float(workspace, window)
+        let host = NSViewController()
+        host.view = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        host.preferredContentSize = host.view.frame.size
+        let card = CorralAnchoredCardPanel(contentViewController: host, anchoredTo: workspace.sidebar.devicesButton)
+        card.orderFront(nil)
+        defer { card.orderOut(nil) }
+        move(to: outside, in: workspace)
+        wait(3 * CorralSidebarHoverController.closeGrace)
+        XCTAssertTrue(workspace.isSidebarFloating, "the hosts card holds the columns it hangs from")
+        card.orderOut(nil)
+        wait(release)
+        XCTAssertFalse(workspace.isSidebarFloating, "and they go once it closes with the cursor away")
+
+        // Covered by a dialog, the expand control floats nothing.
+        let covering = SettingsDialogViewController()
+        covering.present(over: window)
+        move(to: center(of: workspace.tabBar.expandSidebarButton), in: workspace)
+        wait(CorralSidebarHoverController.openDelay + 0.2)
+        XCTAssertFalse(workspace.isSidebarFloating, "a dialog over the window keeps the collapsed sidebar put")
+        covering.dismiss()
+        XCTAssertEqual(windowRect(of: workspace.stageContainer), stage)
+        XCTAssertEqual(content.sizeChanges, 0, "none of it resized the pane")
     }
 
     func testClickingTheExpandControlWhileFloatingPinsTheSidebarOpen() throws {
@@ -359,6 +439,8 @@ final class SidebarHoverFloatTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         window.orderBack(nil)
         settle(window)
+        // When a lock ends the product reads the real cursor; here that is the app-local pointer.
+        workspace.sidebarHover.cursorLocation = { [unowned self] in self.pointer }
         return (workspace, window, content)
     }
 

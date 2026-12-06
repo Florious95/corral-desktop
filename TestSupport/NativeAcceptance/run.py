@@ -949,13 +949,38 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
             return wait_for(lambda: (lambda s: s if chrome(s)['floating'] == expected else None)(self.command('state')), timeout)
         def pointer(*points, dwell=0):
             return self.command('pointer', path=[[x, y, dwell] for x, y in points])
+        def inside(point, rect): return rect[0] <= point[0] < rect[0] + rect[2] and rect[1] <= point[1] < rect[1] + rect[3]
+        def settings(tag, closes_over, columns, expect_cards):
+            """Footer Settings -> custom font field -> pointer away holds the columns; closing it lets the cursor decide."""
+            self.command('click-ax', identifier='corral.sidebar.settings', native=True)
+            state = wait_for(lambda: (lambda s: s if chrome(s)['dialogPresented'] else None)(self.command('state')))
+            self.command('click-ax', identifier='corral.settings.font.custom', native=True)
+            state = self.command('state')
+            assert chrome(state)['keyboard'] == 'corral.settings.font.custom', (tag, 'custom font field lacks the keyboard', chrome(state)['keyboard'])
+            pointer(away)
+            time.sleep(.9)
+            c = chrome(still(tag + ' held'))
+            assert c['floating'] and c['dialogPresented'] and c['keyboard'] == 'corral.settings.font.custom', (tag, 'Settings did not hold the columns', c)
+            assert [not card['hidden'] and card['frame'][2] > 0 for card in c['cards']] == expect_cards, (tag, 'a floating card went away', c['cards'])
+            if closes_over: pointer(middle(columns[0]))
+            self.command('click-ax', identifier='corral.settings.done', native=True)
+            if closes_over:
+                time.sleep(.9)
+                assert chrome(still(tag + ' closed over'))['floating'], (tag, 'closing Settings over the columns put them away')
+                pointer(away)
+            state = floating(False)
+            assert not chrome(state)['dialogPresented'] and any(p['focused'] for p in state['panes'] if not p['hidden']), (tag, 'the pane did not get the keyboard back')
+            still(tag + ' closed')
         evidence = []
+        # Locks end with a look at the cursor; this run moves only its app-local pointer, except where it says so.
+        self.command('cursor-source', source='pointer')
 
         self.sidebar('A')
         state = self.sidebar('B', count=2)
         tabs = state['workspace']['tabs']
         assert len(tabs) == 2, tabs
         tab_ids = {suffix: next(t['id'] for t in tabs if t['activeUid'].endswith(self.refs[suffix])) for suffix in 'AB'}
+        real_cursor_checked = None
         for suffix, layout in (('A', 'singleColumn'), ('B', 'twoColumn'), ('A', 'twoColumn'), ('B', 'singleColumn')):
             label = f'{suffix}/{layout}'
             self.command('preferences', sidebarLayout=layout)
@@ -1027,6 +1052,26 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
             state = floating(False)
             assert state['visibleSessionID'] == visible, (label, 'a press released on another row opened a session')
             still('released')
+            expect_cards = [True, layout == 'twoColumn']
+            for closes_over in (False, True):
+                pointer(away, middle(expand))
+                floating(True)
+                settings(f'{label} settings closed {"over" if closes_over else "away"}', closes_over, columns, expect_cards)
+            # Once per run, the real cursor decides: it must be away from the region, since nothing here may move it.
+            if not real_cursor_checked:
+                pointer(away, middle(expand))
+                state = floating(True)
+                cursor, c = chrome(state)['realCursor'], chrome(state)
+                region = [expand] + [card['frame'] for card in c['cards'] if not card['hidden']]
+                if any(inside(cursor, rect) for rect in region):
+                    real_cursor_checked = f'NOT-RUN: real cursor {cursor} rests over the region'
+                    pointer(away)
+                    floating(False)
+                else:
+                    self.command('cursor-source', source='real')
+                    settings(f'{label} settings, real cursor at {cursor}', False, columns, expect_cards)
+                    self.command('cursor-source', source='pointer')
+                    real_cursor_checked = f'PASS: real cursor {cursor} away from the region dismissed the columns after Settings closed'
             # Nothing reached the daemon or the PTYs while the columns came and went.
             assert churn(mark) == [], (label, 'stage churn on the wire', churn(mark))
             assert ptys() == sizes, (label, 'PTY geometry changed', ptys(), sizes)
@@ -1041,7 +1086,9 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
             assert shown(state) == docked, (label, 'pinned sidebar differs from docked', shown(state), docked)
             evidence.append({'case': label, 'closeSeconds': round(elapsed, 3), 'stage': stage, 'panes': {k: v for k, v in frames.items()},
                              'ptys': sizes, 'wireFramesChecked': len(self.wire()) - mark})
-            print(f'PASS sidebar-hover {label}: floated over a still stage, region held, press held, click pinned', flush=True)
+            print(f'PASS sidebar-hover {label}: floated over a still stage, region held, press and Settings held, click pinned', flush=True)
+        evidence.append({'realCursor': real_cursor_checked})
+        print('REAL_CURSOR', real_cursor_checked, flush=True)
         (self.directory / 'sidebar-hover.json').write_text(json.dumps(evidence, indent=2))
         self.write_case_summary()
 

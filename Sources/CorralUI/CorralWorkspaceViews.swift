@@ -2180,7 +2180,11 @@ public final class CorralWorkspaceView: NSView {
         if floating {
             responderBeforeFloating = window?.firstResponder as? NSView
         } else if let responder = window?.firstResponder as? NSView, cards.contains(where: responder.isDescendant(of:)) {
-            window?.makeFirstResponder(responderBeforeFloating?.window === window ? responderBeforeFloating : nil)
+            if let previous = responderBeforeFloating, previous.window === window, !previous.isHiddenOrHasHiddenAncestor {
+                window?.makeFirstResponder(previous)
+            } else {
+                (window as? CorralWindow)?.focusActivePane?()
+            }
         }
         isSidebarFloating = floating
         applySidebarPresentation()
@@ -2201,12 +2205,22 @@ public final class CorralWorkspaceView: NSView {
         let minX = min(control.minX, columns.minX), maxX = max(control.maxX, columns.maxX)
         return [control, NSRect(x: minX, y: columns.maxY, width: maxX - minX, height: max(0, control.minY - columns.maxY)), columns]
     }
-    /// A menu, modal, text edit or press begun in the floating columns holds them open.
+    /// A dialog, the hosts card, a sheet, a modal, a text edit or a press holds the floating columns open.
     var sidebarOverlayIsBusy: Bool {
         if NSApp.modalWindow != nil || NSEvent.pressedMouseButtons != 0 || (sidebar.agentsTable as? CorralAgentTableView)?.isTrackingPress == true { return true }
+        // Dialogs draw over the whole window, not inside the cards; the hosts card is its own panel off the floating footer.
+        if let window, CorralDialogViewController.isPresented(over: window) || window.attachedSheet != nil
+            || NSApp.windows.contains(where: { ($0 as? CorralAnchoredCardPanel)?.anchorWindow === window && $0.isVisible }) { return true }
         guard let editor = window?.firstResponder as? NSText else { return false }
         return [sidebarCard, sessionCard].contains { editor.isDescendant(of: $0) }
     }
+    #if DEBUG
+    /// Acceptance runs cannot move the real cursor; they hand the floating sidebar the pointer to read when a lock ends,
+    /// or nil to go back to the real cursor.
+    public func overrideSidebarCursor(_ location: (() -> NSPoint?)?) {
+        sidebarHover.cursorLocation = location ?? { [weak self] in self?.window?.mouseLocationOutsideOfEventStream }
+    }
+    #endif
     private func applySidebarPresentation() {
         let shown = sidebarIsVisible || isSidebarFloating
         updateSidebarColumns()

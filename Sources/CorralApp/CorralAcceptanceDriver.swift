@@ -306,6 +306,13 @@ final class CorralAcceptanceDriver {
                 lastPointer = point
                 if step[2] > 0 { try await Task.sleep(for: .milliseconds(Int(step[2]))) }
             }
+        case "cursor-source":
+            // What the floating sidebar reads as the cursor when a lock ends: this app-local pointer, or the real cursor.
+            switch command["source"] as? String {
+            case "pointer": workspace.overrideSidebarCursor { [weak self] in self?.lastPointer }
+            case "real": workspace.overrideSidebarCursor(nil)
+            default: throw Failure.invalidCommand
+            }
         case "agent-press":
             // One half of a press on an agent row, so a held press can be observed between the two.
             guard let session = command["session"] as? String, let phase = command["phase"] as? String,
@@ -601,7 +608,12 @@ final class CorralAcceptanceDriver {
     private func sidebarChromeSnapshot(_ workspace: CorralWorkspaceView) -> [String: Any] {
         let sidebar = workspace.sidebar
         let controls = descendants(workspace).compactMap { $0 as? CorralChromeIconButton }
+        let window = workspace.window
+        let responder = window?.firstResponder
+        let keyboard = ((responder as? NSTextView)?.delegate as? NSView ?? responder as? NSView)?.accessibilityIdentifier() ?? ""
         return [
+            "dialogPresented": CorralDialogViewController.isPresented(over: window), "keyboard": keyboard,
+            "realCursor": window.map { [$0.mouseLocationOutsideOfEventStream.x, $0.mouseLocationOutsideOfEventStream.y] } ?? [],
             "collapsed": workspace.isSidebarCollapsed, "floating": workspace.isSidebarFloating,
             "tabBarFrame": rect(workspace.tabBar.convert(workspace.tabBar.bounds, to: nil)),
             "stageWindowFrame": rect(workspace.stageContainer.convert(workspace.stageContainer.bounds, to: nil)),
