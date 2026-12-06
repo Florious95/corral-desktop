@@ -127,12 +127,16 @@ public enum SplitLayout {
         let previousEdge = previous?.target == pane.sessionID ? previous?.edge : nil
         let nearest = nearestEdge(u: (point.x - rect.minX) / rect.width, v: (point.y - rect.minY) / rect.height, in: rect.size, previous: previousEdge)
         let edge = nearest == .center ? (point.x < rect.midX ? WorkspaceDropZone.left : .right) : nearest
-        guard let candidate = root.dropping(source, onto: pane.sessionID, edge: edge) else { return nil }
-        let projected = project(candidate, in: bounds)
-        guard projected.panes.count == candidate.leafIDs.count,
-              projected.panes.allSatisfy({ $0.frame.width >= minimumPaneWidth && $0.frame.height >= minimumPaneHeight }),
-              let preview = edge == .center ? rect : projected.frame(of: source) else { return nil }
+        guard let candidate = root.dropping(source, onto: pane.sessionID, edge: edge), fits(candidate, in: bounds),
+              let preview = edge == .center ? rect : project(candidate, in: bounds).frame(of: source) else { return nil }
         return DropTarget(target: pane.sessionID, edge: edge, previewFrame: preview)
+    }
+
+    /// Whether every pane of `layout` keeps at least 120×60 points inside `bounds`.
+    public static func fits(_ layout: WorkspaceLayoutNode, in bounds: CGRect) -> Bool {
+        let projected = project(layout, in: bounds)
+        return projected.panes.count == layout.leafIDs.count
+            && projected.panes.allSatisfy { $0.frame.width >= minimumPaneWidth && $0.frame.height >= minimumPaneHeight }
     }
 
     static func nearestEdge(u: CGFloat, v: CGFloat, in size: CGSize, previous: WorkspaceDropZone?) -> WorkspaceDropZone {

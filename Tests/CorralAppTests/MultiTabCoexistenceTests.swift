@@ -163,6 +163,53 @@ final class MultiTabCoexistenceTests: XCTestCase {
         XCTAssertEqual(sidebar.agentContextMenu(for: companion.id)?.items.first?.title, "添加到当前标签页")
     }
 
+    func testAddToCurrentTabOnAWideStageSplitsWhenEveryPaneKeepsTheMinimum() async throws {
+        let fixture = try await makeFixture(references: ["incoming", "left", "right"]) { store, ids in
+            try await Self.openIncomingTabAndActivePair(store, incoming: ids[0], left: ids[1], right: ids[2])
+        }
+        defer { cleanup(fixture) }
+        let ids = fixture.sessionIDs, sidebar = fixture.coordinator.workspaceView.sidebar
+        let ready = await waitUntil { sidebar.agents.count == 3 && fixture.coordinator.subscribedSessionIDs.count == 2 }
+        XCTAssertTrue(ready)
+        XCTAssertGreaterThanOrEqual(fixture.coordinator.workspaceView.stageContainer.splitView.bounds.width, 3 * 120 + 2 * SplitLayout.gap)
+        let incoming = try XCTUnwrap(sidebar.agents.first { $0.sessionID == ids[0] })
+        let add = try XCTUnwrap(sidebar.agentContextMenu(for: incoming.id)?.items.first { $0.title == "添加到当前标签页" })
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(add.action), to: add.target, from: add))
+        let added = await waitUntil { fixture.coordinator.workspaceState.activeTab?.sessionIDs == [ids[1], ids[2], ids[0]] }
+        XCTAssertTrue(added, "three columns fit, so the session joins the active Tab")
+        XCTAssertEqual(fixture.coordinator.workspaceState.tabs.first?.root, .session(ids[0]))
+    }
+
+    func testAddToCurrentTabOnANarrowStageIsWithheldAndChangesNothing() async throws {
+        let fixture = try await makeFixture(references: ["incoming", "left", "right"], windowWidth: 480) { store, ids in
+            try await Self.openIncomingTabAndActivePair(store, incoming: ids[0], left: ids[1], right: ids[2])
+        }
+        defer { cleanup(fixture) }
+        let refs = fixture.references, ids = fixture.sessionIDs, coordinator = fixture.coordinator, sidebar = coordinator.workspaceView.sidebar
+        let ready = await waitUntil { sidebar.agents.count == 3 && coordinator.subscribedSessionIDs.count == 2 }
+        XCTAssertTrue(ready)
+        let stageWidth = coordinator.workspaceView.stageContainer.splitView.bounds.width
+        XCTAssertLessThan(stageWidth, 3 * 120 + 2 * SplitLayout.gap, "a third column would squeeze a pane below 120pt")
+        XCTAssertGreaterThanOrEqual(stageWidth, 2 * 120 + SplitLayout.gap, "the existing pair still fits")
+        let incoming = try XCTUnwrap(sidebar.agents.first { $0.sessionID == ids[0] })
+        XCTAssertEqual(sidebar.agentContextMenu(for: incoming.id)?.items.map(\.title), ["收藏", "关闭 agent-cli"],
+                       "the menu does not offer a split the stage cannot hold")
+
+        func grids() -> [GridSize?] {
+            refs.map { reference in coordinator.terminalView(for: reference).map { GridSize(rows: $0.terminal.rows, columns: $0.terminal.cols) } }
+        }
+        let rootBefore = coordinator.workspaceState.activeTab?.root, gridsBefore = grids()
+        let commandsBefore = await fixture.link.commands().count
+        sidebar.onAddAgentToCurrentTab?(incoming.id) // the commit path rechecks the gate
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(coordinator.workspaceState.activeTab?.root, rootBefore)
+        XCTAssertEqual(grids(), gridsBefore)
+        XCTAssertNil(coordinator.terminalView(for: refs[0]))
+        let commands = await fixture.link.commands().dropFirst(commandsBefore)
+        XCTAssertFalse(commands.contains { switch $0 { case .subscribe, .unsubscribe, .resize: true; default: false } },
+                       "a refused add sends nothing")
+    }
+
     func testAHiddenSessionShownByTwoBackgroundTabsPrewarmsAtTheFirstTabsFrame() throws {
         _ = NSApplication.shared
         let stage = NativeTerminalStageView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
@@ -189,6 +236,14 @@ final class MultiTabCoexistenceTests: XCTestCase {
         _ = try await store.switchTab(splitTab)
     }
 
+    /// Tab 1: incoming alone. Tab 2: left | right (active).
+    private static func openIncomingTabAndActivePair(_ store: CorralWorkspaceStore, incoming: SessionID, left: SessionID, right: SessionID) async throws {
+        _ = try await store.smartOpenSession(incoming, gesture: .doubleClick)
+        _ = try await store.createTab()
+        _ = try await store.smartOpenSession(left)
+        _ = try await store.splitSession(right, target: left, edge: .right)
+    }
+
     private struct Fixture {
         let coordinator: CorralApplicationCoordinator
         let link: MultiTabRecordingSessionLink
@@ -200,6 +255,7 @@ final class MultiTabCoexistenceTests: XCTestCase {
 
     private func makeFixture(
         references names: [String],
+        windowWidth: CGFloat = 1_200,
         prepare: (CorralWorkspaceStore, [SessionID]) async throws -> Void
     ) async throws -> Fixture {
         _ = NSApplication.shared
@@ -227,7 +283,7 @@ final class MultiTabCoexistenceTests: XCTestCase {
         )
         let window = try XCTUnwrap(coordinator.windowController.window)
         var frame = window.frame
-        frame.size = NSSize(width: 1_200, height: 800)
+        frame.size = NSSize(width: windowWidth, height: 800)
         window.setFrame(frame, display: true, animate: false)
         window.orderBack(nil)
         window.displayIfNeeded()

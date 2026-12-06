@@ -399,11 +399,11 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         }
         workspaceView.sidebar.onCloseAgent = { [weak self] id in self?.confirmCloseAgent(id: id) }
         workspaceView.sidebar.canAddAgentToCurrentTab = { [weak self] id in
-            guard let self, let key = self.uiSessionKeys[id], let sessionID = self.sessions[key]?.descriptor.id else { return false }
-            return self.workspaceState.activeTab?.root?.contains(sessionID) != true
+            guard let self, let key = self.uiSessionKeys[id] else { return false }
+            return self.canAddToActiveTab(key)
         }
         workspaceView.sidebar.onAddAgentToCurrentTab = { [weak self] id in
-            guard let self, let key = self.uiSessionKeys[id] else { return }
+            guard let self, let key = self.uiSessionKeys[id], self.canAddToActiveTab(key) else { return }
             Task { @MainActor in await self.splitWorkspacePane(key, target: nil, edge: .right) }
         }
         workspaceView.sidebar.onRenameAgent = { [weak self] id in self?.presentRenameAgent(id: id) }
@@ -717,6 +717,14 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
     public func setWorkspaceFavorite(_ key: String, isFavorite: Bool) async {
         do { await applyWorkspaceState(try await workspaceStore.setFavorite(key, isFavorite: isFavorite)) }
         catch { lastConnectionError = String(describing: error) }
+    }
+
+    /// "添加到当前标签页" splits right of the focused pane only when the active Tab lacks the session and every
+    /// resulting pane keeps the drag-and-drop minimum on the current stage.
+    private func canAddToActiveTab(_ key: SessionKey) -> Bool {
+        guard let sessionID = sessions[key]?.descriptor.id, workspaceState.activeTab?.root?.contains(sessionID) != true,
+              let layout = workspaceState.layoutAfterSplitting(sessionID, edge: .right) else { return false }
+        return SplitLayout.fits(layout, in: workspaceView.stageContainer.splitView.bounds)
     }
 
     public func splitWorkspacePane(_ session: SessionKey, target: SessionID?, edge: WorkspaceDropZone) async {

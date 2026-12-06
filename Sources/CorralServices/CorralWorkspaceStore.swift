@@ -104,6 +104,23 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
     }
     public var visibleSessionID: SessionID? { previewUID ?? activeTab?.activeSessionID }
 
+    /// The active Tab's layout once `sessionID` is dropped at `edge` of `target` (default: the focused pane), as
+    /// `splitSession` commits it; nil when the drop changes nothing. Callers check its geometry before committing.
+    public func layoutAfterSplitting(_ sessionID: SessionID, target targetID: SessionID? = nil, edge: WorkspaceDropZone) -> WorkspaceLayoutNode? {
+        guard let activeTab else { return nil }
+        if let root = activeTab.root, root.contains(sessionID) {
+            guard let target = targetID ?? activeTab.activeSessionID ?? activeTab.sessionIDs.first else { return nil }
+            return root.dropping(sessionID, onto: target, edge: edge)
+        }
+        if previewUID == sessionID, activeTab.root == nil { return .session(sessionID) }
+        guard let root = activeTab.root ?? previewUID.map(WorkspaceLayoutNode.session) else { return .session(sessionID) }
+        let leaves = root.leafIDs
+        guard let target = targetID.flatMap({ leaves.contains($0) ? $0 : nil })
+                ?? activeTab.activeSessionID.flatMap({ leaves.contains($0) ? $0 : nil })
+                ?? leaves.first else { return nil }
+        return root.dropping(sessionID, onto: target, edge: edge)
+    }
+
     /// The Tab that shows `sessionID`: the active Tab when several Tabs show it, otherwise the first one.
     public func tabIndex(holding sessionID: SessionID) -> Int? {
         tabs.firstIndex { $0.id == activeTabID && $0.root?.contains(sessionID) == true }
@@ -454,31 +471,9 @@ public actor CorralWorkspaceStore {
               let activeIndex = value.tabs.firstIndex(where: { $0.id == value.activeTabID }) else {
             throw WorkspaceStoreError.invalidSessionID
         }
-        let activeTab = value.tabs[activeIndex]
-
-        let hasDurableSource = activeTab.root?.contains(sessionID) ?? false
+        guard let layout = value.layoutAfterSplitting(sessionID, target: targetID, edge: edge) else { return value }
         var next = value
-        var base = activeTab.root
-        if base == nil, let preview = value.previewUID { base = .session(preview) }
-
-        if hasDurableSource, let root = activeTab.root {
-            guard let resolvedTarget = targetID ?? activeTab.activeSessionID ?? activeTab.sessionIDs.first,
-                  let dropped = root.dropping(sessionID, onto: resolvedTarget, edge: edge) else { return value }
-            base = dropped
-        } else if value.previewUID == sessionID, activeTab.root == nil {
-            base = .session(sessionID)
-        } else if let currentRoot = base {
-            let leaves = currentRoot.leafIDs
-            guard let resolvedTarget = targetID.flatMap({ leaves.contains($0) ? $0 : nil })
-                    ?? activeTab.activeSessionID.flatMap({ leaves.contains($0) ? $0 : nil })
-                    ?? leaves.first,
-                  let dropped = currentRoot.dropping(sessionID, onto: resolvedTarget, edge: edge) else { return value }
-            base = dropped
-        } else {
-            base = .session(sessionID)
-        }
-
-        next.tabs[activeIndex].root = base
+        next.tabs[activeIndex].root = layout
         next.tabs[activeIndex].activeSessionID = sessionID
         next.tabs[activeIndex].isImplicitBlank = false
         next.previewUID = nil
