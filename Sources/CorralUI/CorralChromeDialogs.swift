@@ -7,6 +7,11 @@ import Darwin
 import UniformTypeIdentifiers
 import Vision
 
+public extension Notification.Name {
+    /// An in-window dialog or an anchored card went away; whatever it held open may let go.
+    static let corralTransientDidDismiss = Notification.Name("corral.transient.didDismiss")
+}
+
 @MainActor
 private final class CorralDialogOverlayView: NSView {
     var onOutsideClick: (() -> Void)?
@@ -129,6 +134,7 @@ open class CorralDialogViewController: NSViewController {
             (presentedWindow as? CorralWindow)?.focusActivePane?()
         }
         previousFirstResponder = nil; presentedWindow = nil
+        NotificationCenter.default.post(name: .corralTransientDidDismiss, object: self)
     }
 
     public func rootView(size: NSSize) -> NSView { CorralDialogCardView(frame: NSRect(origin: .zero, size: size)) }
