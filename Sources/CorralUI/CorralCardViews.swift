@@ -158,11 +158,10 @@ public final class CorralCardBackdropView: NSView {
     }
 }
 
-/// The sidebar as a floating glass card inside the window: an unclipped host carries the shadows, a rounded
-/// clip holds the material, the warm tint and the sidebar (its edge is the ring), and the specular rim sits on top.
+/// A sidebar column as a floating glass card inside the window: an unclipped host carries the shadows, a rounded
+/// clip holds the material, the warm tint and the content (its edge is the ring), and the specular rim sits on top.
 @MainActor
 public final class CorralSidebarCardView: NSView {
-    public let sidebar: CorralSidebarView
     public let material = NSVisualEffectView()
     private let shadowView = CorralDecorationView()
     private let clip = NSView()
@@ -173,8 +172,7 @@ public final class CorralSidebarCardView: NSView {
     private let rim = CALayer()
     private let rimFade = CAGradientLayer()
 
-    public init(sidebar: CorralSidebarView) {
-        self.sidebar = sidebar
+    public init(content: NSView) {
         super.init(frame: .zero)
         for view in [shadowView, clip, rimView] {
             view.autoresizingMask = [.width, .height]
@@ -196,7 +194,7 @@ public final class CorralSidebarCardView: NSView {
         material.maskImage?.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
         material.maskImage?.resizingMode = .stretch
         tint.wantsLayer = true
-        for view in [material, tint, sidebar] {
+        for view in [material, tint, content] {
             view.translatesAutoresizingMaskIntoConstraints = false
             clip.addSubview(view)
             NSLayoutConstraint.activate([

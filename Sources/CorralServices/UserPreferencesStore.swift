@@ -18,6 +18,12 @@ public enum SidebarOrder: String, Codable, Sendable {
     case bottomUp
 }
 
+/// One sidebar card with Spaces above Agents, or Agents in a second card beside Spaces (when the window is wide enough).
+public enum SidebarLayout: String, Codable, Sendable {
+    case singleColumn
+    case twoColumn
+}
+
 public struct UserPreferences: Codable, Equatable, Sendable {
     public static let defaultFontFamily = "Cascadia Code, Consolas, Fira Code, JetBrains Mono, Menlo, Monaco, \"AgentMirror Symbols\", \"Symbols Nerd Font Mono\", \"Symbols Nerd Font\", \"JetBrainsMono Nerd Font Mono\", \"JetBrainsMono NFM\", \"Apple Symbols\", \"Segoe UI Symbol\", monospace"
     public static let minimumFontSize = 11
@@ -30,6 +36,7 @@ public struct UserPreferences: Codable, Equatable, Sendable {
     public var sidebarCollapsed: Bool
     public var piOpenMode: PiOpenMode
     public var sidebarOrder: SidebarOrder
+    public var sidebarLayout: SidebarLayout
 
     public init(
         theme: ThemePreference = .system,
@@ -38,7 +45,8 @@ public struct UserPreferences: Codable, Equatable, Sendable {
         followDirectory: Bool = false,
         sidebarCollapsed: Bool = false,
         piOpenMode: PiOpenMode = .tui,
-        sidebarOrder: SidebarOrder = .topDown
+        sidebarOrder: SidebarOrder = .topDown,
+        sidebarLayout: SidebarLayout = .singleColumn
     ) {
         self.theme = theme
         self.fontFamily = Self.normalizedFontFamily(fontFamily)
@@ -47,6 +55,7 @@ public struct UserPreferences: Codable, Equatable, Sendable {
         self.sidebarCollapsed = sidebarCollapsed
         self.piOpenMode = piOpenMode
         self.sidebarOrder = sidebarOrder
+        self.sidebarLayout = sidebarLayout
     }
 
     private static func normalizedFontFamily(_ value: String) -> String {
@@ -57,7 +66,7 @@ public struct UserPreferences: Codable, Equatable, Sendable {
         min(maximumFontSize, max(minimumFontSize, value))
     }
 
-    private enum CodingKeys: String, CodingKey { case theme, fontFamily, fontSize, followDirectory, sidebarCollapsed, piOpenMode, sidebarOrder }
+    private enum CodingKeys: String, CodingKey { case theme, fontFamily, fontSize, followDirectory, sidebarCollapsed, piOpenMode, sidebarOrder, sidebarLayout }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -72,7 +81,8 @@ public struct UserPreferences: Codable, Equatable, Sendable {
             sidebarCollapsed: (try? values.decode(Bool.self, forKey: .sidebarCollapsed)) ?? false,
             // Files written before this setting existed keep every other value and use the product default.
             piOpenMode: (try? values.decode(PiOpenMode.self, forKey: .piOpenMode)) ?? .tui,
-            sidebarOrder: (try? values.decode(SidebarOrder.self, forKey: .sidebarOrder)) ?? .topDown
+            sidebarOrder: (try? values.decode(SidebarOrder.self, forKey: .sidebarOrder)) ?? .topDown,
+            sidebarLayout: (try? values.decode(SidebarLayout.self, forKey: .sidebarLayout)) ?? .singleColumn
         )
     }
 
@@ -85,6 +95,7 @@ public struct UserPreferences: Codable, Equatable, Sendable {
         try values.encode(sidebarCollapsed, forKey: .sidebarCollapsed)
         try values.encode(piOpenMode, forKey: .piOpenMode)
         try values.encode(sidebarOrder, forKey: .sidebarOrder)
+        try values.encode(sidebarLayout, forKey: .sidebarLayout)
     }
 }
 
@@ -119,7 +130,8 @@ public actor UserPreferencesStore {
             followDirectory: preferences.followDirectory,
             sidebarCollapsed: preferences.sidebarCollapsed,
             piOpenMode: preferences.piOpenMode,
-            sidebarOrder: preferences.sidebarOrder
+            sidebarOrder: preferences.sidebarOrder,
+            sidebarLayout: preferences.sidebarLayout
         ))
         return value
     }
