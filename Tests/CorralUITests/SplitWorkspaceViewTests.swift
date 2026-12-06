@@ -281,6 +281,31 @@ final class SplitWorkspaceViewTests: XCTestCase {
         XCTAssertNil(dropped?.1)
     }
 
+    func testDraggingATabWhoseSessionIsAlreadyVisiblePreviewsTheRearrangement() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.borderless], backing: .buffered, defer: true)
+        let stage = CorralWorkspaceStageView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
+        window.contentView = stage
+        stage.layoutSubtreeIfNeeded()
+        stage.splitView.update(root: pair, focusedSessionID: a)
+        let otherTab = UUID()
+        stage.activeTabID = UUID()
+        stage.sessionForTab = { [a] id in id == otherTab ? a : nil }
+
+        // The dragged Tab focuses A, which this layout already shows: B's left midline moves A there (two halves)
+        // instead of adding a third 328pt column.
+        let tab = FakeDraggingInfo(location: stage.convert(CGPoint(x: 750, y: 300), to: nil), strings: [.string: otherTab.uuidString])
+        defer { tab.pasteboard.releaseGlobally() }
+        XCTAssertEqual(stage.draggingUpdated(tab), .move)
+        XCTAssertEqual(stage.dropZone.edge, .left)
+        XCTAssertEqual(stage.dropZone.frame.width, 497, accuracy: 0.5, "the highlight is A's final slot")
+
+        // Dropping it onto the pane that already shows A would change nothing, so the drop is refused.
+        let onItself = FakeDraggingInfo(location: stage.convert(CGPoint(x: 248, y: 300), to: nil), strings: [.string: otherTab.uuidString])
+        defer { onItself.pasteboard.releaseGlobally() }
+        XCTAssertEqual(stage.draggingUpdated(onItself), [])
+        XCTAssertTrue(stage.dropZone.isHidden)
+    }
+
     func testStageRefusesDropsThatWouldSqueezeAnyPaneBelowTheMinimum() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 600), styleMask: [.borderless], backing: .buffered, defer: true)
         let stage = CorralWorkspaceStageView(frame: NSRect(x: 0, y: 0, width: 300, height: 600))

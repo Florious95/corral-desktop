@@ -1246,6 +1246,9 @@ public final class CorralSidebarView: NSView {
     public var onRenameAgent: ((UUID) -> Void)?
     public var onOpenAgent: ((UUID) -> Void)?
     public var onCloseAgent: ((UUID) -> Void)?
+    /// "添加到当前标签页" is offered only for a session the active Tab does not show yet.
+    public var canAddAgentToCurrentTab: ((UUID) -> Bool)?
+    public var onAddAgentToCurrentTab: ((UUID) -> Void)?
     public var onToggleDevices: (() -> Void)?
     public private(set) var spaces: [CorralSidebarSpace] = []
     public private(set) var agents: [CorralSidebarAgent] = []
@@ -1351,6 +1354,7 @@ public final class CorralSidebarView: NSView {
     public func agentContextMenu(for id: UUID) -> NSMenu? {
         guard let agent = agents.first(where: { $0.id == id }) else { return nil }
         let controller = SessionContextMenuBuilder.makeMenu(for: agent.id, isFavorite: agent.isFavorite,
+            onAddToCurrentTab: canAddAgentToCurrentTab?(id) == true ? { [weak self] id in self?.onAddAgentToCurrentTab?(id) } : nil,
             onFavorite: { [weak self] id, value in self?.onToggleFavorite?(id, value) },
             onClose: { [weak self] id in self?.onCloseAgent?(id) })
         contextMenuControllers[id] = controller
@@ -1623,6 +1627,8 @@ public final class CorralWorkspaceStageView: NSView {
     public static let sessionPasteboardType = NSPasteboard.PasteboardType("com.corral.native.session")
     public var onDropSession: ((SessionID, SessionID?, SplitDropZoneView.Edge) -> Void)?
     public var onDropTab: ((UUID, SessionID?, SplitDropZoneView.Edge) -> Void)?
+    /// The focused session of a dragged Tab, so its drop preview matches the store result.
+    public var sessionForTab: ((UUID) -> SessionID?)?
     public var activeTabID: UUID?
     public let splitView = SplitWorkspaceView()
     public let dropZone = SplitDropZoneView()
@@ -1683,8 +1689,8 @@ public final class CorralWorkspaceStageView: NSView {
         if let raw = pasteboard.string(forType: Self.sessionPasteboardType), !raw.isEmpty {
             source = SessionID(raw)
         } else if let raw = pasteboard.string(forType: .string), let id = UUID(uuidString: raw), id != activeTabID {
-            // Another Tab's session never lives in the visible layout; only the candidate geometry matters.
-            source = SessionID("tab:" + raw)
+            // When the visible layout already shows that session, the drop rearranges it instead of adding it.
+            source = sessionForTab?(id) ?? SessionID("tab:" + raw)
         } else {
             return nil
         }

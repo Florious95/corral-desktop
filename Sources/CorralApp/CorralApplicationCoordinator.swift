@@ -398,6 +398,14 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             Task { @MainActor in await self.setWorkspaceFavorite(self.favoriteKey(for: descriptor), isFavorite: isFavorite) }
         }
         workspaceView.sidebar.onCloseAgent = { [weak self] id in self?.confirmCloseAgent(id: id) }
+        workspaceView.sidebar.canAddAgentToCurrentTab = { [weak self] id in
+            guard let self, let key = self.uiSessionKeys[id], let sessionID = self.sessions[key]?.descriptor.id else { return false }
+            return self.workspaceState.activeTab?.root?.contains(sessionID) != true
+        }
+        workspaceView.sidebar.onAddAgentToCurrentTab = { [weak self] id in
+            guard let self, let key = self.uiSessionKeys[id] else { return }
+            Task { @MainActor in await self.splitWorkspacePane(key, target: nil, edge: .right) }
+        }
         workspaceView.sidebar.onRenameAgent = { [weak self] id in self?.presentRenameAgent(id: id) }
         workspaceView.tabBar.onRenameTab = { [weak self] id, title in
             Task { @MainActor in await self?.renameWorkspaceTab(id, to: title) }
@@ -414,6 +422,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             guard let self, let key = self.sessionKey(for: source) else { return }
             Task { @MainActor in await self.splitWorkspacePane(key, target: target, edge: edge) }
         }
+        stage.sessionForTab = { [weak self] id in self?.workspaceState.tabs.first { $0.id == id }?.activeSessionID }
         stage.onDropTab = { [weak self] source, target, edge in
             Task { @MainActor in await self?.dropTab(source, onto: target, edge: edge) }
         }
@@ -558,7 +567,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
     public func selectSidebarSession(id: UUID) {
         guard let key = uiSessionKeys[id], sessions[key] != nil else { return }
         let sessionID = workspaceSessionID(for: key)
-        let tabID = workspaceState.tabs.first(where: { $0.sessionIDs.contains(sessionID) })?.id
+        let tabID = workspaceState.tabIndex(holding: sessionID).map { workspaceState.tabs[$0].id }
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let tabID {
@@ -1469,7 +1478,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         if !workspaceState.tabs.contains(where: { $0.sessionIDs.contains(sessionID) }) {
             await openSession(key, gesture: .doubleClick)
         }
-        guard let tab = workspaceState.tabs.first(where: { $0.sessionIDs.contains(sessionID) }) else {
+        guard let tab = workspaceState.tabIndex(holding: sessionID).map({ workspaceState.tabs[$0] }) else {
             showToast("无法在工作区中重命名此 Agent", kind: .error)
             return
         }
@@ -1478,7 +1487,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         updateSidebar(devices: cachedDevices)
     }
 
-    /// A Tab dragged onto a pane moves that Tab's focused session into the visible layout.
+    /// A Tab dragged onto a pane adds that Tab's focused session to the visible layout; the source Tab keeps it.
     private func dropTab(_ sourceID: UUID, onto target: SessionID?, edge: WorkspaceDropZone) async {
         guard let sourceSession = workspaceState.tabs.first(where: { $0.id == sourceID })?.activeSessionID,
               let key = sessionKey(for: sourceSession) else { return }

@@ -154,7 +154,7 @@ final class CorralWorkspaceStoreTests: XCTestCase {
         }
     }
 
-    func testDraggingExistingPaneAcrossTabsMovesItWithoutCreatingADuplicate() async throws {
+    func testDraggingAPaneFromAnotherTabAddsItAndTheSourceTabKeepsIt() async throws {
         let support = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: support) }
         let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
@@ -168,16 +168,120 @@ final class CorralWorkspaceStoreTests: XCTestCase {
 
         _ = try await store.splitSession(source, target: target, edge: .left)
         var state = await store.snapshot()
-        XCTAssertNil(state.tabs.first(where: { $0.id == sourceTabID })?.root)
-        XCTAssertFalse(state.tabs.first(where: { $0.id == sourceTabID })?.pinned == true)
-        XCTAssertFalse(state.tabs.first(where: { $0.id == targetTabID })?.pinned == true)
+        XCTAssertEqual(state.tabs.first(where: { $0.id == sourceTabID })?.root, .session(source), "the source Tab keeps its pane")
         XCTAssertEqual(state.tabs.first(where: { $0.id == targetTabID })?.sessionIDs, [source, target])
-        XCTAssertEqual(state.tabs.flatMap(\.sessionIDs).filter { $0 == source }.count, 1)
+        XCTAssertEqual(state.tabs.flatMap(\.sessionIDs).filter { $0 == source }.count, 2)
 
         _ = try await store.smartOpenSession(source)
         state = await store.snapshot()
-        XCTAssertEqual(state.activeTabID, targetTabID)
+        XCTAssertEqual(state.activeTabID, targetTabID, "the active Tab already shows the session, so it stays")
         XCTAssertEqual(state.tabs.count, 2)
+
+        // Dropping the session again inside the Tab that shows it rearranges it; it never duplicates within a Tab.
+        _ = try await store.splitSession(source, target: target, edge: .right)
+        state = await store.snapshot()
+        XCTAssertEqual(state.tabs.first(where: { $0.id == targetTabID })?.sessionIDs, [target, source])
+    }
+
+    func testOneTabRejectsADuplicatePaneWhileDifferentTabsMayShowTheSameSession() throws {
+        let shared = SessionID("shared")
+        let duplicateInOneTab = WorkspaceTab(
+            root: .split(direction: .horizontal, ratio: 0.5, first: .session(shared), second: .session(shared)),
+            activeSessionID: shared
+        )
+        XCTAssertThrowsError(try CorralWorkspaceState(tabs: [duplicateInOneTab], activeTabID: duplicateInOneTab.id))
+
+        let first = WorkspaceTab(root: .session(shared), activeSessionID: shared)
+        let second = WorkspaceTab(root: .session(shared), activeSessionID: shared)
+        XCTAssertNoThrow(try CorralWorkspaceState(tabs: [first, second], activeTabID: second.id))
+        XCTAssertThrowsError(try CorralWorkspaceState(tabs: [first, second], activeTabID: second.id, previewUID: shared),
+                             "a preview is never a pane of any Tab")
+    }
+
+    func testASessionSharedByTwoTabsIsSavedAndRestored() async throws {
+        let support = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let shared = try makeSession(id: "shared", ref: "shared-ref")
+        let companion = SessionID("companion")
+        _ = try await store.smartOpenSession(shared, gesture: .doubleClick)
+        _ = try await store.splitSession(companion, target: shared.id, edge: .right)
+        let splitTabID = await store.snapshot().activeTabID
+        let collectionTabID = try await store.createTab()
+        _ = try await store.splitSession(shared, edge: .center)
+
+        let saved = await store.snapshot()
+        XCTAssertEqual(saved.tabs.first(where: { $0.id == splitTabID })?.sessionIDs, [shared.id, companion])
+        XCTAssertEqual(saved.tabs.first(where: { $0.id == collectionTabID })?.root, .session(shared.id))
+        XCTAssertEqual(saved.sessionBindings.filter { $0.sessionID == shared.id }.count, 1)
+
+        let restored = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let reloaded = await restored.snapshot()
+        XCTAssertEqual(reloaded, saved, "a shared session must survive a reload instead of resetting the workspace")
+    }
+
+    func testOpeningASharedSessionPrefersTheActiveTabThenTheFirstTabShowingIt() async throws {
+        let support = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let shared = SessionID("shared")
+        _ = try await store.smartOpenSession(shared, gesture: .doubleClick)
+        let firstTabID = await store.snapshot().activeTabID
+        let secondTabID = try await store.createTab()
+        _ = try await store.splitSession(shared, edge: .center)
+
+        _ = try await store.smartOpenSession(shared)
+        var state = await store.snapshot()
+        XCTAssertEqual(state.activeTabID, secondTabID)
+        XCTAssertNil(state.previewUID)
+
+        _ = try await store.createTab()
+        _ = try await store.smartOpenSession(shared)
+        state = await store.snapshot()
+        XCTAssertEqual(state.activeTabID, firstTabID, "from a Tab without it, the first Tab showing it wins")
+    }
+
+    func testClosingASharedPaneDetachesItOnlyFromTheActiveTab() async throws {
+        let support = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let shared = try makeSession(id: "shared", ref: "shared-ref")
+        let companion = SessionID("companion")
+        _ = try await store.smartOpenSession(shared, gesture: .doubleClick)
+        _ = try await store.splitSession(companion, target: shared.id, edge: .right)
+        let splitTabID = await store.snapshot().activeTabID
+        let collectionTabID = try await store.createTab()
+        _ = try await store.splitSession(shared, edge: .center)
+        _ = try await store.switchTab(splitTabID)
+        let before = await store.snapshot()
+        XCTAssertEqual(before.tabs.map(\.sessionIDs), [[shared.id, companion], [shared.id]], "both Tabs show the session")
+
+        _ = try await store.closePane(shared.id)
+        let state = await store.snapshot()
+        XCTAssertEqual(state.tabs.first(where: { $0.id == splitTabID })?.root, .session(companion))
+        XCTAssertEqual(state.tabs.first(where: { $0.id == collectionTabID })?.root, .session(shared.id), "the other Tab keeps the session")
+        XCTAssertTrue(state.sessionBindings.contains { $0.sessionID == shared.id }, "the session is still shown, so its identity binding stays")
+    }
+
+    func testExplicitRemoteCloseRemovesASharedSessionFromEveryTab() async throws {
+        let support = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let shared = SessionID("shared")
+        let companion = SessionID("companion")
+        _ = try await store.smartOpenSession(shared, gesture: .doubleClick)
+        _ = try await store.splitSession(companion, target: shared, edge: .right)
+        let splitTabID = await store.snapshot().activeTabID
+        let collectionTabID = try await store.createTab()
+        _ = try await store.splitSession(shared, edge: .center)
+        let before = await store.snapshot()
+        XCTAssertEqual(before.tabs.map(\.sessionIDs), [[shared, companion], [shared]], "both Tabs show the session")
+
+        _ = try await store.removeClosedSession(shared)
+        let state = await store.snapshot()
+        XCTAssertEqual(state.tabs.first(where: { $0.id == splitTabID })?.root, .session(companion))
+        XCTAssertNil(state.tabs.first(where: { $0.id == collectionTabID })?.root)
+        XCTAssertFalse(state.tabs.flatMap(\.sessionIDs).contains(shared))
     }
 
     func testPaneCloseCollapsesOnlyClientLayoutAndClosingLastTabRestoresBlank() async throws {

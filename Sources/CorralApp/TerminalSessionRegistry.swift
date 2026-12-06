@@ -137,7 +137,8 @@ final class NativeTerminalStageView: NSView {
         var backgroundFrames: [SessionID: CGRect] = [:]
         for root in backgroundRoots {
             let backgroundPanes = Array(SplitLayout.project(root, in: bounds).panes.prefix(maximumVisiblePanes))
-            for pane in backgroundPanes {
+            // A session several Tabs show prewarms at the first such Tab's frame.
+            for pane in backgroundPanes where backgroundFrames[pane.sessionID] == nil {
                 guard let view = views[pane.sessionID] else { continue }
                 backgroundFrames[pane.sessionID] = view.anchoredFrame(in: terminalViewport(pane.frame, id: pane.sessionID))
             }
