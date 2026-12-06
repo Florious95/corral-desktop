@@ -5,6 +5,7 @@ public enum WorkspaceStoreError: Error, Equatable, Sendable {
     case invalidState
     case invalidSessionID
     case invalidFavoriteKey
+    case invalidDirectory
     case tabNotFound
 }
 
@@ -95,6 +96,8 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
     public var tabs: [WorkspaceTab]
     public var activeTabID: UUID
     public var favorites: Set<String>
+    /// Full directory paths, kept while a directory has no live session so it returns pinned.
+    public var pinnedDirectories: Set<String>
     public var previewUID: SessionID?
     public var sessionBindings: [WorkspaceSessionBinding]
 
@@ -127,10 +130,12 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
             ?? tabs.firstIndex { $0.root?.contains(sessionID) == true }
     }
 
-    private init(uncheckedTabs: [WorkspaceTab], activeTabID: UUID, favorites: Set<String>, previewUID: SessionID?, sessionBindings: [WorkspaceSessionBinding]) {
+    private init(uncheckedTabs: [WorkspaceTab], activeTabID: UUID, favorites: Set<String>, pinnedDirectories: Set<String>,
+                 previewUID: SessionID?, sessionBindings: [WorkspaceSessionBinding]) {
         tabs = uncheckedTabs
         self.activeTabID = activeTabID
         self.favorites = favorites
+        self.pinnedDirectories = pinnedDirectories
         self.previewUID = previewUID
         self.sessionBindings = sessionBindings
     }
@@ -139,24 +144,26 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
         tabs: [WorkspaceTab],
         activeTabID: UUID,
         favorites: Set<String> = [],
+        pinnedDirectories: Set<String> = [],
         previewUID: SessionID? = nil,
         sessionBindings: [WorkspaceSessionBinding] = []
     ) throws {
-        let candidate = Self(uncheckedTabs: tabs, activeTabID: activeTabID, favorites: favorites, previewUID: previewUID, sessionBindings: sessionBindings)
+        let candidate = Self(uncheckedTabs: tabs, activeTabID: activeTabID, favorites: favorites, pinnedDirectories: pinnedDirectories,
+                             previewUID: previewUID, sessionBindings: sessionBindings)
         guard candidate.isValid else { throw WorkspaceStoreError.invalidState }
         self = candidate
     }
 
     public static func initial() -> Self {
         let tab = WorkspaceTab(isImplicitBlank: true)
-        return Self(uncheckedTabs: [tab], activeTabID: tab.id, favorites: [], previewUID: nil, sessionBindings: [])
+        return Self(uncheckedTabs: [tab], activeTabID: tab.id, favorites: [], pinnedDirectories: [], previewUID: nil, sessionBindings: [])
     }
 
     public var isValid: Bool {
         guard !tabs.isEmpty,
               Set(tabs.map(\.id)).count == tabs.count,
               tabs.contains(where: { $0.id == activeTabID }),
-              favorites.allSatisfy({ !$0.isEmpty }) else { return false }
+              favorites.allSatisfy({ !$0.isEmpty }), pinnedDirectories.allSatisfy({ !$0.isEmpty }) else { return false }
 
         var foundUnpinned = false
         var displayedIDs = Set<SessionID>()
@@ -199,7 +206,7 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, tabs, favorites, sessionBindings
+        case version, tabs, favorites, pinnedDirectories, sessionBindings
         case activeTabID = "activeTabId"
         case previewUID = "previewUid"
     }
@@ -210,10 +217,13 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
         let tabs = try values.decode([WorkspaceTab].self, forKey: .tabs)
         let activeTabID = try values.decode(UUID.self, forKey: .activeTabID)
         let favorites = Set(try values.decode([String].self, forKey: .favorites))
+        // Files written before directory pins existed carry no key; they load unpinned at the same version.
+        let pinnedDirectories = Set(try values.decodeIfPresent([String].self, forKey: .pinnedDirectories) ?? [])
         let previewUID = try values.decodeIfPresent(SessionID.self, forKey: .previewUID)
         let bindings = try values.decodeIfPresent([WorkspaceSessionBinding].self, forKey: .sessionBindings) ?? []
         guard version == Self.currentVersion,
-              let candidate = try? Self(tabs: tabs, activeTabID: activeTabID, favorites: favorites, previewUID: previewUID, sessionBindings: bindings) else {
+              let candidate = try? Self(tabs: tabs, activeTabID: activeTabID, favorites: favorites, pinnedDirectories: pinnedDirectories,
+                                        previewUID: previewUID, sessionBindings: bindings) else {
             throw DecodingError.dataCorruptedError(forKey: .version, in: values, debugDescription: "Invalid workspace snapshot")
         }
         self = candidate
@@ -225,6 +235,7 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
         try values.encode(tabs, forKey: .tabs)
         try values.encode(activeTabID, forKey: .activeTabID)
         try values.encode(favorites.sorted(), forKey: .favorites)
+        try values.encode(pinnedDirectories.sorted(), forKey: .pinnedDirectories)
         try values.encodeIfPresent(previewUID, forKey: .previewUID)
         try values.encode(sessionBindings.sorted { $0.sessionID.rawValue < $1.sessionID.rawValue }, forKey: .sessionBindings)
     }
@@ -517,6 +528,15 @@ public actor CorralWorkspaceStore {
         guard !key.isEmpty else { throw WorkspaceStoreError.invalidFavoriteKey }
         var next = value
         if isFavorite { next.favorites.insert(key) } else { next.favorites.remove(key) }
+        try commit(next)
+        return value
+    }
+
+    /// Pins or unpins a directory by its full path; the pin outlives the directory's sessions.
+    public func setDirectoryPinned(_ directory: String, pinned: Bool) throws -> CorralWorkspaceState {
+        guard !directory.isEmpty else { throw WorkspaceStoreError.invalidDirectory }
+        var next = value
+        if pinned { next.pinnedDirectories.insert(directory) } else { next.pinnedDirectories.remove(directory) }
         try commit(next)
         return value
     }
