@@ -104,6 +104,29 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
     }
     public var visibleSessionID: SessionID? { previewUID ?? activeTab?.activeSessionID }
 
+    /// The active Tab's layout once `sessionID` is dropped at `edge` of `target` (default: the focused pane), as
+    /// `splitSession` commits it; nil when the drop changes nothing. Callers check its geometry before committing.
+    public func layoutAfterSplitting(_ sessionID: SessionID, target targetID: SessionID? = nil, edge: WorkspaceDropZone) -> WorkspaceLayoutNode? {
+        guard let activeTab else { return nil }
+        if let root = activeTab.root, root.contains(sessionID) {
+            guard let target = targetID ?? activeTab.activeSessionID ?? activeTab.sessionIDs.first else { return nil }
+            return root.dropping(sessionID, onto: target, edge: edge)
+        }
+        if previewUID == sessionID, activeTab.root == nil { return .session(sessionID) }
+        guard let root = activeTab.root ?? previewUID.map(WorkspaceLayoutNode.session) else { return .session(sessionID) }
+        let leaves = root.leafIDs
+        guard let target = targetID.flatMap({ leaves.contains($0) ? $0 : nil })
+                ?? activeTab.activeSessionID.flatMap({ leaves.contains($0) ? $0 : nil })
+                ?? leaves.first else { return nil }
+        return root.dropping(sessionID, onto: target, edge: edge)
+    }
+
+    /// The Tab that shows `sessionID`: the active Tab when several Tabs show it, otherwise the first one.
+    public func tabIndex(holding sessionID: SessionID) -> Int? {
+        tabs.firstIndex { $0.id == activeTabID && $0.root?.contains(sessionID) == true }
+            ?? tabs.firstIndex { $0.root?.contains(sessionID) == true }
+    }
+
     private init(uncheckedTabs: [WorkspaceTab], activeTabID: UUID, favorites: Set<String>, previewUID: SessionID?, sessionBindings: [WorkspaceSessionBinding]) {
         tabs = uncheckedTabs
         self.activeTabID = activeTabID
@@ -142,9 +165,11 @@ public struct CorralWorkspaceState: Codable, Equatable, Sendable {
             else if foundUnpinned { return false }
             if tab.isImplicitBlank && !tab.isBlank { return false }
             if let root = tab.root {
+                // A session appears at most once per Tab; several Tabs may show the same session.
                 var nodeCount = 0
-                guard Self.collect(root, depth: 0, nodeCount: &nodeCount, into: &displayedIDs) else { return false }
-                let leaves = Set(tab.sessionIDs)
+                var leaves = Set<SessionID>()
+                guard Self.collect(root, depth: 0, nodeCount: &nodeCount, into: &leaves) else { return false }
+                displayedIDs.formUnion(leaves)
                 guard let active = tab.activeSessionID, leaves.contains(active) else { return false }
             } else if tab.activeSessionID != nil {
                 return false
@@ -417,7 +442,7 @@ public actor CorralWorkspaceStore {
     }
 
     /// Five-zone drop (`WorkspaceLayoutNode.dropping`): edges split, center replaces the target pane. A virtual
-    /// preview becomes durable.
+    /// preview becomes durable. A session other Tabs show is added here and stays in those Tabs.
     @discardableResult
     public func splitSession(
         _ sessionID: SessionID,
@@ -427,81 +452,33 @@ public actor CorralWorkspaceStore {
         try applySplitSession(sessionID, target: targetID, edge: edge, identity: nil)
     }
 
+    /// `accepting` judges the resulting layout against the latest committed state, so splits queued behind each
+    /// other are each checked on the layout they would really change; a rejected split changes nothing.
     @discardableResult
     public func splitSession(
         _ session: SessionDescriptor,
         target targetID: SessionID? = nil,
-        edge: WorkspaceDropZone
+        edge: WorkspaceDropZone,
+        accepting: (@Sendable (WorkspaceLayoutNode) -> Bool)? = nil
     ) throws -> CorralWorkspaceState {
-        try applySplitSession(session.id, target: targetID, edge: edge, identity: WorkspaceSessionIdentity(session))
+        try applySplitSession(session.id, target: targetID, edge: edge, identity: WorkspaceSessionIdentity(session), accepting: accepting)
     }
 
     private func applySplitSession(
         _ sessionID: SessionID,
         target targetID: SessionID?,
         edge: WorkspaceDropZone,
-        identity: WorkspaceSessionIdentity?
+        identity: WorkspaceSessionIdentity?,
+        accepting: (@Sendable (WorkspaceLayoutNode) -> Bool)? = nil
     ) throws -> CorralWorkspaceState {
         guard !sessionID.rawValue.isEmpty,
               let activeIndex = value.tabs.firstIndex(where: { $0.id == value.activeTabID }) else {
             throw WorkspaceStoreError.invalidSessionID
         }
-        let activeTab = value.tabs[activeIndex]
-
-        if let (ownerIndex, ownerTab) = Self.tabContaining(sessionID, in: value), ownerTab.id != activeTab.id {
-            var next = value
-            guard let ownerRoot = next.tabs[ownerIndex].root else { return value }
-            let ownerActive = next.tabs[ownerIndex].activeSessionID
-            let remainingOwnerRoot = ownerRoot.removing(sessionID)
-            let ownerLeaves = remainingOwnerRoot?.leafIDs ?? []
-            next.tabs[ownerIndex].root = remainingOwnerRoot
-            next.tabs[ownerIndex].activeSessionID = ownerActive.flatMap { ownerLeaves.contains($0) ? $0 : nil } ?? ownerLeaves.first
-
-            let destinationRoot = activeTab.root ?? value.previewUID.map(WorkspaceLayoutNode.session)
-            if let destinationRoot {
-                let leaves = destinationRoot.leafIDs
-                if let target = targetID.flatMap({ leaves.contains($0) ? $0 : nil })
-                    ?? activeTab.activeSessionID.flatMap({ leaves.contains($0) ? $0 : nil })
-                    ?? leaves.first {
-                    next.tabs[activeIndex].root = destinationRoot.dropping(sessionID, onto: target, edge: edge) ?? destinationRoot
-                } else {
-                    next.tabs[activeIndex].root = .session(sessionID)
-                }
-            } else {
-                next.tabs[activeIndex].root = .session(sessionID)
-            }
-            next.tabs[activeIndex].activeSessionID = sessionID
-            next.tabs[activeIndex].isImplicitBlank = false
-            next.previewUID = nil
-            next.sessionBindings = Self.bindingsForVisibleSessions(next)
-            if let identity { next = Self.upsertingBinding(sessionID: sessionID, identity: identity, in: next) }
-            try commit(next)
-            return value
-        }
-
-        let hasDurableSource = activeTab.root?.contains(sessionID) ?? false
+        guard let layout = value.layoutAfterSplitting(sessionID, target: targetID, edge: edge),
+              accepting?(layout) ?? true else { return value }
         var next = value
-        var base = activeTab.root
-        if base == nil, let preview = value.previewUID { base = .session(preview) }
-
-        if hasDurableSource, let root = activeTab.root {
-            guard let resolvedTarget = targetID ?? activeTab.activeSessionID ?? activeTab.sessionIDs.first,
-                  let dropped = root.dropping(sessionID, onto: resolvedTarget, edge: edge) else { return value }
-            base = dropped
-        } else if value.previewUID == sessionID, activeTab.root == nil {
-            base = .session(sessionID)
-        } else if let currentRoot = base {
-            let leaves = currentRoot.leafIDs
-            guard let resolvedTarget = targetID.flatMap({ leaves.contains($0) ? $0 : nil })
-                    ?? activeTab.activeSessionID.flatMap({ leaves.contains($0) ? $0 : nil })
-                    ?? leaves.first,
-                  let dropped = currentRoot.dropping(sessionID, onto: resolvedTarget, edge: edge) else { return value }
-            base = dropped
-        } else {
-            base = .session(sessionID)
-        }
-
-        next.tabs[activeIndex].root = base
+        next.tabs[activeIndex].root = layout
         next.tabs[activeIndex].activeSessionID = sessionID
         next.tabs[activeIndex].isImplicitBlank = false
         next.previewUID = nil
@@ -585,8 +562,8 @@ public actor CorralWorkspaceStore {
 
     private static func smartOpen(_ sessionID: SessionID, gesture: SessionOpenGesture, in state: CorralWorkspaceState) -> CorralWorkspaceState {
         var next = state
-        if let (index, tab) = tabContaining(sessionID, in: state) {
-            next.activeTabID = tab.id
+        if let index = state.tabIndex(holding: sessionID) {
+            next.activeTabID = state.tabs[index].id
             next.tabs[index].activeSessionID = sessionID
             next.previewUID = nil
             return next
@@ -620,11 +597,6 @@ public actor CorralWorkspaceStore {
         let index = pinned ? next.tabs.prefix(while: \.pinned).count : next.tabs.count
         next.tabs.insert(updatedTab, at: index)
         return next
-    }
-
-    private static func tabContaining(_ sessionID: SessionID, in state: CorralWorkspaceState) -> (Int, WorkspaceTab)? {
-        guard let index = state.tabs.firstIndex(where: { $0.root?.contains(sessionID) == true }) else { return nil }
-        return (index, state.tabs[index])
     }
 
     private static func contains(_ sessionID: SessionID, in state: CorralWorkspaceState) -> Bool {
