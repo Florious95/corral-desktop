@@ -48,12 +48,12 @@ final class DirectoryPinTests: XCTestCase {
         let pinned = await waitUntil { sidebar.spaces.map(\.name) == ["All Spaces", "收藏", "gamma", "alpha", "beta"] }
         XCTAssertTrue(pinned)
 
-        try await fixture.link.emit(.control(.listing(listing(sequence: 2, directories: ["/work/beta", "/work/alpha"]))))
+        try await fixture.link.emit(.control(.listing(listing(sequence: 2, sessions: directories.filter { $0.key != "/work/gamma" }))))
         let gone = await waitUntil { sidebar.spaces.map(\.name) == ["All Spaces", "收藏", "alpha", "beta"] }
         XCTAssertTrue(gone, "a directory without sessions leaves the list")
         XCTAssertEqual(try savedPins(fixture), ["/work/gamma"], "its pin stays saved")
 
-        try await fixture.link.emit(.control(.listing(listing(sequence: 3, directories: Array(directories.keys)))))
+        try await fixture.link.emit(.control(.listing(listing(sequence: 3, sessions: directories))))
         let back = await waitUntil { sidebar.spaces.map(\.name) == ["All Spaces", "收藏", "gamma", "alpha", "beta"] }
         XCTAssertTrue(back, "it returns pinned: \(sidebar.spaces.map(\.name))")
         XCTAssertEqual(pinnedRows(in: sidebar), ["gamma"])
@@ -72,7 +72,7 @@ final class DirectoryPinTests: XCTestCase {
         XCTAssertEqual(sidebar.selectedSpaceID, CorralSidebarSpace.favoritesID, "pinning another row keeps 收藏 selected")
         XCTAssertEqual(sidebar.spacesTable.selectedRow, 1)
 
-        try await fixture.link.emit(.control(.listing(listing(sequence: 2, directories: Array(directories.keys)))))
+        try await fixture.link.emit(.control(.listing(listing(sequence: 2, sessions: directories))))
         try? await Task.sleep(for: .milliseconds(300)) // a later catalog refresh runs the same sidebar update
         XCTAssertEqual(sidebar.selectedSpaceID, CorralSidebarSpace.favoritesID, "a catalog refresh keeps 收藏 selected too")
         XCTAssertEqual(sidebar.spacesTable.selectedRow, 1)
@@ -102,6 +102,34 @@ final class DirectoryPinTests: XCTestCase {
         XCTAssertEqual(pinnedRows(in: sidebar), [])
     }
 
+    func testDirectoriesWithTheSameNameKeepTheirOrderAcrossUnrelatedPins() async throws {
+        let sessions = ["/work/left/Twin": "left-twin", "/work/right/Twin": "right-twin", "/work/c/twin": "case-twin",
+                        "/work/x/Twin": "x-twin", "/work/y/TWIN": "upper-twin", "/work/Zulu": "zulu"]
+        let expected = ["case-twin", "left-twin", "right-twin", "x-twin", "upper-twin"]
+        let fixture = try await makeFixture(sessions: sessions)
+        defer { cleanup(fixture) }
+        let sidebar = fixture.coordinator.workspaceView.sidebar
+        sidebar.selectSpace(id: CorralSidebarSpace.allSpacesID) // list every directory's agent, to tell the twin rows apart
+        // Same name (case-insensitively), so the full path decides: /work/c/twin, left/Twin, right/Twin, x/Twin, y/TWIN.
+        func twinOrder() -> [String] {
+            sidebar.spaces.filter { $0.name.lowercased() == "twin" }.compactMap { space in sidebar.agents.first { $0.spaceID == space.id }?.name }
+        }
+        XCTAssertEqual(twinOrder(), expected)
+        for round in 1...8 {
+            try choose("固定", onSpace: "Zulu", expecting: ["新建 Agent", "固定"], in: fixture)
+            let pinned = await waitUntil { sidebar.spaces.dropFirst(2).first?.name == "Zulu" }
+            XCTAssertTrue(pinned)
+            XCTAssertEqual(twinOrder(), expected, "round \(round): pinning Zulu")
+            try choose("取消固定", onSpace: "Zulu", expecting: ["新建 Agent", "取消固定"], in: fixture)
+            let unpinned = await waitUntil { sidebar.spaces.last?.name == "Zulu" }
+            XCTAssertTrue(unpinned)
+            XCTAssertEqual(twinOrder(), expected, "round \(round): unpinning Zulu")
+            try await fixture.link.emit(.control(.listing(listing(sequence: UInt64(round + 1), sessions: sessions))))
+            try? await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(twinOrder(), expected, "round \(round): catalog refresh")
+        }
+    }
+
     // MARK: - Fixture
 
     private struct Fixture {
@@ -111,7 +139,9 @@ final class DirectoryPinTests: XCTestCase {
         let root: URL
     }
 
-    private func makeFixture() async throws -> Fixture {
+    /// `sessions` maps each directory to the one session listed in it.
+    private func makeFixture(sessions: [String: String]? = nil) async throws -> Fixture {
+        let sessions = sessions ?? directories
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("corral-directory-pin-\(UUID().uuidString)", isDirectory: true)
         let store = try CorralWorkspaceStore(applicationSupportDirectory: root)
@@ -137,15 +167,15 @@ final class DirectoryPinTests: XCTestCase {
         window.displayIfNeeded()
         window.contentView?.layoutSubtreeIfNeeded()
         await coordinator.start()
-        try await link.emit(.control(.listing(listing(sequence: 1, directories: Array(directories.keys)))))
-        let listed = await waitUntil { coordinator.workspaceView.sidebar.spaces.count == 5 }
+        try await link.emit(.control(.listing(listing(sequence: 1, sessions: sessions))))
+        let listed = await waitUntil { coordinator.workspaceView.sidebar.spaces.count == 2 + sessions.count }
         XCTAssertTrue(listed)
         return Fixture(coordinator: coordinator, link: link, window: window, root: root)
     }
 
-    private func listing(sequence: UInt64, directories paths: [String]) throws -> SessionListing {
-        SessionListing(requestID: 1, sequence: sequence, workspaces: try paths.sorted().map { path in
-            let name = directories[path] ?? "agent"
+    private func listing(sequence: UInt64, sessions: [String: String]) throws -> SessionListing {
+        SessionListing(requestID: 1, sequence: sequence, workspaces: try sessions.keys.sorted().map { path in
+            let name = sessions[path] ?? "agent"
             return WorkspaceRecord(workingDirectory: path, sessionCount: 1, aggregateState: .idle, sessions: [
                 WireSessionRecord(reference: try SessionReference(name), name: name, workingDirectory: path, state: .idle, rows: 24, columns: 80)
             ])

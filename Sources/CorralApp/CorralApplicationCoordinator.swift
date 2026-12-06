@@ -3241,7 +3241,16 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
                 sessionID: descriptor.id
             )
         }
-        workspaceView.sidebar.setSpaces(Array(spacesByDirectory.values).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
+        // Equal names (two paths ending in the same folder, or differing only in case) are ordered by full path, so the
+        // rows never follow the dictionary's per-rebuild order.
+        let orderedSpaces = spacesByDirectory.sorted { lhs, rhs in
+            switch lhs.value.name.localizedCaseInsensitiveCompare(rhs.value.name) {
+            case .orderedAscending: true
+            case .orderedDescending: false
+            case .orderedSame: lhs.key < rhs.key
+            }
+        }
+        workspaceView.sidebar.setSpaces(orderedSpaces.map(\.value))
         workspaceView.sidebar.setAgents(agents)
         // The virtual Spaces always exist; only a directory that left the catalog falls back to All Spaces.
         if ![CorralSidebarSpace.allSpacesID, CorralSidebarSpace.favoritesID].contains(selectedSidebarSpaceID),
