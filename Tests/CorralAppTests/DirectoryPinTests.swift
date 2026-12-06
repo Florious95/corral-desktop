@@ -418,8 +418,8 @@ final class DirectoryPinTests: XCTestCase {
         XCTAssertFalse(workspace.sessionCard.isHidden, "\(label): the second card shows")
         let first = windowRect(of: workspace.sidebarCard), second = windowRect(of: workspace.sessionCard)
         let width = try XCTUnwrap(fixture.window.contentView).bounds.width
-        XCTAssertEqual(first.width, min(274, (width - 324) / 2), accuracy: 0.5, "\(label): the cards share what the stage leaves")
-        XCTAssertEqual(second.width, first.width, accuracy: 0.5, "\(label): both cards share one width")
+        XCTAssertEqual(first.width, min(274, ((width - 324) / 2).rounded(.down)), accuracy: 0.01, "\(label): the cards share what the stage leaves")
+        XCTAssertLessThan(abs(second.width - first.width), 0.01, "\(label): both cards share one width: \(first) and \(second)")
         XCTAssertGreaterThanOrEqual(first.width, 180, label)
         XCTAssertEqual(second.minX - first.maxX, 6, accuracy: 0.5, label)
         XCTAssertEqual(windowRect(of: workspace.tabBar).minX, second.maxX, accuracy: 0.5, "\(label): the tab bar starts after the second card")

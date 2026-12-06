@@ -2093,11 +2093,13 @@ public final class CorralWorkspaceView: NSView {
     private func updateSidebarColumns() {
         // Keep both the sidebar and two minimum-width terminal panes usable in
         // a one-third-width desktop window. Wide windows retain the full sidebar.
-        // Two columns split what a 300pt stage and its two gutters leave equally, each card keeping at least 180pt.
+        // Two columns split what a 300pt stage and its two gutters leave equally, each card keeping at least 180pt. The
+        // cards get the same whole-point width (a half point would round differently at each card's origin on a 1x
+        // display); an odd point goes to the stage.
         let twoColumn = sidebarIsVisible && sidebarLayout == .twoColumn && bounds.width >= Self.twoColumnMinimumWidth
         sidebar.setTwoColumn(twoColumn)
         sessionCard.isHidden = !twoColumn
-        let column = twoColumn ? min(Self.sidebarWidth, (bounds.width - 300 - 2 * CorralCardMetrics.gutter) / 2) : min(Self.sidebarWidth, max(180, bounds.width - 300))
+        let column = twoColumn ? min(Self.sidebarWidth, ((bounds.width - 300) / 2 - 2 * CorralCardMetrics.gutter).rounded(.down) + CorralCardMetrics.gutter) : min(Self.sidebarWidth, max(180, bounds.width - 300))
         applySidebarColumns(sidebarIsVisible ? column : 0, second: twoColumn ? column : 0)
     }
     /// Each column is a card plus its leading gutter. A collapsed or one-column sidebar gives the second column no width

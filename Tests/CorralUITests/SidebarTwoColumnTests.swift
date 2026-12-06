@@ -49,6 +49,24 @@ final class SidebarTwoColumnTests: XCTestCase {
         }
     }
 
+    func testOddWindowWidthsGiveBothCardsTheSameWholePointWidth() throws {
+        let (workspace, controller) = makeWorkspace()
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        populate(workspace.sidebar)
+        workspace.setSidebarLayout(.twoColumn)
+        for width in [threshold - 1, threshold, 685, 686, 687, 688, 689, 690, 685] {
+            resize(window, to: NSSize(width: width, height: 540))
+            let label = "\(Int(width))×540 at \(window.backingScaleFactor)x"
+            guard width >= threshold else { try assertOneColumn(workspace, label); continue }
+            try assertTwoColumns(workspace, label)
+            let clips = try [workspace.sidebar.spacesTable, workspace.sidebar.agentsTable].map { windowRect(of: try scrollView($0).contentView) }
+            XCTAssertLessThan(abs(clips[0].width - clips[1].width), 0.01, "\(label): the Spaces clip \(clips[0]) and the Agents clip \(clips[1]) share one width")
+            XCTAssertEqual(windowRect(of: workspace.stageContainer).width, width - 2 * (((width - 324) / 2).rounded(.down) + 6) - 12, accuracy: 0.01,
+                           "\(label): an odd point goes to the stage")
+        }
+    }
+
     func testCollapsingHidesBothCardsAndExpandingRestoresTheSavedLayout() throws {
         let (workspace, controller) = makeWorkspace()
         let window = try XCTUnwrap(controller.window)
@@ -176,26 +194,29 @@ final class SidebarTwoColumnTests: XCTestCase {
 
     private var threshold: CGFloat { CorralWorkspaceView.twoColumnMinimumWidth }
 
-    /// Two equal cards from the window's leading gutter, each list filling its own card, no fold chevrons, and the
-    /// titlebar, tab bar and stage after the second card with the stage at 300pt or more.
+    /// Two cards of one whole-point width from the window's leading gutter, each list filling its own card, no fold
+    /// chevrons, and the titlebar, tab bar and stage after the second card with exact gutters and the stage at 300pt or more.
     private func assertTwoColumns(_ workspace: CorralWorkspaceView, _ label: String) throws {
         let sidebar = workspace.sidebar, width = workspace.bounds.width
         XCTAssertTrue(sidebar.isTwoColumn, "\(label): two columns")
         XCTAssertFalse(workspace.sessionCard.isHidden, "\(label): the second card shows")
         let first = windowRect(of: workspace.sidebarCard), second = windowRect(of: workspace.sessionCard)
-        let card = min(274, (width - 324) / 2)
+        let card = min(274, ((width - 324) / 2).rounded(.down))
         XCTAssertGreaterThanOrEqual(card, 180, label)
-        XCTAssertEqual(first.width, card, accuracy: 0.5, "\(label): the first card is \(card)pt wide")
-        XCTAssertEqual(second.width, first.width, accuracy: 0.5, "\(label): both cards share one width")
-        XCTAssertEqual(first.minX, 6, accuracy: 0.5, label)
-        XCTAssertEqual(second.minX - first.maxX, 6, accuracy: 0.5, "\(label): one gutter between the cards")
+        XCTAssertEqual(first.width, card, accuracy: 0.01, "\(label): the first card is \(card)pt wide")
+        XCTAssertLessThan(abs(second.width - first.width), 0.01, "\(label): both cards share one width: \(first) and \(second)")
+        XCTAssertEqual(first.minX, 6, accuracy: 0.01, label)
+        XCTAssertEqual(second.minX - first.maxX, 6, accuracy: 0.01, "\(label): one gutter between the cards")
         XCTAssertEqual(second.minY, first.minY, accuracy: 0.5, label)
         XCTAssertEqual(second.maxY, first.maxY, accuracy: 0.5, label)
         let stage = windowRect(of: workspace.stageContainer), titleBar = windowRect(of: workspace.titleBar)
-        XCTAssertEqual(windowRect(of: workspace.tabBar).minX, second.maxX, accuracy: 0.5, "\(label): the tab bar starts after the second card")
-        XCTAssertEqual(stage.minX - second.maxX, 6, accuracy: 0.5, "\(label): the stage follows one gutter later")
+        XCTAssertEqual(windowRect(of: workspace.tabBar).minX, second.maxX, accuracy: 0.01, "\(label): the tab bar starts after the second card")
+        XCTAssertEqual(stage.minX - second.maxX, 6, accuracy: 0.01, "\(label): the stage follows one gutter later")
+        XCTAssertEqual(width - stage.maxX, 6, accuracy: 0.01, "\(label): and ends one gutter from the edge")
         XCTAssertGreaterThanOrEqual(stage.width, 300, "\(label): the stage keeps 300pt")
-        XCTAssertEqual(titleBar.maxX, second.maxX, accuracy: 0.5, "\(label): the titlebar spans both columns")
+        XCTAssertEqual(titleBar.maxX, second.maxX, accuracy: 0.01, "\(label): the titlebar spans both columns")
+        let origins = [first.minX, first.maxX, second.minX, second.maxX, stage.minX, windowRect(of: workspace.tabBar).minX, titleBar.maxX]
+        XCTAssertEqual(origins, origins.map { $0.rounded() }, "\(label): the column edges sit on whole points")
         let collapse = windowRect(of: workspace.titleBar.collapseButton), options = windowRect(of: workspace.titleBar.viewOptionsButton)
         XCTAssertTrue(titleBar.contains(collapse) && titleBar.contains(options) && options.maxX <= collapse.minX, "\(label): the titlebar controls sit side by side inside it")
         assertRect(windowRect(of: try scrollView(sidebar.spacesTable)), NSRect(x: first.minX, y: first.minY + CorralSidebarView.footerHeight, width: first.width,
