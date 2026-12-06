@@ -1707,13 +1707,11 @@ public final class CorralSidebarView: NSView {
         }
         scroll.documentView = table; scroll.drawsBackground = false; scroll.hasVerticalScroller = false; scroll.autohidesScrollers = true; scroll.borderType = .noBorder; scroll.translatesAutoresizingMaskIntoConstraints = false
     }
-    /// Bottom-up: a short list hugs the bottom edge (a top inset fills the space above its rows), and a scrollable one
-    /// keeps `bottomDistance` — the content below the viewport — so updates never shift the rows the user sees.
+    /// Bottom-up: a short list rests on the bottom edge (see `applyBottomInset`), and a scrollable one keeps `bottomDistance`
+    /// — the content below the viewport — so updates never shift the rows the user sees.
     private func sizeDocumentView(_ table: NSTableView, in scroll: NSScrollView, bottomDistance: CGFloat) {
         let rowsHeight = CGFloat(table.numberOfRows) * (table === spacesTable ? Self.spaceRowHeight : Self.agentRowHeight)
-        let viewport = scroll.frame.height
-        let inset = order == .bottomUp ? max(0, viewport - rowsHeight) : 0
-        if scroll.contentInsets.top != inset { scroll.contentInsets.top = inset }
+        let viewport = scroll.frame.height, inset = applyBottomInset(table, in: scroll)
         let size = NSSize(width: max(1, scroll.contentSize.width), height: max(viewport - inset, rowsHeight))
         if table.frame.size != size { table.setFrameSize(size) }
         guard order == .bottomUp else { return }
@@ -1722,6 +1720,14 @@ public final class CorralSidebarView: NSView {
         bounds.origin.y = size.height - bottomDistance - bounds.height
         clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
         scroll.reflectScrolledClipView(clip)
+    }
+    /// Bottom-up fills the space above a short list with a top inset. It is measured against the height Auto Layout is
+    /// about to apply, never the current frame: a scroll view cannot shrink below its inset, so a stale one would hold it open.
+    private func applyBottomInset(_ table: NSTableView, in scroll: NSScrollView) -> CGFloat {
+        let (viewport, rowHeight) = table === spacesTable ? (spacesHeight.constant, Self.spaceRowHeight) : (agentsHeight.constant, Self.agentRowHeight)
+        let inset = order == .bottomUp ? max(0, viewport - CGFloat(table.numberOfRows) * rowHeight) : 0
+        if scroll.contentInsets.top != inset { scroll.contentInsets.top = inset }
+        return inset
     }
     @objc private func toggleDevices() { onToggleDevices?() }
     @objc private func openSettings() { onSettings?() }

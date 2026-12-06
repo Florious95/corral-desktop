@@ -151,7 +151,88 @@ final class SidebarBottomUpTests: XCTestCase {
         XCTAssertEqual(sidebar.agents.map(\.name), ["Session 2", "Session 3", "Session 0", "Session 1"])
     }
 
+    func testShrinkingAndRestoringTheWindowKeepsBottomUpListsInsideTheCard() throws {
+        let (workspace, controller) = makeWorkspace()
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let sidebar = workspace.sidebar
+        let spaces = (0..<3).map { CorralSidebarSpace(name: "Project \($0)") }
+        sidebar.setSpaces(spaces)
+        sidebar.setAgents((0..<4).map { CorralSidebarAgent(name: "Session \($0)", spaceID: spaces[$0 % 3].id, sessionID: SessionID("session-\($0)")) })
+        var clicked: [SessionID] = []
+        workspace.onSelectAgent = { id, _ in clicked.append(id) }
+        settle(window)
+        let spacesScroll = try scrollView(containing: sidebar.spacesTable, in: sidebar)
+        let agentsScroll = try scrollView(containing: sidebar.agentsTable, in: sidebar)
+        func viewports() -> [NSRect] { [spacesScroll, spacesScroll.contentView, agentsScroll, agentsScroll.contentView].map(windowRect(of:)) }
+        let large = NSSize(width: 1400, height: 860), small = NSSize(width: 480, height: 540)
+        resize(window, to: small)
+        let smallTopDown = viewports()
+        resize(window, to: large)
+        let largeTopDown = viewports()
+
+        sidebar.setOrder(.bottomUp)
+        settle(window)
+        for round in 1...3 {
+            for (size, expected) in [(small, smallTopDown), (large, largeTopDown)] {
+                resize(window, to: size)
+                let label = "round \(round) at \(Int(size.width))×\(Int(size.height))"
+                XCTAssertEqual(viewports(), expected, "\(label): bottom-up lists keep the top-down scroll and clip frames")
+                let card = windowRect(of: workspace.sidebarCard)
+                for frame in viewports() {
+                    XCTAssertGreaterThanOrEqual(frame.minY, card.minY + CorralSidebarView.footerHeight, "\(label): \(frame) sits above the footer")
+                    XCTAssertLessThanOrEqual(frame.maxY, card.maxY, "\(label): \(frame) stays inside the card")
+                }
+                let agentsClip = windowRect(of: agentsScroll.contentView)
+                XCTAssertEqual(windowRect(ofRow: sidebar.agents.count - 1, in: sidebar.agentsTable).minY, agentsClip.minY, accuracy: 0.5,
+                               "\(label): the last agent rests on the bottom edge")
+                for row in sidebar.agents.indices {
+                    let rect = windowRect(ofRow: row, in: sidebar.agentsTable)
+                    XCTAssertTrue(agentsClip.contains(rect), "\(label): agent row \(row) \(rect) is inside its clip \(agentsClip)")
+                    let center = NSPoint(x: rect.midX, y: rect.midY)
+                    let hit = window.contentView?.hitTest(center)
+                    XCTAssertTrue(hit === sidebar.agentsTable || hit?.isDescendant(of: sidebar.agentsTable) == true, "\(label): agent row \(row) is hit")
+                    XCTAssertNotNil(sidebar.agentsTable.menu(for: try mouseEvent(.rightMouseDown, at: center, in: window)), "\(label): agent row \(row) right-clicks")
+                    XCTAssertEqual(sidebar.agentsTable.selectedRow, row, "\(label): the right-click resolves agent row \(row)")
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { window.sendEvent(try mouseEvent(type, at: center, in: window)) }
+                    XCTAssertEqual(clicked.last, sidebar.agents[row].sessionID, "\(label): a left-click opens agent row \(row)")
+                }
+                let spacesClip = windowRect(of: spacesScroll.contentView)
+                for row in sidebar.spaces.indices {
+                    let rect = windowRect(ofRow: row, in: sidebar.spacesTable)
+                    XCTAssertTrue(spacesClip.contains(rect), "\(label): Spaces row \(row) \(rect) is inside its clip \(spacesClip)")
+                    let center = NSPoint(x: rect.midX, y: rect.midY)
+                    let hit = window.contentView?.hitTest(center)
+                    XCTAssertTrue(hit === sidebar.spacesTable || hit?.isDescendant(of: sidebar.spacesTable) == true, "\(label): Spaces row \(row) is hit")
+                    if sidebar.spaces[row].kind == .workspace {
+                        XCTAssertEqual(sidebar.spacesTable.menu(for: try mouseEvent(.rightMouseDown, at: center, in: window))?.title, sidebar.spaces[row].name,
+                                       "\(label): Spaces row \(row) right-clicks")
+                    }
+                }
+            }
+        }
+
+        sidebar.setAgentsExpanded(false) // folding Agents collapses its scroll view, inset and all
+        settle(window)
+        XCTAssertEqual(agentsScroll.frame.height, 0, "a folded bottom-up Agents list takes no height")
+        sidebar.setAgentsExpanded(true)
+        settle(window)
+        XCTAssertEqual(viewports(), largeTopDown, "unfolding restores the top-down frames")
+        XCTAssertEqual(windowRect(ofRow: sidebar.agents.count - 1, in: sidebar.agentsTable).minY, windowRect(of: agentsScroll).minY, accuracy: 0.5)
+    }
+
     // MARK: - Helpers
+
+    private func resize(_ window: NSWindow, to size: NSSize) {
+        window.setContentSize(size)
+        settle(window)
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType, at location: NSPoint, in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
 
     private func makeWorkspace() -> (CorralWorkspaceView, CorralWindowController) {
         _ = NSApplication.shared
