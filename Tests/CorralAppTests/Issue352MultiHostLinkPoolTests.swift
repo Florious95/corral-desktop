@@ -164,6 +164,34 @@ final class Issue352MultiHostLinkPoolTests: XCTestCase {
         await coordinator.stop()
     }
 
+    func testTheSameDirectoryOnTwoHostsIsOneSpaceWithOnePin() async throws {
+        let harness = try await Harness(devices: [alpha, beta], explicitEndpoint: nil)
+        defer { harness.close() }
+        let coordinator = harness.coordinator, sidebar = coordinator.workspaceView.sidebar
+        await coordinator.start()
+        let bothDialed = await waitUntil {
+            let seed = await harness.seed.dialedDeviceIDs
+            let made = await harness.madeLinks.first?.dialedDeviceIDs ?? []
+            return Set(seed + made) == [self.alpha.id, self.beta.id]
+        }
+        XCTAssertTrue(bothDialed)
+        let reference = try SessionReference("%1")
+        try await harness.seed.emit(.control(.listing(listing(sequence: 1, reference: reference, name: "first-host-agent", directory: "/shared/project"))))
+        let second = try XCTUnwrap(harness.madeLinks.first)
+        try await second.emit(.control(.listing(listing(sequence: 1, reference: reference, name: "second-host-agent", directory: "/shared/project"))))
+        let merged = await waitUntil { sidebar.spaces.map(\.name) == ["All Spaces", "收藏", "project"] && sidebar.spaces[2].agentCount == 2 }
+        XCTAssertTrue(merged, "one path on two hosts is one Space: \(sidebar.spaces.map(\.name))")
+
+        let space = sidebar.spaces[2]
+        let pin = try XCTUnwrap(sidebar.spaceContextMenu(for: space.id)?.items.first { $0.title == "固定" })
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(pin.action), to: pin.target, from: pin))
+        let pinned = await waitUntil { sidebar.spaceContextMenu(for: space.id)?.items.contains { $0.title == "取消固定" } == true }
+        XCTAssertTrue(pinned, "the single Space carries one pin for both hosts")
+        XCTAssertEqual(sidebar.spaces.map(\.name), ["All Spaces", "收藏", "project"])
+        XCTAssertEqual(sidebar.spaces[2].agentCount, 2)
+        await coordinator.stop()
+    }
+
     private func listing(sequence: UInt64, reference: SessionReference, name: String, directory: String) -> SessionListing {
         SessionListing(requestID: 1, sequence: sequence, workspaces: [
             WorkspaceRecord(workingDirectory: directory, sessionCount: 1, aggregateState: .idle, sessions: [

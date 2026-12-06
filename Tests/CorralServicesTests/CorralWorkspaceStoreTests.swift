@@ -305,6 +305,44 @@ final class CorralWorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(onDisk, accepted, "nor workspace.json")
     }
 
+    func testAWorkspaceFileWrittenBeforeDirectoryPinsStillLoads() async throws {
+        let support = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        _ = try await store.smartOpenSession(SessionID("saved"), gesture: .doubleClick)
+        _ = try await store.setFavorite("device/project/agent", isFavorite: true)
+        let saved = await store.snapshot()
+        let file = support.appendingPathComponent("com.corral.native.dev/workspace.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertNotNil(json.removeValue(forKey: "pinnedDirectories"), "today's file carries the key")
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+
+        let reopened = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let restored = await reopened.snapshot()
+        XCTAssertEqual(restored, saved, "an older file keeps its Tabs and favorites instead of resetting")
+        XCTAssertTrue(restored.pinnedDirectories.isEmpty)
+    }
+
+    func testDirectoryPinsPersistAndOutliveEveryPane() async throws {
+        let support = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let session = SessionID("only")
+        _ = try await store.smartOpenSession(session, gesture: .doubleClick)
+        _ = try await store.setDirectoryPinned("/work/project", pinned: true)
+        _ = try await store.setDirectoryPinned("/work/other", pinned: true)
+        _ = try await store.setDirectoryPinned("/work/other", pinned: false)
+        do { _ = try await store.setDirectoryPinned("", pinned: true); XCTFail("an empty path is not a directory") } catch {}
+        _ = try await store.removeClosedSession(session)
+        let activeTabID = await store.snapshot().activeTabID
+        let afterLastPane = try await store.closeTab(activeTabID)
+        XCTAssertEqual(afterLastPane.pinnedDirectories, ["/work/project"], "a pin does not depend on any live pane")
+
+        let reopened = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let restored = await reopened.snapshot()
+        XCTAssertEqual(restored.pinnedDirectories, ["/work/project"])
+    }
+
     func testPaneCloseCollapsesOnlyClientLayoutAndClosingLastTabRestoresBlank() async throws {
         let support = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: support) }

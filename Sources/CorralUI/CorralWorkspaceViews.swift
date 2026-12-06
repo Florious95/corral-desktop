@@ -885,14 +885,16 @@ public struct CorralSidebarSpace: Identifiable, Sendable, Equatable {
     public var workingCount: Int
     public var agentCount: Int
     public var kind: CorralSidebarSpaceKind
+    /// A pinned directory leads the directory rows.
+    public var isPinned: Bool
     public var isVirtual: Bool { kind != .workspace }
     public var isBranchWorkspace: Bool {
         name.lowercased().split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains {
             $0 == "branch" || $0 == "feature" || $0.hasPrefix("branch-") || $0.hasPrefix("feature-")
         }
     }
-    public init(id: UUID = UUID(), name: String, workingCount: Int = 0, agentCount: Int = 0, isVirtual: Bool = false, kind: CorralSidebarSpaceKind = .workspace) {
-        self.id = id; self.name = name; self.workingCount = workingCount; self.agentCount = agentCount
+    public init(id: UUID = UUID(), name: String, workingCount: Int = 0, agentCount: Int = 0, isVirtual: Bool = false, kind: CorralSidebarSpaceKind = .workspace, isPinned: Bool = false) {
+        self.id = id; self.name = name; self.workingCount = workingCount; self.agentCount = agentCount; self.isPinned = isPinned
         self.kind = isVirtual ? (name == "收藏" ? .favorites : .allSpaces) : kind
     }
 }
@@ -1066,6 +1068,16 @@ final class CorralSidebarSectionHeader: NSView {
     override func mouseDown(with event: NSEvent) { onToggle?() }
 }
 
+/// Spaces rows open their context menu on right-click; selecting a Space stays a left-click choice.
+@MainActor
+final class CorralSpacesTableView: NSTableView {
+    var contextMenuForRow: ((Int) -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        return row >= 0 ? contextMenuForRow?(row) : nil
+    }
+}
+
 @MainActor
 final class CorralAgentTableView: NSTableView {
     var sessionIDForRow: ((Int) -> SessionID?)?
@@ -1187,6 +1199,12 @@ private final class SidebarTableData: NSObject, NSTableViewDataSource, NSTableVi
             label.font = .systemFont(ofSize: 13.5, weight: isSelected ? .semibold : .regular); label.textColor = CorralAestheticTokens.text
             label.lineBreakMode = .byTruncatingTail; label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); label.setContentHuggingPriority(.init(1), for: .horizontal)
             rowStack.addArrangedSubview(icon); rowStack.addArrangedSubview(label)
+            if space.isPinned {
+                let pin = NSImageView(image: CorralLegacyIcon.image(.pin, size: 11) ?? NSImage())
+                pin.contentTintColor = CorralAestheticTokens.textMuted
+                pin.identifier = NSUserInterfaceItemIdentifier("corral.sidebar.space.pinned"); pin.setAccessibilityLabel("已固定")
+                rowStack.addArrangedSubview(pin)
+            }
             if space.kind == .workspace {
                 let add = NSButton(title: "", target: sidebar, action: #selector(CorralSidebarView.createAgentForSpaceButton(_:)))
                 add.image = CorralLegacyIcon.image(.plus, size: 13, tint: CorralAestheticTokens.icon); add.imagePosition = .imageOnly; add.imageScaling = .scaleProportionallyDown
@@ -1248,7 +1266,7 @@ private final class SidebarTableData: NSObject, NSTableViewDataSource, NSTableVi
 
 @MainActor
 public final class CorralSidebarView: NSView {
-    public let spacesTable = NSTableView()
+    public let spacesTable: NSTableView = CorralSpacesTableView()
     public let agentsTable: NSTableView = CorralAgentTableView()
     public let deviceBadgeView = CorralDeviceBadgeView()
     public let devicesButton = NSButton(title: "设备", target: nil, action: nil)
@@ -1257,6 +1275,7 @@ public final class CorralSidebarView: NSView {
     public var onCreateAgent: ((UUID?) -> Void)?
     public var onCreateSpace: (() -> Void)?
     public var onSelectSpace: ((UUID) -> Void)?
+    public var onSetSpacePinned: ((UUID, Bool) -> Void)?
     public var onSelectAgent: ((SessionID, SessionOpenGesture) -> Void)?
     public var onToggleFavorite: ((UUID, Bool) -> Void)?
     public var onRenameAgent: ((UUID) -> Void)?
@@ -1351,16 +1370,26 @@ public final class CorralSidebarView: NSView {
     public func setSpaces(_ spaces: [CorralSidebarSpace]) {
         let previous = self.spaces
         let workspaces = spaces.filter { $0.kind == .workspace && !$0.isVirtual }
+        // Pinned directories lead; each group keeps the caller's (alphabetical) order.
         self.spaces = [
             CorralSidebarSpace(id: CorralSidebarSpace.allSpacesID, name: "All Spaces", kind: .allSpaces),
             CorralSidebarSpace(id: CorralSidebarSpace.favoritesID, name: "收藏", kind: .favorites)
-        ] + workspaces
+        ] + workspaces.filter(\.isPinned) + workspaces.filter { !$0.isPinned }
         applyAgentCounts()
         guard self.spaces != previous else { return }
         spaceData.spaces = self.spaces
         let selectionWasRemoved = !self.spaces.contains { $0.id == selectedSpaceID }
         if selectionWasRemoved { selectedSpaceID = CorralSidebarSpace.allSpacesID }
-        spacesTable.reloadData()
+        let previousIDs = previous.map(\.id), currentIDs = self.spaces.map(\.id)
+        if previousIDs != currentIDs, previousIDs.count == currentIDs.count, Set(previousIDs) == Set(currentIDs) {
+            // A pin toggle slides the rows like a favorite toggle; only the rows whose content changed redraw.
+            animateRowMoves(in: spacesTable, from: previousIDs, to: currentIDs)
+            let previousByID = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
+            let changed = IndexSet(self.spaces.indices.filter { previousByID[self.spaces[$0].id] != self.spaces[$0] })
+            spacesTable.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+        } else {
+            spacesTable.reloadData()
+        }
         updateScrollHeights()
         if let index = self.spaces.firstIndex(where: { $0.id == selectedSpaceID }) { spacesTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
         refreshVisibleAgents()
@@ -1381,9 +1410,19 @@ public final class CorralSidebarView: NSView {
         let menu = NSMenu(title: space.name)
         let item = menu.addItem(withTitle: "新建 Agent", action: #selector(createAgentForSpace(_:)), keyEquivalent: "")
         item.target = self; item.representedObject = id; item.image = CorralLegacyIcon.image(.plus, size: 14)
+        // "固定" rather than "置顶": pinned rows lead the list, which bottom-up order puts at the bottom edge.
+        let pinned = !space.isPinned
+        let pin = menu.addItem(withTitle: pinned ? "固定" : "取消固定", action: #selector(setPinForSpace(_:)), keyEquivalent: "")
+        pin.target = self; pin.representedObject = SpacePinRequest(id: id, pinned: pinned); pin.image = CorralLegacyIcon.image(.pin, size: 14)
         return menu
     }
+    /// The target state is fixed when the menu is built, so a menu left open across a change never flips a pin back.
+    private struct SpacePinRequest { let id: UUID; let pinned: Bool }
     @objc fileprivate func createAgentForSpace(_ item: NSMenuItem) { if let id = item.representedObject as? UUID { onCreateAgent?(id) } }
+    @objc fileprivate func setPinForSpace(_ item: NSMenuItem) {
+        guard let request = item.representedObject as? SpacePinRequest else { return }
+        onSetSpacePinned?(request.id, request.pinned)
+    }
     @objc fileprivate func createAgentForSpaceButton(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue, let id = UUID(uuidString: String(raw.dropFirst(CorralSidebarRowView.hoverControlPrefix.count))) else { return }
         onCreateAgent?(id)
@@ -1530,22 +1569,25 @@ public final class CorralSidebarView: NSView {
             agentsTable.deselectAll(nil)
         }
     }
-    private func animateAgentReorder(from previous: [CorralSidebarAgent], to updated: [CorralSidebarAgent], highlighting favoriteIDs: Set<UUID>) {
-        let oldIDs = previous.map(\.id)
-        let newIDs = updated.map(\.id)
+    /// Slides `table`'s rows from `oldIDs` to `newIDs` order (the favorite / pin reorder motion).
+    private func animateRowMoves(in table: NSTableView, from oldIDs: [UUID], to newIDs: [UUID]) {
         var order = oldIDs
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.38
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
             context.allowsImplicitAnimation = true
-            agentsTable.beginUpdates()
+            table.beginUpdates()
             for (destination, id) in newIDs.enumerated() {
                 guard let source = order.firstIndex(of: id), source != destination else { continue }
-                agentsTable.moveRow(at: source, to: destination)
+                table.moveRow(at: source, to: destination)
                 order.insert(order.remove(at: source), at: destination)
             }
-            agentsTable.endUpdates()
+            table.endUpdates()
         }
+    }
+    private func animateAgentReorder(from previous: [CorralSidebarAgent], to updated: [CorralSidebarAgent], highlighting favoriteIDs: Set<UUID>) {
+        let newIDs = updated.map(\.id)
+        animateRowMoves(in: agentsTable, from: previous.map(\.id), to: newIDs)
         let previousByID = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
         let updatedByID = Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0) })
         let changedIDs = Set(updated.compactMap { previousByID[$0.id] != $0 ? $0.id : nil })
@@ -1598,6 +1640,12 @@ public final class CorralSidebarView: NSView {
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name")))
         table.headerView = nil; table.rowSizeStyle = .custom; table.intercellSpacing = .zero; table.backgroundColor = .clear; table.style = .plain; table.selectionHighlightStyle = .regular
         table.dataSource = data; table.delegate = data; table.usesAutomaticRowHeights = false
+        if data.kind == .spaces, let spacesTable = table as? CorralSpacesTableView {
+            spacesTable.contextMenuForRow = { [weak data] row in
+                guard let data, data.spaces.indices.contains(row) else { return nil }
+                return data.sidebar?.spaceContextMenu(for: data.spaces[row].id)
+            }
+        }
         if data.kind == .agents, let agentTable = table as? CorralAgentTableView {
             table.setDraggingSourceOperationMask(.move, forLocal: true)
             agentTable.sessionIDForRow = { [weak data] row in

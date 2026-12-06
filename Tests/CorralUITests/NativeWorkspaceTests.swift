@@ -627,7 +627,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertEqual(sidebar.agentsTable.dataSource?.numberOfRows?(in: sidebar.agentsTable), 2)
         XCTAssertEqual(sidebar.agents.first?.id, favorite.id)
         XCTAssertNil(sidebar.spaceContextMenu(for: virtualID))
-        XCTAssertEqual(sidebar.spaceContextMenu(for: spaceID)?.items.map(\.title), ["新建 Agent"])
+        XCTAssertEqual(sidebar.spaceContextMenu(for: spaceID)?.items.map(\.title), ["新建 Agent", "固定"])
 
         var favoriteChange: (UUID, Bool)?
         var closed: UUID?

@@ -393,6 +393,11 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             Task { @MainActor in await self.focusWorkspacePane(sessionID, in: tabID) }
         }
         workspaceView.sidebar.onSelectSpace = { [weak self] id in self?.selectedSidebarSpaceID = id }
+        workspaceView.sidebar.onSetSpacePinned = { [weak self] id, pinned in
+            // A Space ID names one directory for the whole run (`spaceIDsByDirectory` never reassigns it).
+            guard let self, let directory = self.directoriesBySpaceID[id] else { return }
+            Task { @MainActor in await self.setDirectoryPinned(directory, pinned: pinned) }
+        }
         workspaceView.sidebar.onToggleFavorite = { [weak self] id, isFavorite in
             guard let self, let key = self.uiSessionKeys[id], let descriptor = self.sessions[key]?.descriptor else { return }
             Task { @MainActor in await self.setWorkspaceFavorite(self.favoriteKey(for: descriptor), isFavorite: isFavorite) }
@@ -714,6 +719,11 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             lastConnectionError = String(describing: error)
             updateTerminalStage()
         }
+    }
+
+    public func setDirectoryPinned(_ directory: String, pinned: Bool) async {
+        do { await applyWorkspaceState(try await workspaceStore.setDirectoryPinned(directory, pinned: pinned)) }
+        catch { lastConnectionError = String(describing: error) }
     }
 
     public func setWorkspaceFavorite(_ key: String, isFavorite: Bool) async {
@@ -3209,7 +3219,8 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
                 directoriesBySpaceID[id] = directory
                 if spacesByDirectory[directory] == nil {
                     let label = URL(fileURLWithPath: directory).lastPathComponent
-                    spacesByDirectory[directory] = CorralSidebarSpace(id: id, name: label.isEmpty ? directory : label)
+                    spacesByDirectory[directory] = CorralSidebarSpace(id: id, name: label.isEmpty ? directory : label,
+                                                                      isPinned: workspaceState.pinnedDirectories.contains(directory))
                 }
                 spaceID = id
             }
@@ -3230,9 +3241,19 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
                 sessionID: descriptor.id
             )
         }
-        workspaceView.sidebar.setSpaces(Array(spacesByDirectory.values).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
+        // Equal names (two paths ending in the same folder, or differing only in case) are ordered by full path, so the
+        // rows never follow the dictionary's per-rebuild order.
+        let orderedSpaces = spacesByDirectory.sorted { lhs, rhs in
+            switch lhs.value.name.localizedCaseInsensitiveCompare(rhs.value.name) {
+            case .orderedAscending: true
+            case .orderedDescending: false
+            case .orderedSame: lhs.key < rhs.key
+            }
+        }
+        workspaceView.sidebar.setSpaces(orderedSpaces.map(\.value))
         workspaceView.sidebar.setAgents(agents)
-        if selectedSidebarSpaceID != CorralSidebarSpace.allSpacesID,
+        // The virtual Spaces always exist; only a directory that left the catalog falls back to All Spaces.
+        if ![CorralSidebarSpace.allSpacesID, CorralSidebarSpace.favoritesID].contains(selectedSidebarSpaceID),
            !spacesByDirectory.values.contains(where: { $0.id == selectedSidebarSpaceID }) {
             selectedSidebarSpaceID = CorralSidebarSpace.allSpacesID
         }
