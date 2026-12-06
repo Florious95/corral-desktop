@@ -104,6 +104,26 @@ final class TabHeaderStageDropTests: XCTestCase {
         }
     }
 
+    func testReleasingATabOutsideBothTheBarAndTheStageCancels() throws {
+        let (window, workspace, tabs) = try makeWorkspace()
+        let stage = workspace.stageContainer
+        stage.splitView.update(root: .session(a), focusedSessionID: a)
+        stage.sessionForTab = { [s] _ in s }
+        var drops = 0
+        stage.onDropTab = { _, _, _ in drops += 1 }
+        let stageFrame = stage.convert(stage.bounds, to: nil), barFrame = workspace.tabBar.convert(workspace.tabBar.bounds, to: nil)
+        let content = try XCTUnwrap(window.contentView).frame
+        // The gutters right of, below and left of the stage: inside the window, outside both the stage and the bar.
+        for point in [NSPoint(x: stageFrame.maxX + 3, y: stageFrame.midY), NSPoint(x: stageFrame.midX, y: stageFrame.minY - 3),
+                      NSPoint(x: stageFrame.minX - 3, y: stageFrame.midY)] {
+            XCTAssertTrue(content.contains(point))
+            XCTAssertFalse(stageFrame.contains(point))
+            XCTAssertFalse(barFrame.contains(point))
+            try dragTab(tabs[0], in: workspace, window: window, to: point)
+        }
+        XCTAssertEqual(drops, 0)
+    }
+
     // MARK: - Fixture
 
     /// Presses Tab `tab`, lifts it, holds it over the refused stage `point` and releases there: no highlight, and the

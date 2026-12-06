@@ -325,6 +325,44 @@ final class MultiTabCoexistenceTests: XCTestCase {
         XCTAssertFalse(commands.contains { switch $0 { case .subscribe, .unsubscribe, .resize: true; default: false } })
     }
 
+    func testReleasingATabHeaderInTheGutterRightOfTheStageCancelsWithoutReordering() async throws {
+        // Tabs [A, B | C] with B | C active on a 480pt window; A is released in the 6pt gutter right of the stage.
+        let fixture = try await makeFixture(references: ["incoming", "left", "right"], windowWidth: 480) { store, ids in
+            try await Self.openIncomingTabAndActivePair(store, incoming: ids[0], left: ids[1], right: ids[2])
+        }
+        defer { cleanup(fixture) }
+        let coordinator = fixture.coordinator, window = fixture.window, stage = coordinator.workspaceView.stageContainer
+        let ready = await waitUntil { coordinator.workspaceView.sidebar.agents.count == 3 && coordinator.subscribedSessionIDs.count == 2 }
+        XCTAssertTrue(ready)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let tabOrder = coordinator.workspaceState.tabs.map(\.id), rootBefore = coordinator.workspaceState.activeTab?.root
+        let bar = coordinator.workspaceView.tabBar
+        let headers = descendants(of: bar)
+            .filter { $0.accessibilityIdentifier() == "corral.tab" }
+            .sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        let source = try XCTUnwrap(headers.first).convert(try XCTUnwrap(headers.first).bounds, to: nil)
+        let start = NSPoint(x: source.midX, y: source.midY)
+        let stageFrame = stage.convert(stage.bounds, to: nil)
+        let gutter = NSPoint(x: stageFrame.maxX + 3, y: stageFrame.midY)
+        XCTAssertTrue(try XCTUnwrap(window.contentView).frame.contains(gutter), "in the window content")
+        XCTAssertFalse(stageFrame.contains(gutter), "outside the stage")
+        XCTAssertFalse(bar.convert(bar.bounds, to: nil).contains(gutter), "outside the tab bar")
+        let commandsBefore = await fixture.link.commands().count
+
+        send(.leftMouseDown, at: start, in: window)
+        send(.leftMouseDragged, at: NSPoint(x: start.x + 20, y: start.y), in: window)
+        send(.leftMouseDragged, at: gutter, in: window)
+        XCTAssertTrue(stage.dropZone.isHidden)
+        send(.leftMouseUp, at: gutter, in: window)
+        try? await Task.sleep(for: .milliseconds(400))
+
+        XCTAssertEqual(coordinator.workspaceState.tabs.map(\.id), tabOrder, "a release outside the bar and the stage cancels")
+        XCTAssertEqual(coordinator.workspaceView.tabs.map(\.id), tabOrder)
+        XCTAssertEqual(coordinator.workspaceState.activeTab?.root, rootBefore)
+        let commands = await fixture.link.commands().dropFirst(commandsBefore)
+        XCTAssertFalse(commands.contains { switch $0 { case .subscribe, .unsubscribe, .resize: true; default: false } })
+    }
+
     func testAHiddenSessionShownByTwoBackgroundTabsPrewarmsAtTheFirstTabsFrame() throws {
         _ = NSApplication.shared
         let stage = NativeTerminalStageView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))

@@ -422,19 +422,28 @@ public final class CorralTabBarView: NSView {
         var frame = drag.card.frame
         frame.origin.x = min(max(convert(point, from: nil).x - drag.grabOffset, tabsLane.frame.minX), tabsLane.frame.maxX - frame.width)
         drag.card.frame = frame
-        if (stageDropTarget?.trackTabDrag(drag.tabID, at: point, released: false) ?? .outside) != .outside {
-            // Over the stage the bar keeps its order; the stage shows where the Tab's session would land, if anywhere.
-            if let source = tabs.firstIndex(where: { $0.id == drag.tabID }) { previewTabDrag(drag.tabID, to: source) }
-        } else if let destination = dragDestination(tabID: drag.tabID, cardMinX: itemsStack.convert(frame.origin, from: self).x) {
-            previewTabDrag(drag.tabID, to: destination)
+        // Only a Tab held over the bar previews a reorder. Over the stage, the stage shows where its session would land
+        // (if anywhere); everywhere else the bar keeps its order.
+        if reordersTabDrag(drag.tabID, at: point, released: false) {
+            if let destination = dragDestination(tabID: drag.tabID, cardMinX: itemsStack.convert(frame.origin, from: self).x) {
+                previewTabDrag(drag.tabID, to: destination)
+            }
+        } else if let source = tabs.firstIndex(where: { $0.id == drag.tabID }) {
+            previewTabDrag(drag.tabID, to: source)
         }
+    }
+
+    /// Lets the stage track the lifted Tab, and tells whether the pointer is over the bar, the only place that reorders.
+    /// A release over the stage drops there or cancels; a release anywhere else cancels.
+    private func reordersTabDrag(_ tabID: UUID, at point: NSPoint, released: Bool) -> Bool {
+        let overStage = (stageDropTarget?.trackTabDrag(tabID, at: point, released: released) ?? .outside) != .outside
+        return !overStage && bounds.contains(convert(point, from: nil))
     }
 
     fileprivate func endTabDrag(at point: NSPoint) {
         guard let drag = tabDrag else { return }
         tabDrag = nil
-        // Only a release outside the stage reorders; over it the Tab either drops there or the drag is cancelled.
-        let releasedOutsideStage = (stageDropTarget?.trackTabDrag(drag.tabID, at: point, released: true) ?? .outside) == .outside
+        let releasedOverBar = reordersTabDrag(drag.tabID, at: point, released: true)
         let source = tabs.firstIndex { $0.id == drag.tabID }
         let destination = dragPreview?.destination
         dragPreview = nil
@@ -452,7 +461,7 @@ public final class CorralTabBarView: NSView {
                 self.needsLayout = true
             }
         })
-        if releasedOutsideStage, let source, let destination, source != destination { onReorderTabs?(drag.tabID, destination) }
+        if releasedOverBar, let source, let destination, source != destination { onReorderTabs?(drag.tabID, destination) }
     }
 
     /// The insertion index whose slot start is nearest the card, so a neighbour gives way once the card covers half of it.
