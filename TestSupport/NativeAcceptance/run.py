@@ -1367,8 +1367,41 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         picks = chrome(state)['picked']
         assert picks == order[:3] and a in picks, ('three picks including A', picks)
         self.command('agent-menu', x=row(state, 5)[0], y=row(state, 5)[1])
-        state = self.command('agent-menu', x=row(state, 1)[0], y=row(state, 1)[1], title='在右侧新标签页并排打开（3）')
-        assert [m['title'] for m in state['lastMenu']] == ['在右侧新标签页并排打开（3）'], state['lastMenu']
+        state = self.command('agent-menu', x=row(state, 1)[0], y=row(state, 1)[1])
+        assert state['lastMenu'] == [{'title': '在右侧新标签页并排打开（3）', 'enabled': True}], state['lastMenu']
+        wide, before, mark = state['workspaceFrame'][2:], state['workspace'], len(self.wire())
+        # The menu really tracking: the window shrinks under it below three columns, and its item, chosen while still
+        # open, does nothing; the open menu shows it disabled by then.
+        state = self.command('agent-menu-live', x=row(state, 1)[0], y=row(state, 1)[1], width=480, height=540, ms=600, title='在右侧新标签页并排打开（3）')
+        tracked = state['lastMenuLive']
+        assert tracked.get('tracking') and tracked['trackedSeconds'] >= .85 and tracked.get('chosenAfter', 0) >= .85, ('the menu did not track', tracked)
+        assert tracked['enabledWhileOpen'] is False, ('the open menu kept its item enabled on a stage too narrow', tracked)
+        time.sleep(1)
+        state = self.command('state')
+        assert state['workspace'] == before and chrome(state)['picked'] == picks, ('the item chosen in the open menu acted', state['workspace']['tabs'], chrome(state)['picked'])
+        home_refs = {self.refs['A'], self.refs['B']}
+        churn = [e for e in self.wire()[mark:] if e.get('direction') == 'client-to-daemon' and e.get('type') in ('resize', 'subscribe', 'unsubscribe')]
+        assert all(e['type'] == 'resize' and e['payload'].get('ref') in home_refs for e in churn), ('beyond the shrink of the home panes, the wire moved', churn)
+        print(f'PASS sidebar-pick live menu: tracked {tracked["trackedSeconds"]:.2f}s, shrunk while open, its item disabled and inert', flush=True)
+        # The item kept from the wide window, fired once the shrink has settled, changes nothing either.
+        self.settle_geometry(until(lambda s: s['stageSize'][0] < 3 * 120 + 2 * 6))
+        time.sleep(.5)
+        def ptys(): return self.tmux('list-panes', '-a', '-F', '#{pane_id}\t#{pane_width}\t#{pane_height}')
+        narrow, mark, sizes = self.command('state'), len(self.wire()), ptys()
+        self.command('fire-kept-menu', title='在右侧新标签页并排打开（3）')
+        time.sleep(1)
+        state = self.command('state')
+        assert state['workspace'] == narrow['workspace'], ('a stale item opened a Tab too narrow for it', state['workspace']['tabs'])
+        assert chrome(state)['picked'] == picks, ('the stale item dropped the picks', chrome(state)['picked'])
+        assert [(p['ref'], p['frame'], p['cols'], len(p['rows'])) for p in shown(state)] == [(p['ref'], p['frame'], p['cols'], len(p['rows'])) for p in shown(narrow)], 'the stage changed'
+        churn = [e for e in self.wire()[mark:] if e.get('direction') == 'client-to-daemon' and e.get('type') in ('resize', 'subscribe', 'unsubscribe')]
+        assert churn == [] and ptys() == sizes, ('a PTY was touched', churn)
+        state = self.command('agent-menu', x=row(state, 1)[0], y=row(state, 1)[1])
+        assert state['lastMenu'] == [{'title': '窗口太窄，放不下 3 列并排', 'enabled': False}], state['lastMenu']
+        print(f'PASS sidebar-pick stale item: fired on a {narrow["stageSize"][0]:.0f}pt stage it changed no Tab, pick, pane or PTY', flush=True)
+        self.command('resize-window', width=wide[0], height=wide[1])
+        until(lambda s: s['stageSize'][0] >= 3 * 120 + 2 * 6)
+        self.command('fire-kept-menu', title='在右侧新标签页并排打开（3）')
         state = until(lambda s: s['workspace']['activeTabId'] != home and refs(s) == [self.refs[suffix_of(i)] for i in picks])
         tabs = [t['id'] for t in state['workspace']['tabs']]
         side = state['workspace']['activeTabId']

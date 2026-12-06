@@ -453,12 +453,14 @@ public actor CorralWorkspaceStore {
     }
 
     /// A new Tab just right of the active one, shown at once, holding `sessions` side by side: one column each, left to
-    /// right, equal widths. Other Tabs keep showing them.
+    /// right, equal widths. Other Tabs keep showing them. `accepting` judges the columns when this commits; refused,
+    /// nothing changes.
     @discardableResult
-    public func openSideBySide(_ sessions: [SessionDescriptor]) throws -> CorralWorkspaceState {
+    public func openSideBySide(_ sessions: [SessionDescriptor], accepting: (@Sendable (WorkspaceLayoutNode) -> Bool)? = nil) throws -> CorralWorkspaceState {
         let ids = sessions.map(\.id)
         guard Set(ids).count == ids.count, !ids.contains(where: { $0.rawValue.isEmpty }),
               let root = WorkspaceLayoutNode.equalColumns(ids.map(WorkspaceLayoutNode.session)) else { throw WorkspaceStoreError.invalidSessionID }
+        guard accepting?(root) ?? true else { return value }
         var next = value
         let tab = WorkspaceTab(root: root, activeSessionID: ids[0])
         let active = next.tabs.firstIndex { $0.id == next.activeTabID } ?? next.tabs.count - 1

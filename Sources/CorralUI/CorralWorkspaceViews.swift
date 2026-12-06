@@ -1344,6 +1344,12 @@ private final class SidebarTableData: NSObject, NSTableViewDataSource, NSTableVi
     }
 }
 
+extension CorralSidebarView: NSMenuItemValidation {
+    public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(openPickedSideBySide(_:)) ? canOpen(item) : true
+    }
+}
+
 /// Reports a viewport resize with the distance from the bottom edge it had before, so bottom-up lists keep it.
 @MainActor
 private final class CorralSidebarScrollView: NSScrollView {
@@ -1393,7 +1399,7 @@ public final class CorralSidebarView: NSView {
     public var canAddAgentToCurrentTab: ((UUID) -> Bool)?
     public var onAddAgentToCurrentTab: ((UUID) -> Void)?
     /// Opens picked sessions side by side, left to right, in a new Tab; `canOpenSideBySide` says whether that many
-    /// columns fit the stage.
+    /// columns fit the stage. The host checks the fit again when it commits, and calls `endPicking()` once the Tab exists.
     public var onOpenSideBySide: (([SessionID]) -> Void)?
     public var canOpenSideBySide: ((Int) -> Bool)?
     /// Sessions picked by a sweep up or down the Agents list, then toggled by clicks, in list order; at most five.
@@ -1442,6 +1448,7 @@ public final class CorralSidebarView: NSView {
         configureTable(spacesTable, data: spaceData); configureTable(agentsTable, data: agentData)
         configureScroll(spacesScroll, table: spacesTable); configureScroll(agentsScroll, table: agentsTable)
         agentsScroll.onBlankPress = { [weak self] in self?.pickTable?.setPicked([]) }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowResized(_:)), name: NSWindow.didResizeNotification, object: nil)
         spacesHeader.onToggle = { [weak self] in self?.setSpacesExpanded(!(self?.spacesExpanded ?? true)) }
         spacesJumpButton.setAccessibilityIdentifier("corral.sidebar.spaces.jumpToHead")
         spacesJumpButton.target = self; spacesJumpButton.action = #selector(jumpToAllSpaces)
@@ -1585,15 +1592,31 @@ public final class CorralSidebarView: NSView {
         let menu = NSMenu()
         let fits = canOpenSideBySide?(count) ?? true
         let item = menu.addItem(withTitle: fits ? "在右侧新标签页并排打开（\(count)）" : "窗口太窄，放不下 \(count) 列并排",
-                                action: fits ? #selector(openPickedSideBySide) : nil, keyEquivalent: "")
+                                action: fits ? #selector(openPickedSideBySide(_:)) : nil, keyEquivalent: "")
         item.target = self
+        item.representedObject = pickedSessionIDs
+        pickedMenu = menu
         return menu
     }
-    @objc private func openPickedSideBySide() {
-        let sessions = pickedSessionIDs
-        pickTable?.setPicked([])
-        onOpenSideBySide?(sessions)
+    /// The picked rows' menu while it may still be open: a window resize validates it again, so an open menu's item
+    /// follows the stage.
+    private weak var pickedMenu: NSMenu?
+    @objc private func windowResized(_ notification: Notification) {
+        guard let pickedMenu, let window, notification.object as? NSWindow === window else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        pickedMenu.update()
     }
+    /// The item stands for the picks it was built for, while they still fit: a menu kept across a change re-checks both.
+    private func canOpen(_ item: NSMenuItem) -> Bool {
+        guard let picks = item.representedObject as? [SessionID], !picks.isEmpty, picks == pickedSessionIDs else { return false }
+        return canOpenSideBySide?(picks.count) ?? true
+    }
+    /// Picking ends only once the host has made the Tab; a refused open leaves the picks as they are.
+    @objc private func openPickedSideBySide(_ item: NSMenuItem) {
+        guard canOpen(item) else { return }
+        onOpenSideBySide?(pickedSessionIDs)
+    }
+    public func endPicking() { pickTable?.setPicked([]) }
     #if DEBUG
     /// Records a card dragged out of the Agents column instead of starting AppKit's drag session; nil restores it.
     public func overrideAgentDragOut(_ record: ((SessionID) -> Void)?) {

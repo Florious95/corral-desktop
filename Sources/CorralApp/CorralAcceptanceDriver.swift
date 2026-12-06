@@ -23,6 +23,8 @@ final class CorralAcceptanceDriver {
     private var lastPointerEventUptime: TimeInterval = 0
     private var lastDragOut = ""
     private var lastMenu: [[String: Any]] = []
+    private var keptMenu: NSMenu?
+    private var lastMenuLive: [String: Any] = [:]
 
     static func directory(environment: [String: String]) throws -> URL? {
         guard let path = environment["CORRAL_NATIVE_ACCEPTANCE_DIRECTORY"] else { return nil }
@@ -352,7 +354,8 @@ final class CorralAcceptanceDriver {
                 return (kind, table.convert(CGPoint(x: x, y: y), from: nil))
             })
         case "agent-menu":
-            // The Agents list's right-click menu at a window point; `title` performs the item starting with it.
+            // The Agents list's right-click menu at a window point; `title` performs the item starting with it, and `keep`
+            // holds the menu for "fire-kept-menu".
             guard let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat,
                   let event = NSEvent.mouseEvent(with: .rightMouseDown, location: CGPoint(x: x, y: y), modifierFlags: [],
                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -360,11 +363,50 @@ final class CorralAcceptanceDriver {
             let menu = workspace.sidebar.agentsTable.menu(for: event)
             menu?.update()
             lastMenu = menu?.items.map { ["title": $0.title, "enabled": $0.isEnabled] } ?? []
+            if command["keep"] as? Bool == true { keptMenu = menu }
             if let prefix = command["title"] as? String {
                 guard let item = menu?.items.first(where: { $0.title.hasPrefix(prefix) }), item.isEnabled, let action = item.action,
                       NSApp.sendAction(action, to: item.target, from: item) else { throw Failure.missingView }
             }
             withExtendedLifetime(menu) {}
+        case "agent-menu-live":
+            // The Agents list's right-click menu really tracking (NSMenu.popUp's modal loop). While it is open the window
+            // takes `width`×`height`; `ms` later the item starting with `title` is chosen, still open, and tracking ends.
+            guard let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat, let width = command["width"] as? CGFloat,
+                  let height = command["height"] as? CGFloat, let ms = command["ms"] as? Int, let prefix = command["title"] as? String,
+                  let event = NSEvent.mouseEvent(with: .rightMouseDown, location: CGPoint(x: x, y: y), modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                  let menu = workspace.sidebar.agentsTable.menu(for: event) else { throw Failure.invalidCommand }
+            keptMenu = menu
+            lastMenuLive = ["tracking": false]
+            let began = Date()
+            let tracking = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: menu, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.lastMenuLive["tracking"] = true }
+            }
+            defer { NotificationCenter.default.removeObserver(tracking) }
+            let resize = Timer(timeInterval: 0.3, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.coordinator.windowController.window?.setContentSize(NSSize(width: width, height: height)) }
+            }
+            let choose = Timer(timeInterval: 0.3 + Double(ms) / 1000, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let menu = self.keptMenu else { return }
+                    if let index = menu.items.firstIndex(where: { $0.title.hasPrefix(prefix) }) {
+                        self.lastMenuLive["enabledWhileOpen"] = menu.items[index].isEnabled
+                        self.lastMenuLive["chosenAfter"] = Date().timeIntervalSince(began)
+                        menu.performActionForItem(at: index)
+                    }
+                    menu.cancelTracking()
+                }
+            }
+            RunLoop.main.add(resize, forMode: .common)
+            RunLoop.main.add(choose, forMode: .common)
+            menu.popUp(positioning: nil, at: workspace.sidebar.agentsTable.convert(CGPoint(x: x, y: y), from: nil), in: workspace.sidebar.agentsTable)
+            lastMenuLive["trackedSeconds"] = Date().timeIntervalSince(began)
+        case "fire-kept-menu":
+            // An item of the kept menu fired later, as a menu left open across a change fires it: without validating it again.
+            guard let prefix = command["title"] as? String, let item = keptMenu?.items.first(where: { $0.title.hasPrefix(prefix) }),
+                  let action = item.action, NSApp.sendAction(action, to: item.target, from: item) else { throw Failure.missingView }
         case "drag-source":
             // "record" notes a card dragged out of the Agents column instead of starting AppKit's drag session (the window
             // server's drag cannot follow synthetic events); "real" restores it. A recorded card is dropped with "drop".
@@ -768,7 +810,7 @@ final class CorralAcceptanceDriver {
             "switchSamples": switchSamples,
             "lastDrag": lastDrag,
             "lastPointerEventUptime": lastPointerEventUptime, "lastMouseDownUptime": lastMouseDownDispatchUptime,
-            "lastDragOut": lastDragOut, "lastMenu": lastMenu,
+            "lastDragOut": lastDragOut, "lastMenu": lastMenu, "lastMenuLive": lastMenuLive,
             "inputAckSequence": coordinator.lastInputAcknowledgement?.sequence ?? 0,
             "inputAckSucceeded": coordinator.lastInputAcknowledgement?.succeeded ?? false,
             "workspace": try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)),

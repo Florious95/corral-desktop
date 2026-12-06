@@ -428,7 +428,8 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             guard let self else { return }
             let descriptors = ids.compactMap { self.sessionKey(for: $0).flatMap { self.sessions[$0]?.descriptor } }
             guard descriptors.count == ids.count else { return }
-            Task { @MainActor in await self.openWorkspaceSideBySide(descriptors) }
+            let accepts = self.stageAccepts
+            Task { @MainActor in await self.openWorkspaceSideBySide(descriptors, accepting: accepts) }
         }
         workspaceView.sidebar.onRenameAgent = { [weak self] id in self?.presentRenameAgent(id: id) }
         workspaceView.tabBar.onRenameTab = { [weak self] id, title in
@@ -764,10 +765,16 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         return { SplitLayout.fits($0, in: bounds) }
     }
 
-    /// "在右侧新标签页并排打开": the sessions, in list order, as the columns of a new Tab right of the active one.
-    public func openWorkspaceSideBySide(_ sessions: [SessionDescriptor]) async {
-        do { await applyWorkspaceState(try await workspaceStore.openSideBySide(sessions)) }
-        catch { lastConnectionError = String(describing: error) }
+    /// "在右侧新标签页并排打开": the sessions, in list order, as the columns of a new Tab right of the active one. The
+    /// store judges the columns against the stage as it commits; refused, nothing changes and the picks stay.
+    public func openWorkspaceSideBySide(_ sessions: [SessionDescriptor], accepting: (@Sendable (WorkspaceLayoutNode) -> Bool)? = nil) async {
+        let previous = workspaceState.activeTabID
+        do {
+            let state = try await workspaceStore.openSideBySide(sessions, accepting: accepting)
+            guard state.activeTabID != previous, state.activeTab?.sessionIDs == sessions.map(\.id) else { return }
+            await applyWorkspaceState(state)
+            workspaceView.sidebar.endPicking()
+        } catch { lastConnectionError = String(describing: error) }
     }
 
     public func splitWorkspacePane(_ session: SessionKey, target: SessionID?, edge: WorkspaceDropZone,
