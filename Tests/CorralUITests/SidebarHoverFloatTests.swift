@@ -444,6 +444,43 @@ final class SidebarHoverFloatTests: XCTestCase {
         let agents: [SessionID?], selectedAgentRow: Int, twoColumn: Bool, order: SidebarOrder
     }
 
+    /// A sweep picking rows holds the floating columns while the pointer strays out of them, and so does the picked rows'
+    /// right-click menu; once that menu closes with the cursor away, they go.
+    func testASweepAndThePickedRowsMenuHoldTheFloatingColumns() throws {
+        let (workspace, window, _) = try makeWorkspace()
+        defer { window.close() }
+        populate(workspace.sidebar)
+        try click(workspace.titleBar.collapseButton, in: window)
+        settle(window)
+        let outside = NSPoint(x: windowRect(of: workspace.stageContainer).maxX - 40, y: windowRect(of: workspace.stageContainer).midY)
+        try float(workspace, window)
+        let table = workspace.sidebar.agentsTable
+        let first = windowRect(ofRow: 0, in: table), third = windowRect(ofRow: 2, in: table)
+        let inside = NSPoint(x: first.midX, y: first.midY)
+        move(to: inside, in: workspace)
+        window.sendEvent(try mouseEvent(.leftMouseDown, at: inside, in: window))
+        window.sendEvent(try mouseEvent(.leftMouseDragged, at: NSPoint(x: third.midX, y: third.midY), in: window))
+        XCTAssertEqual(workspace.sidebar.pickedSessionIDs.count, 3)
+        move(to: outside, in: workspace)
+        window.sendEvent(try mouseEvent(.leftMouseDragged, at: outside, in: window))
+        wait(3 * CorralSidebarHoverController.closeGrace)
+        XCTAssertTrue(workspace.isSidebarFloating, "a sweep holds the columns while the pointer is out of them")
+        move(to: inside, in: workspace)
+        window.sendEvent(try mouseEvent(.leftMouseUp, at: inside, in: window))
+        XCTAssertEqual(workspace.sidebar.pickedSessionIDs.count, 3, "straying out of the list neither adds nor drops picks")
+
+        let event = try mouseEvent(.rightMouseDown, at: inside, in: window)
+        let menu = try XCTUnwrap(table.menu(for: event))
+        XCTAssertEqual(menu.items.map(\.title), ["在右侧新标签页并排打开（3）"])
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        move(to: outside, in: workspace)
+        wait(3 * CorralSidebarHoverController.closeGrace)
+        XCTAssertTrue(workspace.isSidebarFloating, "the picked rows' menu holds the columns")
+        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        wait(2 * CorralSidebarHoverController.closeGrace + 0.25)
+        XCTAssertFalse(workspace.isSidebarFloating, "dismissed with the cursor away, they go")
+    }
+
     private func state(of sidebar: CorralSidebarView) -> SidebarState {
         SidebarState(spaces: sidebar.spaces.map(\.name), pinned: sidebar.spaces.map(\.isPinned), selectedSpace: sidebar.selectedSpaceID,
                      selectedSpaceRow: sidebar.spacesTable.selectedRow, agents: sidebar.agents.map(\.sessionID),

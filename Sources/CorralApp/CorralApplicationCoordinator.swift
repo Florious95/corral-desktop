@@ -420,6 +420,16 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             let accepts = self.stageAccepts
             Task { @MainActor in await self.splitWorkspacePane(key, target: nil, edge: .right, accepting: accepts) }
         }
+        workspaceView.sidebar.canOpenSideBySide = { [weak self] count in
+            guard let self, let layout = WorkspaceLayoutNode.equalColumns((0..<count).map { .session(SessionID("column-\($0)")) }) else { return false }
+            return self.stageAccepts(layout)
+        }
+        workspaceView.sidebar.onOpenSideBySide = { [weak self] ids in
+            guard let self else { return }
+            let descriptors = ids.compactMap { self.sessionKey(for: $0).flatMap { self.sessions[$0]?.descriptor } }
+            guard descriptors.count == ids.count else { return }
+            Task { @MainActor in await self.openWorkspaceSideBySide(descriptors) }
+        }
         workspaceView.sidebar.onRenameAgent = { [weak self] id in self?.presentRenameAgent(id: id) }
         workspaceView.tabBar.onRenameTab = { [weak self] id, title in
             Task { @MainActor in await self?.renameWorkspaceTab(id, to: title) }
@@ -752,6 +762,12 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
     private var stageAccepts: @Sendable (WorkspaceLayoutNode) -> Bool {
         let bounds = workspaceView.stageContainer.splitView.bounds
         return { SplitLayout.fits($0, in: bounds) }
+    }
+
+    /// "在右侧新标签页并排打开": the sessions, in list order, as the columns of a new Tab right of the active one.
+    public func openWorkspaceSideBySide(_ sessions: [SessionDescriptor]) async {
+        do { await applyWorkspaceState(try await workspaceStore.openSideBySide(sessions)) }
+        catch { lastConnectionError = String(describing: error) }
     }
 
     public func splitWorkspacePane(_ session: SessionKey, target: SessionID?, edge: WorkspaceDropZone,

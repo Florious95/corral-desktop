@@ -42,6 +42,7 @@ class Run:
         self.app_binary = app_binary
         self.suffixes = 'ABCDEFGHIJ' if case.startswith('many-sessions') else 'ABCD'
         if case == 'session-liveness': self.suffixes = [f'S{i:02}' for i in range(50)]
+        if case == 'sidebar-pick': self.suffixes = 'ABCDEFG'
         # A real Pi TUI (offline, no extensions) on a private copy of a long session.
         self.pi_session = pi_session
         if case in ('pi-scrollbar-drag', 'mobile-shared-anchor', 'mobile-resize-repro'): self.suffixes = 'ABCDP'
@@ -1233,6 +1234,190 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
             'heldBy': tabs, 'home': home, 'space': space, 'looks': alone}, indent=2))
         self.write_case_summary()
 
+    def run_sidebar_pick(self):
+        """Picking on the packaged app with real tmux PTYs. A sweep inside the Agents column picks up to five rows, down or
+        up, in one or two columns, top-down or bottom-up, docked or floating (held open while the pointer strays), in its
+        Space or Favorites; clicks toggle, a blank click clears, and picking opens nothing. A card dragged right out of the
+        column still splits the stage. The right-click opens the picks side by side in a new Tab just right of the active
+        one, one live PTY per column left to right, which survives Tab switches while the Tab they came from keeps its
+        session. Rows still look as PR-7 left them. Pointer moves are app-local, and the window server's drag session
+        cannot follow synthetic events, so a card dragged out is recorded and then dropped through the stage."""
+        favorites, all_spaces = '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001'
+        def chrome(state): return state['sidebarChrome']
+        def until(predicate, timeout=20): return wait_for(lambda: (lambda s: s if predicate(s) else None)(self.command('state')), timeout)
+        def middle(rect): return [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2]
+        def row(state, index): return middle(chrome(state)['agentRowFrames'][index])
+        def gesture(*events): return self.command('agent-events', events=[[kind, x, y] for kind, (x, y) in events])
+        def sweep(state, path): return gesture(('down', row(state, path[0])), *[('drag', row(state, i)) for i in path[1:]], ('up', row(state, path[-1])))
+        def click(point): return gesture(('down', point), ('up', point))
+        def blank(state):
+            column, frames = chrome(state)['agentsColumn'], chrome(state)['agentRowFrames']
+            low, high = min(f[1] for f in frames), max(f[1] + f[3] for f in frames)
+            if low - column[1] > 20: return [column[0] + column[2] / 2, (column[1] + low) / 2]
+            assert column[1] + column[3] - high > 20, ('no room left in the list', column, frames)
+            return [column[0] + column[2] / 2, (high + column[1] + column[3]) / 2]
+        def picked_rows(state): return [chrome(state)['agentOrder'].index(i) for i in chrome(state)['picked']]
+        def active_row(state): return [i for i, r in enumerate(chrome(state)['agentRows']) if r['active']]
+        def strings(value):
+            if isinstance(value, str): yield value
+            elif isinstance(value, dict): yield from (s for v in value.values() for s in strings(v))
+            elif isinstance(value, list): yield from (s for v in value for s in strings(v))
+        def holding(state, sid): return [t['id'] for t in state['workspace']['tabs'] if sid in strings(t.get('root'))]
+        def shown(state): return sorted((p for p in state['panes'] if not p['hidden']), key=lambda p: p['frame'][0])
+        def refs(state): return [p['ref'] for p in shown(state)]
+        def suffix_of(sid): return next(s for s in self.suffixes if self.session_id(s) == sid)
+        def live(state, sid):
+            """Typing into a column reaches its own PTY and its echo comes back into that column."""
+            ref = self.refs[suffix_of(sid)]
+            self.command('terminal-click', ref=ref)
+            self.command('key', text='p', plain='p', code=35)
+            echo = f'ECHO-{suffix_of(sid)}:70'
+            until(lambda s: any(echo in line for p in shown(s) if p['ref'] == ref for line in p['rows']))
+
+        self.command('cursor-source', source='pointer')
+        self.command('drag-source', source='record')
+        state = self.sidebar('A')
+        home, a = state['workspace']['activeTabId'], self.session_id('A')
+        for suffix in self.suffixes: self.command('row-action', session=self.session_id(suffix), title='收藏')
+        state = until(lambda s: all(r['favorite'] for r in chrome(s)['agentRows']))
+        space = next(s['id'] for s in chrome(state)['spaces'] if s['id'] not in (favorites, all_spaces)
+                     and a in chrome(self.command('row-action', space=s['id']))['agentOrder'])
+        stage = chrome(state)['stageWindowFrame']
+        away = [stage[0] + stage[2] - 40, stage[1] + stage[3] / 2]
+        self.command('row-action', space=all_spaces)
+        before_look = next(r for r in self.command('looks')['agentRowLooks'] if r['id'] == self.session_id('C'))
+        quiet = {r['id']: r['status'] for r in chrome(self.command('state'))['agentRows']}
+
+        lanes = []
+        for layout, order, floating, listed in (('singleColumn', 'topDown', False, space), ('twoColumn', 'bottomUp', False, favorites),
+                                                ('singleColumn', 'bottomUp', True, favorites), ('twoColumn', 'topDown', True, space)):
+            label = f'{layout}/{order}/{"floating" if floating else "docked"}/{"Favorites" if listed == favorites else "Space"}'
+            self.command('preferences', sidebarLayout=layout, sidebarOrder=order)
+            if floating:
+                self.command('click-ax', identifier='corral.sidebar.toggle', native=True)
+                state = until(lambda s: chrome(s)['collapsed'])
+                expand = next(c for c in chrome(state)['controls'] if c['id'] == 'corral.sidebar.expand')
+                self.command('pointer', path=[[*middle(expand['frame']), 400]])
+                until(lambda s: chrome(s)['floating'], 3)
+            state = self.command('row-action', space=listed)
+            c = chrome(state)
+            assert (c['twoColumn'], c['order'], c['floating'], c['selectedSpace'], len(c['agentOrder'])) == (layout == 'twoColumn', order, floating, listed, 7), (label, c)
+            active, workspace = active_row(state), state['workspace']
+            assert c['selectedAgentRows'] == active, (label, 'the active row is not the selection', c['selectedAgentRows'], active)
+            if floating:
+                # The press holds the columns while the pointer strays out of them; the sweep goes on from there.
+                self.command('pointer', path=[[*row(state, 0), 0]])
+                gesture(('down', row(state, 0)))
+                self.command('pointer', path=[[*away, 0]])
+                time.sleep(.8)
+                assert chrome(self.command('state'))['floating'], (label, 'a sweep in progress let the columns go')
+                self.command('pointer', path=[[*row(state, 0), 0]])
+                state = gesture(*[('drag', row(state, i)) for i in range(1, 7)], ('up', row(state, 6)))
+            else:
+                state = sweep(state, range(7))
+            assert picked_rows(state) == chrome(state)['selectedAgentRows'] == [0, 1, 2, 3, 4], (label, 'a sweep down picks five', chrome(state)['picked'])
+            assert picked_rows(click(row(state, 2))) == [0, 1, 3, 4], (label, 'a click drops a pick')
+            assert picked_rows(click(row(state, 6))) == [0, 1, 3, 4, 6], (label, 'a click adds a pick')
+            state = click(row(state, 5))
+            assert picked_rows(state) == chrome(state)['selectedAgentRows'] == [0, 1, 3, 4, 6], (label, 'never more than five')
+            assert state['workspace'] == workspace, (label, 'picking opened or switched something')
+            state = click(blank(state))
+            assert chrome(state)['picked'] == [] and chrome(state)['selectedAgentRows'] == active, (label, 'a blank click did not clear', chrome(state))
+            state = sweep(state, range(6, -1, -1))
+            assert picked_rows(state) == [2, 3, 4, 5, 6], (label, 'a sweep up picks five', picked_rows(state))
+            state = click(blank(state))
+            assert chrome(state)['picked'] == [] and state['workspace'] == workspace, label
+            assert chrome(state)['floating'] == floating, (label, 'the floating columns went away')
+            if floating:
+                self.command('click-ax', identifier='corral.sidebar.expand', native=True)
+                until(lambda s: not chrome(s)['collapsed'] and not chrome(s)['floating'])
+            lanes.append(label)
+            print(f'PASS sidebar-pick {label}: sweep down/up capped at five, click toggles, blank clears, nothing opened', flush=True)
+
+        # A card dragged right out of the column on its own row still goes to the stage (docked, then floating).
+        self.command('preferences', sidebarLayout='singleColumn', sidebarOrder='topDown')
+        state = self.command('row-action', space=all_spaces)
+        b = self.session_id('B')
+        column = chrome(state)['agentsColumn']
+        start = row(state, chrome(state)['agentOrder'].index(b))
+        state = gesture(('down', start), ('drag', [start[0] + 40, start[1] + 4]), ('drag', [column[0] + column[2] + 20, start[1] + 6]),
+                        ('up', [column[0] + column[2] + 20, start[1] + 6]))
+        assert state['lastDragOut'] == b and chrome(state)['picked'] == [], ('the card did not drag out', state['lastDragOut'])
+        width, height = state['stageSize']
+        self.command('drop', session=b, x=width - 10, y=height / 2)
+        state = until(lambda s: s['workspace']['activeTabId'] == home and refs(s) == [self.refs['A'], self.refs['B']])
+        self.settle_geometry(state)
+        self.command('click-ax', identifier='corral.sidebar.toggle', native=True)
+        state = until(lambda s: chrome(s)['collapsed'])
+        expand = next(c for c in chrome(state)['controls'] if c['id'] == 'corral.sidebar.expand')
+        self.command('pointer', path=[[*middle(expand['frame']), 400]])
+        state = until(lambda s: chrome(s)['floating'], 3)
+        d = self.session_id('D')
+        column, start = chrome(state)['agentsColumn'], row(state, chrome(state)['agentOrder'].index(d))
+        state = gesture(('down', start), ('drag', [column[0] + column[2] + 20, start[1]]), ('up', [column[0] + column[2] + 20, start[1]]))
+        assert state['lastDragOut'] == d, ('the floating card did not drag out', state['lastDragOut'])
+        self.command('click-ax', identifier='corral.sidebar.expand', native=True)
+        state = until(lambda s: not chrome(s)['collapsed'] and not chrome(s)['floating'])
+        print('PASS sidebar-pick drag-out: a card leaving the column right on its own row drags out (docked and floating); dropped, it splits the stage', flush=True)
+
+        # Three picks, one of them shown by the home Tab, open side by side in a new Tab right of it.
+        state = self.command('row-action', space=all_spaces)
+        order = chrome(state)['agentOrder']
+        state = sweep(state, [2, 1, 0])
+        picks = chrome(state)['picked']
+        assert picks == order[:3] and a in picks, ('three picks including A', picks)
+        self.command('agent-menu', x=row(state, 5)[0], y=row(state, 5)[1])
+        state = self.command('agent-menu', x=row(state, 1)[0], y=row(state, 1)[1], title='在右侧新标签页并排打开（3）')
+        assert [m['title'] for m in state['lastMenu']] == ['在右侧新标签页并排打开（3）'], state['lastMenu']
+        state = until(lambda s: s['workspace']['activeTabId'] != home and refs(s) == [self.refs[suffix_of(i)] for i in picks])
+        tabs = [t['id'] for t in state['workspace']['tabs']]
+        side = state['workspace']['activeTabId']
+        assert tabs.index(side) == tabs.index(home) + 1, ('not just right of the home Tab', tabs)
+        assert home in holding(state, a) and home not in holding(state, self.session_id('C')), ('the home Tab changed', state['workspace']['tabs'])
+        assert chrome(state)['picked'] == [], 'picking did not end'
+        frames = [p['frame'] for p in shown(state)]
+        assert [f[0] for f in frames] == sorted(f[0] for f in frames) and len({(f[1], f[3]) for f in frames}) == 1, ('not one row left to right', frames)
+        assert max(f[2] for f in frames) - min(f[2] for f in frames) <= 6, ('unequal columns', frames)
+        self.settle_geometry(state)
+        for sid in picks: live(state, sid)
+        identities = {p['ref']: p['viewIdentity'] for p in shown(state)}
+        self.command('tab', tab=home)
+        until(lambda s: s['workspace']['activeTabId'] == home and refs(s) == [self.refs['A'], self.refs['B']])
+        state = self.command('tab', tab=side)
+        state = until(lambda s: refs(s) == [self.refs[suffix_of(i)] for i in picks])
+        assert [p['frame'] for p in shown(state)] == frames and {p['ref']: p['viewIdentity'] for p in shown(state)} == identities, 'the Tab came back changed'
+        self.settle_geometry(state)
+        assert {self.refs[suffix_of(i)] for i in picks} | {self.refs['A'], self.refs['B']} <= set(state['subscribed']), state['subscribed']
+        print('PASS sidebar-pick side by side: 3 picks open in a new Tab right of the active one, one row of live PTYs left to right, kept across Tab switches, A still in the home Tab', flush=True)
+
+        # Five fit this stage, again just right of the active Tab.
+        state = sweep(state, range(7))
+        five = chrome(state)['picked']
+        assert len(five) == 5, five
+        state = self.command('agent-menu', x=row(state, 0)[0], y=row(state, 0)[1], title='在右侧新标签页并排打开（5）')
+        state = until(lambda s: refs(s) == [self.refs[suffix_of(i)] for i in five])
+        tabs = [t['id'] for t in state['workspace']['tabs']]
+        assert tabs.index(state['workspace']['activeTabId']) == tabs.index(side) + 1, tabs
+        frames = [p['frame'] for p in shown(state)]
+        assert len(frames) == 5 and min(f[2] for f in frames) >= 120 and [f[0] for f in frames] == sorted(f[0] for f in frames), frames
+        self.settle_geometry(state)
+        live(state, five[-1])
+        print('PASS sidebar-pick five: five live columns, each at least 120pt, right of the active Tab', flush=True)
+
+        # PR-7: back home, a row other Tabs show still looks as it did before any of this.
+        self.command('tab', tab=home)
+        until(lambda s: s['workspace']['activeTabId'] == home)
+        self.command('pointer', path=[[*away, 0]])
+        self.command('row-action', space=all_spaces)
+        state = until(lambda s: {r['id']: r['status'] for r in chrome(s)['agentRows']} == quiet)
+        assert len(holding(state, self.session_id('C'))) == 2, state['workspace']['tabs']
+        after_look = next(r for r in self.command('looks')['agentRowLooks'] if r['id'] == self.session_id('C'))
+        assert {k: after_look[k] for k in ('pixels', 'composite', 'selected')} == {k: before_look[k] for k in ('pixels', 'composite', 'selected')}, \
+            ('a row other Tabs show changed look', before_look, after_look)
+        print('PASS sidebar-pick PR-7: a row two other Tabs show looks as it did before', flush=True)
+        (self.directory / 'sidebar-pick.json').write_text(json.dumps({'lanes': lanes, 'sideBySide': side, 'picks': picks, 'five': five}, indent=2))
+        self.write_case_summary()
+
     def write_case_summary(self):
         (self.directory/'summary.json').write_text(json.dumps({'status':'PASS_APP_LOCAL', 'case':self.case,
             'identity':self.identity, 'commands':len(self.receipts)},ensure_ascii=False,indent=2))
@@ -1304,7 +1489,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--legacy-root', type=Path, required=True)
     parser.add_argument('--smoke', action='store_true')
-    parser.add_argument('--case', choices=['parity','many-sessions','many-sessions-stress','window-resize','sidebar-hover','sidebar-occupancy','session-liveness','mouse-drag-backlog','pi-scrollbar-drag','mobile-shared-anchor','mobile-resize-repro'], default='parity')
+    parser.add_argument('--case', choices=['parity','many-sessions','many-sessions-stress','window-resize','sidebar-hover','sidebar-occupancy','sidebar-pick','session-liveness','mouse-drag-backlog','pi-scrollbar-drag','mobile-shared-anchor','mobile-resize-repro'], default='parity')
     parser.add_argument('--no-resize', action='store_true')
     parser.add_argument('--server-binary', type=Path)
     parser.add_argument('--pi-session', type=Path, help='Pi transcript copied privately for pi-scrollbar-drag')
@@ -1321,6 +1506,7 @@ def main():
         elif args.case == 'window-resize': run.run_window_resize()
         elif args.case == 'sidebar-hover': run.run_sidebar_hover()
         elif args.case == 'sidebar-occupancy': run.run_sidebar_occupancy()
+        elif args.case == 'sidebar-pick': run.run_sidebar_pick()
         elif args.case == 'mouse-drag-backlog': run.run_mouse_drag_backlog()
         elif args.case == 'pi-scrollbar-drag': run.run_pi_scrollbar_drag()
         elif args.case == 'mobile-shared-anchor': run.run_mobile_shared_anchor()

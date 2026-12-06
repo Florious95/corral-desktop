@@ -408,7 +408,7 @@ final class SplitWorkspaceViewTests: XCTestCase {
         sidebar.onSelectAgent = { id, _ in opened.append(id) }
         let rect = table.rect(ofRow: 0), second = table.rect(ofRow: 1)
         let start = CGPoint(x: rect.midX, y: rect.midY)
-        for end in [CGPoint(x: start.x + 5, y: start.y), CGPoint(x: start.x, y: second.midY), start] {
+        func gesture(to end: CGPoint) throws {
             for (index, type) in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp].enumerated() {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: table.convert(index == 0 ? start : end, to: nil),
                     modifierFlags: [], timestamp: 1 + Double(index) * 0.01, windowNumber: window.windowNumber,
@@ -416,7 +416,12 @@ final class SplitWorkspaceViewTests: XCTestCase {
                 window.sendEvent(event)
             }
         }
+        for end in [CGPoint(x: start.x + 5, y: start.y), start] { try gesture(to: end) }
         XCTAssertEqual(opened, [a], "only the final click dispatches, exactly once")
+        // Released on the next row, the press swept onto it: it picks both rows and still opens nothing.
+        try gesture(to: CGPoint(x: start.x, y: second.midY))
+        XCTAssertEqual(opened, [a])
+        XCTAssertEqual(sidebar.pickedSessionIDs, [a, b])
     }
 
     func testFourPaneSplitNeverWidensOrPinsTheWindow() throws {
