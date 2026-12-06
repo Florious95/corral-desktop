@@ -251,6 +251,44 @@ final class MultiTabCoexistenceTests: XCTestCase {
         XCTAssertEqual(onDisk.tabs.last?.sessionIDs, [ids[2], ids[0]], "workspace.json keeps the two-pane layout")
     }
 
+    func testARealTabHeaderDragOntoABlankTabsStageAddsItsSessionAndKeepsTheSourceTab() async throws {
+        let fixture = try await makeFixture(references: ["shared"]) { store, ids in
+            _ = try await store.smartOpenSession(ids[0], gesture: .doubleClick)
+            _ = try await store.createTab()
+        }
+        defer { cleanup(fixture) }
+        let ids = fixture.sessionIDs, coordinator = fixture.coordinator, window = fixture.window
+        let listed = await waitUntil { coordinator.workspaceView.sidebar.agents.count == 1 }
+        XCTAssertTrue(listed)
+        let sourceTabID = coordinator.workspaceState.tabs[0].id
+        // The first catalog may auto-open its session, which jumps to the source Tab; return to the blank one.
+        await coordinator.selectWorkspaceTab(id: coordinator.workspaceState.tabs[1].id)
+        XCTAssertTrue(coordinator.workspaceState.activeTab?.isBlank == true)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let stage = coordinator.workspaceView.stageContainer
+        let headers = descendants(of: coordinator.workspaceView.tabBar)
+            .filter { $0.accessibilityIdentifier() == "corral.tab" }
+            .sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        XCTAssertEqual(headers.count, 2)
+        let source = try XCTUnwrap(headers.first).convert(try XCTUnwrap(headers.first).bounds, to: nil)
+        let start = NSPoint(x: source.midX, y: source.midY)
+        let stageCenter = stage.convert(NSPoint(x: stage.bounds.midX, y: stage.bounds.midY), to: nil)
+
+        send(.leftMouseDown, at: start, in: window)
+        send(.leftMouseDragged, at: NSPoint(x: start.x + 20, y: start.y), in: window)
+        send(.leftMouseDragged, at: stageCenter, in: window)
+        XCTAssertFalse(stage.dropZone.isHidden, "the real Tab drag highlights the blank stage")
+        XCTAssertEqual(stage.dropTarget?.previewFrame, stage.splitView.bounds)
+        send(.leftMouseUp, at: stageCenter, in: window)
+
+        let added = await waitUntil { coordinator.workspaceState.activeTab?.root == .session(ids[0]) }
+        XCTAssertTrue(added, "releasing over the stage adds the dragged Tab's session")
+        XCTAssertEqual(coordinator.workspaceState.tabs.first { $0.id == sourceTabID }?.root, .session(ids[0]), "the source Tab keeps it")
+        XCTAssertTrue(stage.dropZone.isHidden)
+        let subscribed = await waitUntil { coordinator.subscribedSessionIDs.contains(fixture.references[0].rawValue) }
+        XCTAssertTrue(subscribed)
+    }
+
     func testAHiddenSessionShownByTwoBackgroundTabsPrewarmsAtTheFirstTabsFrame() throws {
         _ = NSApplication.shared
         let stage = NativeTerminalStageView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
@@ -348,6 +386,19 @@ final class MultiTabCoexistenceTests: XCTestCase {
         fixture.window.close()
         Task { await fixture.coordinator.stop() }
         try? FileManager.default.removeItem(at: fixture.root)
+    }
+
+    private func send(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) {
+        guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                             clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else {
+            return XCTFail("Could not build \(type)")
+        }
+        window.sendEvent(event)
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        view.subviews + view.subviews.flatMap(descendants)
     }
 
     private func waitUntil(timeout: Duration = .seconds(8), _ predicate: @MainActor () async -> Bool) async -> Bool {

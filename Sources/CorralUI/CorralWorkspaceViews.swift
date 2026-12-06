@@ -52,6 +52,8 @@ public final class CorralTabBarView: NSView {
     public var onToggleSidebar: (() -> Void)?
     public var onReorderTabs: ((UUID, Int) -> Void)?
     public var onContextAction: ((UUID, String) -> Void)?
+    /// A lifted Tab over this stage previews a split there instead of a reorder, and drops there on release.
+    weak var stageDropTarget: CorralWorkspaceStageView?
 
     private let itemsStack = NSStackView()
     private struct ItemAppearance: Equatable {
@@ -420,14 +422,18 @@ public final class CorralTabBarView: NSView {
         var frame = drag.card.frame
         frame.origin.x = min(max(convert(point, from: nil).x - drag.grabOffset, tabsLane.frame.minX), tabsLane.frame.maxX - frame.width)
         drag.card.frame = frame
-        if let destination = dragDestination(tabID: drag.tabID, cardMinX: itemsStack.convert(frame.origin, from: self).x) {
+        if stageDropTarget?.trackTabDrag(drag.tabID, at: point, released: false) == true {
+            // Over the stage the bar keeps its order; the stage shows where the Tab's session will land.
+            if let source = tabs.firstIndex(where: { $0.id == drag.tabID }) { previewTabDrag(drag.tabID, to: source) }
+        } else if let destination = dragDestination(tabID: drag.tabID, cardMinX: itemsStack.convert(frame.origin, from: self).x) {
             previewTabDrag(drag.tabID, to: destination)
         }
     }
 
-    fileprivate func endTabDrag() {
+    fileprivate func endTabDrag(at point: NSPoint) {
         guard let drag = tabDrag else { return }
         tabDrag = nil
+        let droppedOnStage = stageDropTarget?.trackTabDrag(drag.tabID, at: point, released: true) == true
         let source = tabs.firstIndex { $0.id == drag.tabID }
         let destination = dragPreview?.destination
         dragPreview = nil
@@ -445,7 +451,7 @@ public final class CorralTabBarView: NSView {
                 self.needsLayout = true
             }
         })
-        if let source, let destination, source != destination { onReorderTabs?(drag.tabID, destination) }
+        if !droppedOnStage, let source, let destination, source != destination { onReorderTabs?(drag.tabID, destination) }
     }
 
     /// The insertion index whose slot start is nearest the card, so a neighbour gives way once the card covers half of it.
@@ -751,7 +757,7 @@ private final class CorralTabItemView: NSView, NSTextFieldDelegate {
     override func mouseUp(with event: NSEvent) {
         defer { dragStart = nil; isDragging = false }
         trackDrag(to: event.locationInWindow) // a release can carry movement no drag event reported
-        if isDragging { owner?.endTabDrag(); return }
+        if isDragging { owner?.endTabDrag(at: event.locationInWindow); return }
         guard dragStart != nil, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         owner?.select(tab.id)
     }
@@ -1685,16 +1691,29 @@ public final class CorralWorkspaceStageView: NSView {
     }
     private func resolveDropTarget(_ sender: NSDraggingInfo) -> SplitLayout.DropTarget? {
         let pasteboard = sender.draggingPasteboard
-        let source: SessionID
         if let raw = pasteboard.string(forType: Self.sessionPasteboardType), !raw.isEmpty {
-            source = SessionID(raw)
-        } else if let raw = pasteboard.string(forType: .string), let id = UUID(uuidString: raw), id != activeTabID {
-            // When the visible layout already shows that session, the drop rearranges it instead of adding it.
-            source = sessionForTab?(id) ?? SessionID("tab:" + raw)
-        } else {
-            return nil
+            return resolveDropTarget(at: sender.draggingLocation, source: SessionID(raw))
         }
-        return resolveDropTarget(at: sender.draggingLocation, source: source)
+        guard let raw = pasteboard.string(forType: .string), let id = UUID(uuidString: raw) else { return nil }
+        return resolveTabDropTarget(id, at: sender.draggingLocation)
+    }
+
+    /// Another Tab adds its focused session; when the visible layout already shows it, the drop rearranges it instead.
+    private func resolveTabDropTarget(_ tabID: UUID, at point: NSPoint) -> SplitLayout.DropTarget? {
+        guard tabID != activeTabID else { return nil }
+        return resolveDropTarget(at: point, source: sessionForTab?(tabID) ?? SessionID("tab:" + tabID.uuidString))
+    }
+
+    /// The tab bar's own Tab drag at a window point: previews the slot while held, and drops there on release.
+    /// Returns whether the stage takes (or took) the Tab.
+    @discardableResult
+    func trackTabDrag(_ tabID: UUID, at point: NSPoint, released: Bool) -> Bool {
+        let target = resolveTabDropTarget(tabID, at: point)
+        guard released else { return updateDropPreview(target) == .move }
+        endDropPreview()
+        guard let target else { return false }
+        onDropTab?(tabID, target.target, target.edge)
+        return true
     }
     func resolveDropTarget(at point: NSPoint, source: SessionID) -> SplitLayout.DropTarget? {
         SplitLayout.dropTarget(at: splitView.convert(point, from: nil), source: source, root: splitView.root, in: splitView.bounds, previous: dropTarget)
@@ -1842,6 +1861,7 @@ public final class CorralWorkspaceView: NSView {
         tabBar.onSelectTab = { [weak self] in self?.selectTab(id: $0) }; tabBar.onCreateTab = { [weak self] in self?.onCreateTab?() }; tabBar.onCloseTab = { [weak self] in self?.closeTab(id: $0) }
         tabBar.onRenameTab = { [weak self] id, title in self?.renameTab(id: id, title: title) }; tabBar.onReorderTabs = { [weak self] id, index in self?.reorderTab(id: id, to: index) }
         tabBar.onContextAction = { [weak self] id, action in self?.performTabContextAction(id, action) }
+        tabBar.stageDropTarget = stageContainer
         stageContainer.onCreateAgent = { [weak self] in self?.onCreateAgent?(nil) }
         let orderedTabs = tabs.filter(\.isPinned) + tabs.filter { !$0.isPinned }
         for tab in orderedTabs { attach(tab) }

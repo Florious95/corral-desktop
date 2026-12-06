@@ -404,11 +404,8 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         }
         workspaceView.sidebar.onAddAgentToCurrentTab = { [weak self] id in
             guard let self, let key = self.uiSessionKeys[id], self.canAddToActiveTab(key) else { return }
-            // Adds queued before this one commits change the layout; the store re-checks the minimum atomically.
-            let bounds = self.workspaceView.stageContainer.splitView.bounds
-            Task { @MainActor in
-                await self.splitWorkspacePane(key, target: nil, edge: .right, accepting: { SplitLayout.fits($0, in: bounds) })
-            }
+            let accepts = self.stageAccepts
+            Task { @MainActor in await self.splitWorkspacePane(key, target: nil, edge: .right, accepting: accepts) }
         }
         workspaceView.sidebar.onRenameAgent = { [weak self] id in self?.presentRenameAgent(id: id) }
         workspaceView.tabBar.onRenameTab = { [weak self] id, title in
@@ -424,7 +421,8 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         let stage = workspaceView.stageContainer
         stage.onDropSession = { [weak self] source, target, edge in
             guard let self, let key = self.sessionKey(for: source) else { return }
-            Task { @MainActor in await self.splitWorkspacePane(key, target: target, edge: edge) }
+            let accepts = self.stageAccepts
+            Task { @MainActor in await self.splitWorkspacePane(key, target: target, edge: edge, accepting: accepts) }
         }
         stage.sessionForTab = { [weak self] id in self?.workspaceState.tabs.first { $0.id == id }?.activeSessionID }
         stage.onDropTab = { [weak self] source, target, edge in
@@ -728,7 +726,14 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
     private func canAddToActiveTab(_ key: SessionKey) -> Bool {
         guard let sessionID = sessions[key]?.descriptor.id, workspaceState.activeTab?.root?.contains(sessionID) != true,
               let layout = workspaceState.layoutAfterSplitting(sessionID, edge: .right) else { return false }
-        return SplitLayout.fits(layout, in: workspaceView.stageContainer.splitView.bounds)
+        return stageAccepts(layout)
+    }
+
+    /// The drag-and-drop pane minimum on the current stage. Splits pass it to the store, which judges it on its latest
+    /// layout, so adds queued behind each other cannot overfill the Tab.
+    private var stageAccepts: @Sendable (WorkspaceLayoutNode) -> Bool {
+        let bounds = workspaceView.stageContainer.splitView.bounds
+        return { SplitLayout.fits($0, in: bounds) }
     }
 
     public func splitWorkspacePane(_ session: SessionKey, target: SessionID?, edge: WorkspaceDropZone,
@@ -1504,7 +1509,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
     private func dropTab(_ sourceID: UUID, onto target: SessionID?, edge: WorkspaceDropZone) async {
         guard let sourceSession = workspaceState.tabs.first(where: { $0.id == sourceID })?.activeSessionID,
               let key = sessionKey(for: sourceSession) else { return }
-        await splitWorkspacePane(key, target: target, edge: edge)
+        await splitWorkspacePane(key, target: target, edge: edge, accepting: stageAccepts)
     }
 
     private func showToast(_ message: String, kind: ToastView.Kind) {
