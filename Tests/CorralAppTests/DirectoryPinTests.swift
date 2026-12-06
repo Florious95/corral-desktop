@@ -9,7 +9,8 @@ import XCTest
 
 /// Directory rows pin from a real right-click: pinned directories lead the list and the pin is kept in workspace.json
 /// by full path, even while the directory has no live session. Bottom-up order (the titlebar's view options) mirrors
-/// both lists, so pinned rows sit just above 收藏 / All Spaces and favorite agents at the bottom.
+/// both lists, so pinned rows sit just above 收藏 / All Spaces and favorite agents at the bottom. The Spaces header's
+/// jump button scrolls All Spaces back to that anchored edge and touches nothing else: no selection, no wire traffic.
 @MainActor
 final class DirectoryPinTests: XCTestCase {
     private let deviceID = DeviceID("corral-native-development-endpoint")
@@ -215,6 +216,196 @@ final class DirectoryPinTests: XCTestCase {
         }
     }
 
+    func testTheSpacesJumpScrollsAllSpacesToItsEdgeAndTouchesNothingElse() async throws {
+        let fixture = try await makeFixture(sessions: manyDirectories)
+        defer { cleanup(fixture) }
+        let sidebar = fixture.coordinator.workspaceView.sidebar
+        // A directory far from All Spaces is selected and its agent is open.
+        sidebar.selectSpace(id: try XCTUnwrap(sidebar.spaces.first { $0.name == "dir-25" }).id)
+        fixture.window.contentView?.layoutSubtreeIfNeeded()
+        let agentRow = sidebar.agentsTable.convert(NSPoint(x: sidebar.agentsTable.rect(ofRow: 0).midX, y: sidebar.agentsTable.rect(ofRow: 0).midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { fixture.window.sendEvent(try mouseEvent(type, at: agentRow, in: fixture)) }
+        let opened = await waitUntil { sidebar.agentsTable.selectedRow == 0 && sidebar.agents.first?.name == "s25" }
+        XCTAssertTrue(opened, "dir-25's agent opens and is selected")
+        let selection = selectionState(sidebar)
+
+        let large = NSSize(width: 1400, height: 860), small = NSSize(width: 480, height: 540)
+        var topDownViewports: [[NSRect]] = []
+        for order in [SidebarOrder.topDown, .bottomUp] {
+            if order == .bottomUp { _ = try chooseOrder("自下往上", in: fixture) }
+            try assertJumpButton(pointsTo: order, in: fixture)
+            for (index, size) in [large, small].enumerated() {
+                try await resize(fixture, to: size)
+                let label = "\(order) at \(Int(size.width))×\(Int(size.height))"
+                try scrollSpacesAwayFromAllSpaces(in: fixture, label: label)
+                let sent = await fixture.link.sent.count
+                var landed: NSRect?
+                for click in 1...3 {
+                    try clickSpacesJump(in: fixture)
+                    try await settle(fixture)
+                    try assertAllSpacesFlush(in: fixture, label: "\(label), click \(click)")
+                    XCTAssertTrue(sidebar.spacesExpanded, "\(label), click \(click): the jump does not fold Spaces")
+                    XCTAssertEqual(selectionState(sidebar), selection, "\(label), click \(click): the selected Space and Agent stay")
+                    if let landed { XCTAssertEqual(sidebar.spacesTable.enclosingScrollView?.contentView.bounds, landed, "\(label): a click at the edge changes nothing") }
+                    landed = sidebar.spacesTable.enclosingScrollView?.contentView.bounds
+                }
+                let traffic = await fixture.link.sent.dropFirst(sent)
+                XCTAssertEqual(Array(traffic), [], "\(label): the jump sends nothing")
+                let viewports = try assertViewportsInsideTheCard(in: fixture, label: label)
+                if order == .topDown { topDownViewports.append(viewports) } else { XCTAssertEqual(viewports, topDownViewports[index], "\(label): the lists keep their top-down frames") }
+            }
+        }
+        _ = try chooseOrder("自上而下", in: fixture)
+        try assertJumpButton(pointsTo: .topDown, in: fixture)
+    }
+
+    func testTheSpacesJumpOpensAFoldedSectionFirst() async throws {
+        for order in [SidebarOrder.topDown, .bottomUp] {
+            let fixture = try await makeFixture(sessions: manyDirectories, order: order)
+            defer { cleanup(fixture) }
+            let sidebar = fixture.coordinator.workspaceView.sidebar
+            sidebar.selectSpace(id: CorralSidebarSpace.favoritesID)
+            try await settle(fixture)
+            let selection = selectionState(sidebar)
+            let label = "\(order)"
+            let expandedHeight = try XCTUnwrap(sidebar.spacesTable.enclosingScrollView).frame.height
+            try scrollSpacesAwayFromAllSpaces(in: fixture, label: label)
+
+            // Fold with a real click on the header's title.
+            let header = try XCTUnwrap(jumpButton(in: fixture).superview)
+            let title = try XCTUnwrap(header.subviews.first { ($0 as? NSTextField)?.stringValue == "Spaces" })
+            let titleCenter = title.convert(NSPoint(x: title.bounds.midX, y: title.bounds.midY), to: nil)
+            XCTAssertTrue(fixture.window.contentView?.hitTest(titleCenter).map { $0 === header || $0.isDescendant(of: header) } == true)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { fixture.window.sendEvent(try mouseEvent(type, at: titleCenter, in: fixture)) }
+            try await settle(fixture)
+            XCTAssertFalse(sidebar.spacesExpanded, "\(label): the header title folds Spaces")
+            XCTAssertEqual(try XCTUnwrap(sidebar.spacesTable.enclosingScrollView).frame.height, 0, "\(label): folded Spaces takes no height")
+
+            let sent = await fixture.link.sent.count
+            try clickSpacesJump(in: fixture)
+            try await settle(fixture)
+            XCTAssertTrue(sidebar.spacesExpanded, "\(label): the jump opens a folded Spaces section")
+            XCTAssertEqual(try XCTUnwrap(sidebar.spacesTable.enclosingScrollView).frame.height, expandedHeight, "\(label): to its full height")
+            try assertAllSpacesFlush(in: fixture, label: label)
+            _ = try assertViewportsInsideTheCard(in: fixture, label: label)
+            XCTAssertEqual(selectionState(sidebar), selection, "\(label): 收藏 stays selected")
+            let traffic = await fixture.link.sent.dropFirst(sent)
+            XCTAssertEqual(Array(traffic), [], "\(label): the jump sends nothing")
+        }
+    }
+
+    // MARK: - Spaces jump
+
+    /// 26 directories: 28 Spaces rows, far more than the list shows at once.
+    private var manyDirectories: [String: String] {
+        Dictionary(uniqueKeysWithValues: (0..<26).map { (String(format: "/work/dir-%02d", $0), String(format: "s%02d", $0)) })
+    }
+
+    private func jumpButton(in fixture: Fixture) throws -> NSButton {
+        let sidebar = fixture.coordinator.workspaceView.sidebar
+        return try XCTUnwrap(descendants(of: sidebar).first { $0.accessibilityIdentifier() == "corral.sidebar.spaces.jumpToHead" } as? NSButton,
+                             "the Spaces header has a jump button")
+    }
+
+    /// A real left-click on the jump button, which sits at the trailing end of the Spaces title's line.
+    private func clickSpacesJump(in fixture: Fixture) throws {
+        let button = try jumpButton(in: fixture)
+        let header = try XCTUnwrap(button.superview)
+        let title = try XCTUnwrap(header.subviews.first { ($0 as? NSTextField)?.stringValue == "Spaces" })
+        XCTAssertEqual(header.bounds.maxX - button.frame.maxX, 14, accuracy: 0.5, "it ends 14pt inside the header")
+        XCTAssertEqual(button.frame.midY, title.frame.midY, accuracy: 0.5, "on the title's line")
+        XCTAssertGreaterThan(button.frame.minX, title.frame.maxX, "clear of the title")
+        XCTAssertTrue(header.bounds.contains(button.frame), "inside the header")
+        let location = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        XCTAssertTrue(fixture.window.contentView?.hitTest(location) === button, "the click lands on the jump button")
+        let events = try [NSEvent.EventType.leftMouseDown, .leftMouseUp].map { try mouseEvent($0, at: location, in: fixture) }
+        NSApp.postEvent(events[1], atStart: false) // queued like a user's release, for the button's tracking loop
+        fixture.window.sendEvent(events[0])
+    }
+
+    private func assertJumpButton(pointsTo order: SidebarOrder, in fixture: Fixture) throws {
+        let button = try jumpButton(in: fixture)
+        let (glyph, other, tip) = order == .topDown ? (CorralLegacyIcon.arrowUp, CorralLegacyIcon.arrowDown, "回到 Spaces 顶部") : (.arrowDown, .arrowUp, "回到 Spaces 底部")
+        XCTAssertEqual(button.toolTip, tip)
+        XCTAssertEqual(button.accessibilityLabel(), tip)
+        let image = try XCTUnwrap(button.image?.tiffRepresentation)
+        XCTAssertEqual(image, CorralLegacyIcon.image(glyph, size: 12)?.tiffRepresentation, "\(order): the arrow points to All Spaces")
+        XCTAssertNotEqual(image, CorralLegacyIcon.image(other, size: 12)?.tiffRepresentation)
+    }
+
+    /// Scrolls the Spaces list to its far end, so All Spaces is out of sight.
+    private func scrollSpacesAwayFromAllSpaces(in fixture: Fixture, label: String) throws {
+        let sidebar = fixture.coordinator.workspaceView.sidebar
+        let scroll = try XCTUnwrap(sidebar.spacesTable.enclosingScrollView), clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: sidebar.order == .topDown ? sidebar.spacesTable.frame.height - clip.bounds.height : 0))
+        scroll.reflectScrolledClipView(clip)
+        let row = try XCTUnwrap(sidebar.spaces.firstIndex { $0.id == CorralSidebarSpace.allSpacesID })
+        XCTAssertFalse(windowRect(of: clip).intersects(windowRect(ofRow: row, in: sidebar.spacesTable)), "\(label): All Spaces is scrolled out of sight")
+    }
+
+    private func assertAllSpacesFlush(in fixture: Fixture, label: String) throws {
+        let sidebar = fixture.coordinator.workspaceView.sidebar
+        let row = try XCTUnwrap(sidebar.spaces.firstIndex { $0.id == CorralSidebarSpace.allSpacesID })
+        XCTAssertEqual(row, sidebar.order == .topDown ? 0 : sidebar.spaces.count - 1)
+        let rect = windowRect(ofRow: row, in: sidebar.spacesTable)
+        let clip = windowRect(of: try XCTUnwrap(sidebar.spacesTable.enclosingScrollView).contentView)
+        if sidebar.order == .topDown {
+            XCTAssertEqual(rect.maxY, clip.maxY, accuracy: 0.5, "\(label): All Spaces \(rect) is flush with the top of \(clip)")
+        } else {
+            XCTAssertEqual(rect.minY, clip.minY, accuracy: 0.5, "\(label): All Spaces \(rect) is flush with the bottom of \(clip)")
+        }
+        XCTAssertTrue(clip.contains(rect), "\(label): All Spaces is inside its clip")
+        let hit = fixture.window.contentView?.hitTest(NSPoint(x: rect.midX, y: rect.midY))
+        XCTAssertTrue(hit === sidebar.spacesTable || hit?.isDescendant(of: sidebar.spacesTable) == true, "\(label): All Spaces is hit")
+    }
+
+    /// Both lists' scroll and clip frames, in window coordinates, inside the sidebar card and above its footer.
+    private func assertViewportsInsideTheCard(in fixture: Fixture, label: String) throws -> [NSRect] {
+        let workspace = fixture.coordinator.workspaceView
+        let scrolls = try [workspace.sidebar.spacesTable, workspace.sidebar.agentsTable].map { try XCTUnwrap($0.enclosingScrollView) }
+        let viewports = scrolls.flatMap { [windowRect(of: $0), windowRect(of: $0.contentView)] }
+        let card = windowRect(of: workspace.sidebarCard)
+        for frame in viewports {
+            XCTAssertGreaterThanOrEqual(frame.minY, card.minY + CorralSidebarView.footerHeight, "\(label): \(frame) sits above the footer")
+            XCTAssertLessThanOrEqual(frame.maxY, card.maxY, "\(label): \(frame) stays inside the card \(card)")
+        }
+        return viewports
+    }
+
+    /// The selected Space, the selected agent row and that agent's name.
+    private func selectionState(_ sidebar: CorralSidebarView) -> [String] {
+        let row = sidebar.agentsTable.selectedRow
+        return [sidebar.selectedSpaceID.uuidString, "\(row)", sidebar.agents.indices.contains(row) ? sidebar.agents[row].name : "-"]
+    }
+
+    /// Resizes the window and waits for the terminal resize traffic it causes to end.
+    private func resize(_ fixture: Fixture, to size: NSSize) async throws {
+        fixture.window.setContentSize(size)
+        try await settle(fixture)
+        XCTAssertEqual(fixture.window.contentView?.bounds.size, size)
+        var count = -1
+        while await fixture.link.sent.count != count {
+            count = await fixture.link.sent.count
+            try await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
+    /// Lays the window out and lets section and scroll motion finish.
+    private func settle(_ fixture: Fixture) async throws {
+        fixture.window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(600))
+        fixture.window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType, at location: NSPoint, in fixture: Fixture) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: fixture.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    private func windowRect(of view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+
+    private func windowRect(ofRow row: Int, in table: NSTableView) -> NSRect { table.convert(table.rect(ofRow: row), to: nil) }
+
     // MARK: - Fixture
 
     private struct Fixture {
@@ -386,6 +577,8 @@ private actor DirectoryPinRecordingLink: SessionLinkProtocol {
     private let stream = DirectoryPinEventStream()
     private var authenticated: AuthenticatedConnection?
     private var ordinal: UInt64 = 0
+    /// Every command the app sent, in order.
+    private(set) var sent: [ClientCommand] = []
 
     func connect(to endpoint: ApprovedEndpoint, deviceID: DeviceID, credential: CredentialHandle) async throws -> AuthenticatedConnection {
         let connection = try AuthenticatedConnection(linkInstanceID: LinkInstanceID(), deviceID: deviceID, connectionEpoch: ConnectionEpoch(1))
@@ -396,6 +589,7 @@ private actor DirectoryPinRecordingLink: SessionLinkProtocol {
     func eventStream() async throws -> any SessionEventStream { stream }
 
     func send(_ command: ClientCommand) async throws -> CommandSendReceipt {
+        sent.append(command)
         if case let .subscribe(reference, _) = command {
             try await emit(.frame(.snapshot(reference: reference, ansi: Data())))
         }

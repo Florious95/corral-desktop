@@ -1029,7 +1029,8 @@ final class CorralSidebarSectionHeader: NSView {
     private(set) var isExpanded = true
     /// `.sidebar-group-head` padding 14px 20px 4px around a 20px `.sidebar-group-btn`.
     static let height: CGFloat = 38
-    init(title: String) {
+    /// `accessory` is a control at the trailing end, on the title's line; the folded-section indicator sits just before it.
+    init(title: String, accessory: NSView? = nil) {
         super.init(frame: .zero)
         chevron.image = CorralLegacyIcon.image(.chevronDown, size: 11)
         chevron.contentTintColor = CorralAestheticTokens.textMuted
@@ -1044,10 +1045,18 @@ final class CorralSidebarSectionHeader: NSView {
         workingIndicator.isHidden = true
         workingIndicator.translatesAutoresizingMaskIntoConstraints = false
         addSubview(chevron); addSubview(titleLabel); addSubview(workingIndicator)
+        if let accessory {
+            accessory.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(accessory)
+            NSLayoutConstraint.activate([
+                accessory.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14), accessory.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+                accessory.widthAnchor.constraint(equalToConstant: 22), accessory.heightAnchor.constraint(equalToConstant: 22)
+            ])
+        }
         NSLayoutConstraint.activate([
             chevron.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20), chevron.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor), chevron.widthAnchor.constraint(equalToConstant: 11), chevron.heightAnchor.constraint(equalToConstant: 11),
             titleLabel.leadingAnchor.constraint(equalTo: chevron.trailingAnchor, constant: 4), titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: workingIndicator.leadingAnchor, constant: -8), titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            workingIndicator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20), workingIndicator.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor), workingIndicator.widthAnchor.constraint(equalToConstant: 6), workingIndicator.heightAnchor.constraint(equalToConstant: 6)
+            accessory.map { workingIndicator.trailingAnchor.constraint(equalTo: $0.leadingAnchor, constant: -6) } ?? workingIndicator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20), workingIndicator.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor), workingIndicator.widthAnchor.constraint(equalToConstant: 6), workingIndicator.heightAnchor.constraint(equalToConstant: 6)
         ])
         toolTip = title
     }
@@ -1311,7 +1320,9 @@ public final class CorralSidebarView: NSView {
     public private(set) var order: SidebarOrder = .topDown
     private let spaceData = SidebarTableData(.spaces)
     private let agentData = SidebarTableData(.agents)
-    private let spacesHeader = CorralSidebarSectionHeader(title: "Spaces")
+    /// Brings All Spaces back into view at the list's anchored edge; its arrow points there.
+    private let spacesJumpButton = CorralGlyphButton(glyph: .arrowUp, size: 12, label: "回到 Spaces 顶部")
+    private lazy var spacesHeader = CorralSidebarSectionHeader(title: "Spaces", accessory: spacesJumpButton)
     private let agentsHeader = CorralSidebarSectionHeader(title: "Agents")
     private let spacesScroll = CorralSidebarScrollView()
     private let agentsScroll = CorralSidebarScrollView()
@@ -1333,6 +1344,8 @@ public final class CorralSidebarView: NSView {
         configureTable(spacesTable, data: spaceData); configureTable(agentsTable, data: agentData)
         configureScroll(spacesScroll, table: spacesTable); configureScroll(agentsScroll, table: agentsTable)
         spacesHeader.onToggle = { [weak self] in self?.setSpacesExpanded(!(self?.spacesExpanded ?? true)) }
+        spacesJumpButton.setAccessibilityIdentifier("corral.sidebar.spaces.jumpToHead")
+        spacesJumpButton.target = self; spacesJumpButton.action = #selector(jumpToAllSpaces)
         agentsHeader.onToggle = { [weak self] in self?.setAgentsExpanded(!(self?.agentsExpanded ?? true)) }
         // The host card shares the footer with the fixed-size settings target.
         let footer = NSView()
@@ -1523,7 +1536,7 @@ public final class CorralSidebarView: NSView {
         devicesButton.image = CorralLegacyIcon.image(.layers, size: 15, tint: CorralAestheticTokens.text)
         devicesButton.layer?.backgroundColor = CorralAestheticTokens.sidebarButtonFill.cgColor
         devicesButton.layer?.borderColor = CorralAestheticTokens.sidebarButtonRing.cgColor
-        spacesHeader.refreshTheme(); agentsHeader.refreshTheme()
+        spacesHeader.refreshTheme(); agentsHeader.refreshTheme(); spacesJumpButton.refreshTheme()
         settingsButton.refreshTheme()
         spacesTable.reloadData(forRowIndexes: IndexSet(integersIn: 0..<spaces.count), columnIndexes: IndexSet(integer: 0)); agentsTable.reloadData()
         updateSectionHeaders()
@@ -1603,10 +1616,20 @@ public final class CorralSidebarView: NSView {
         spacesTable.reloadData(); agentsTable.reloadData()
         if let index = spaces.firstIndex(where: { $0.id == selectedSpaceID }) { spacesTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
         if agents.indices.contains(agentRow) { agentsTable.selectRowIndexes(IndexSet(integer: agents.count - 1 - agentRow), byExtendingSelection: false) }
-        for (table, scroll) in [(spacesTable, spacesScroll), (agentsTable, agentsScroll)] {
-            sizeDocumentView(table, in: scroll, bottomDistance: 0)
-            if order == .topDown { scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView) }
-        }
+        for (table, scroll) in [(spacesTable, spacesScroll), (agentsTable, agentsScroll)] { scrollToAnchoredEdge(table, in: scroll) }
+        let (glyph, label) = order == .topDown ? (CorralLegacyIcon.arrowUp, "回到 Spaces 顶部") : (.arrowDown, "回到 Spaces 底部")
+        spacesJumpButton.image = CorralLegacyIcon.image(glyph, size: 12); spacesJumpButton.toolTip = label; spacesJumpButton.setAccessibilityLabel(label)
+    }
+    /// Scrolls a list to its anchored edge: the first row flush with the top in top-down, the last one with the bottom in bottom-up.
+    private func scrollToAnchoredEdge(_ table: NSTableView, in scroll: NSScrollView) {
+        sizeDocumentView(table, in: scroll, bottomDistance: 0)
+        if order == .topDown { scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView) }
+    }
+    /// The Spaces header's jump opens a folded section, then scrolls All Spaces to its anchored edge. It only scrolls:
+    /// the selected Space and Agent stay as they are.
+    @objc private func jumpToAllSpaces() {
+        if !spacesExpanded { setSpacesExpanded(true) }
+        scrollToAnchoredEdge(spacesTable, in: spacesScroll)
     }
     /// Slides `table`'s rows from `oldIDs` to `newIDs` order (the favorite / pin reorder motion).
     private func animateRowMoves(in table: NSTableView, from oldIDs: [UUID], to newIDs: [UUID]) {
