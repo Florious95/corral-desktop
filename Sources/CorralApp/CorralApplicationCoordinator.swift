@@ -381,7 +381,11 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         workspaceView.onSettings = { [weak self] in self?.presentSettingsDialog() }
         workspaceView.onToggleSidebar = { [weak self] in
             guard let self else { return }
-            Task { @MainActor in await self.persistSidebarVisibility() }
+            Task { @MainActor in await self.persistSidebarPreferences() }
+        }
+        workspaceView.onSetSidebarOrder = { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in await self.persistSidebarPreferences() }
         }
         workspaceView.onDevices = { [weak self] in self?.presentDevicesPopover() }
         workspaceView.onSelectAgent = { [weak self] sessionID, gesture in
@@ -767,6 +771,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         if initial || previous.sidebarCollapsed != preferences.sidebarCollapsed {
             workspaceView.setSidebarCollapsed(preferences.sidebarCollapsed)
         }
+        if initial || previous.sidebarOrder != preferences.sidebarOrder { workspaceView.sidebar.setOrder(preferences.sidebarOrder) }
         if initial || previous.fontFamily != preferences.fontFamily || previous.fontSize != preferences.fontSize {
             for (_, view) in terminalRegistry.allViews {
                 view.setTerminalFont(family: preferences.fontFamily, size: preferences.fontSize)
@@ -1147,9 +1152,10 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         )
     }
 
-    private func persistSidebarVisibility() async {
+    private func persistSidebarPreferences() async {
         var preferences = userPreferences
         preferences.sidebarCollapsed = workspaceView.isSidebarCollapsed
+        preferences.sidebarOrder = workspaceView.sidebar.order
         do { try await updateUserPreferences(preferences) }
         catch { showToast("偏好设置保存失败：\(error)", kind: .error) }
     }

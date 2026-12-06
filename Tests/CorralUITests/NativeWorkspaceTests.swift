@@ -303,12 +303,16 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(rightButtons[0] === workspace.tabBar.createButton)
         XCTAssertEqual(workspace.tabBar.createButton.toolTip, "新建工作台标签页 (⌘T)")
         let leftButtons = descendants(of: workspace.titleBar).compactMap { $0 as? NSButton }
-        XCTAssertEqual(leftButtons.count, 1)
-        XCTAssertEqual(leftButtons[0].frame.minX, 243, accuracy: 0.1)
-        XCTAssertEqual(leftButtons[0].frame.size, NSSize(width: 28, height: 27))
-        XCTAssertEqual(workspace.titleBar.bounds.maxY - leftButtons[0].frame.maxY, 5, accuracy: 0.1)
-        XCTAssertEqual(workspace.titleBar.collapseButton.convert(.zero, to: workspace).x, 243, accuracy: 0.1)
-        XCTAssertTrue(workspace.tabBar.sidebarToggleButton === leftButtons[0])
+        let collapse = workspace.titleBar.collapseButton
+        XCTAssertEqual(leftButtons.count, 2, "the collapse control and, right beside it, view options")
+        XCTAssertTrue(leftButtons.contains { $0 === collapse })
+        XCTAssertEqual(collapse.frame.minX, 243, accuracy: 0.1)
+        XCTAssertEqual(collapse.frame.size, NSSize(width: 28, height: 27))
+        XCTAssertEqual(workspace.titleBar.bounds.maxY - collapse.frame.maxY, 5, accuracy: 0.1)
+        XCTAssertEqual(collapse.convert(.zero, to: workspace).x, 243, accuracy: 0.1)
+        let viewOptions = try XCTUnwrap(leftButtons.first { $0.accessibilityIdentifier() == "corral.sidebar.viewOptions" })
+        XCTAssertEqual(viewOptions.frame, collapse.frame.offsetBy(dx: -30, dy: 0), "same borderless 28×27 chrome, 2pt to the left")
+        XCTAssertTrue(workspace.tabBar.sidebarToggleButton === collapse)
         XCTAssertTrue(workspace.tabBar.devicesButton === workspace.sidebar.devicesButton)
 
         workspace.tabBar.sidebarToggleButton.performClick(nil)
