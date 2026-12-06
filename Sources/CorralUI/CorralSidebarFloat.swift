@@ -43,8 +43,8 @@ public final class CorralChromeIconButton: NSButton {
 /// Hover-to-float for the collapsed sidebar. Resting on the expand control floats the columns over the stage; they stay
 /// while the pointer is anywhere in the control, the bridge below it, the columns or the gutter between them. Leaving
 /// starts a short grace, so a slip across a gap or past an edge never flickers. A menu, dialog, hosts card, sheet,
-/// modal, edit or press holds it open; when that ends, the real cursor decides, since the lock may have hidden its
-/// moves. Tracking-area events only say when to look; the region decides.
+/// modal, edit or press holds it open and cancels any close in flight. Tracking-area events only say when to look:
+/// nothing closes without asking where the cursor is at that moment, so an exit seen during a lock never acts later.
 @MainActor
 final class CorralSidebarHoverController: NSResponder {
     /// Resting this long on the control floats the columns; sweeping across it toward the Tabs does not.
@@ -61,7 +61,7 @@ final class CorralSidebarHoverController: NSResponder {
     private var lockWasActive = false
     private var regionAreas: [NSTrackingArea] = []
     private var menuIsTracking = false
-    /// The real cursor, read when a lock ends.
+    /// The real cursor, read before any close and when a lock ends.
     var cursorLocation: () -> NSPoint?
 
     init(workspace: CorralWorkspaceView) {
@@ -70,6 +70,7 @@ final class CorralSidebarHoverController: NSResponder {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(menuBegan), name: NSMenu.didBeginTrackingNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(menuEnded), name: NSMenu.didEndTrackingNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(lockEnded), name: .corralTransientDidDismiss, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("CorralSidebarHoverController is created programmatically") }
 
@@ -122,29 +123,55 @@ final class CorralSidebarHoverController: NSResponder {
     private func pointerMoved(to point: NSPoint) {
         pointer = point
         guard workspace.isSidebarFloating else { return }
-        if regionContains(point) { cancelClose() } else if pendingClose == nil { scheduleClose() }
+        if regionContains(point) {
+            cancelClose()
+        } else if isBusy {
+            // The lock holds the columns; when it ends they look again where the cursor is.
+            cancelClose()
+            lockWasActive = true
+        } else if pendingClose == nil {
+            scheduleClose()
+        }
     }
 
     private func regionContains(_ point: NSPoint) -> Bool { workspace.sidebarHoverRegion.contains { $0.contains(point) } }
 
     private func scheduleClose() {
         pendingClose = schedule(Self.closeGrace) { [weak self] in
-            guard let self else { return }
-            self.pendingClose = nil
-            guard self.workspace.isSidebarFloating, !(self.pointer.map(self.regionContains) ?? false) else { return }
-            // A lock defers to the heartbeat, which asks where the cursor really is once it ends.
-            if self.isBusy { self.lockWasActive = true } else { self.workspace.setSidebarFloating(false) }
+            self?.pendingClose = nil
+            self?.closeIfAway()
         }
     }
 
+    /// The only way the columns go: never during a lock, and only if the cursor is away from the region right now.
+    private func closeIfAway() {
+        guard workspace.isSidebarFloating else { return }
+        if isBusy { lockWasActive = true; return }
+        if let cursor = cursorLocation() { pointer = cursor }
+        guard !(pointer.map(regionContains) ?? false) else { return }
+        workspace.setSidebarFloating(false)
+    }
+
+    /// A lock may have ended (a dialog or card went, a menu closed, or a beat found it over): where is the cursor now?
+    /// Over the region the columns stay; away from it the grace starts from here.
+    @objc private func lockEnded() {
+        guard workspace.isSidebarFloating, !isBusy else { return }
+        lockWasActive = false
+        if let cursor = cursorLocation() { pointerMoved(to: cursor) }
+    }
+
+    /// Catches the ends that send no word, such as a press released or a modal finished.
     private func beat() {
         heartbeat = schedule(Self.closeGrace) { [weak self] in
             guard let self else { return }
             self.heartbeat = nil
             guard self.workspace.isSidebarFloating else { return }
-            let busy = self.isBusy
-            if self.lockWasActive, !busy, let point = self.cursorLocation() { self.pointerMoved(to: point) }
-            self.lockWasActive = busy
+            if self.isBusy {
+                self.cancelClose()
+                self.lockWasActive = true
+            } else if self.lockWasActive {
+                self.lockEnded()
+            }
             self.beat()
         }
     }
@@ -159,6 +186,10 @@ final class CorralSidebarHoverController: NSResponder {
     }
 
     @objc private func menuBegan() { menuIsTracking = true }
-    /// A menu shorter than a beat still counts: its tracking may have swallowed the moves that matter.
-    @objc private func menuEnded() { menuIsTracking = false; lockWasActive = true }
+    /// Its tracking may have swallowed the moves that matter.
+    @objc private func menuEnded() {
+        menuIsTracking = false
+        lockWasActive = true
+        lockEnded()
+    }
 }

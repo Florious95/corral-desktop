@@ -971,6 +971,27 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
             state = floating(False)
             assert not chrome(state)['dialogPresented'] and any(p['focused'] for p in state['panes'] if not p['hidden']), (tag, 'the pane did not get the keyboard back')
             still(tag + ' closed')
+        def race(tag, over, columns):
+            """Settings holds the columns, the exit is tracked, and Done lands inside the grace: the cursor now decides."""
+            self.command('click-ax', identifier='corral.sidebar.settings', native=True)
+            wait_for(lambda: chrome(self.command('state'))['dialogPresented'])
+            self.command('click-ax', identifier='corral.settings.font.custom', native=True)
+            spot = middle(columns[-1]) if over else away
+            self.command('cursor-source', source='point', x=spot[0], y=spot[1])
+            state = self.command('batch', commands=[{'op': 'pointer', 'path': [[away[0], away[1], 0]]},
+                                                    {'op': 'click-ax', 'identifier': 'corral.settings.done', 'native': True, 'waitMs': 40}])
+            # From the tracked exit's dispatch to Done's press dispatch.
+            gap = state['lastMouseDownUptime'] - state['lastPointerEventUptime']
+            assert 0 < gap < .25, (tag, 'Done did not land inside the grace', gap)
+            time.sleep(.9)
+            c = chrome(still(tag))
+            assert not c['dialogPresented'] and c['floating'] == over, (tag, 'the cursor where it is now did not decide', gap, c['floating'])
+            self.command('cursor-source', source='pointer')
+            if over:
+                pointer(middle(columns[-1]), away)
+                floating(False)
+            return round(gap, 3)
+        races = []
         evidence = []
         # Locks end with a look at the cursor; this run moves only its app-local pointer, except where it says so.
         self.command('cursor-source', source='pointer')
@@ -1057,6 +1078,10 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
                 pointer(away, middle(expand))
                 floating(True)
                 settings(f'{label} settings closed {"over" if closes_over else "away"}', closes_over, columns, expect_cards)
+            for over in (True, False):
+                pointer(away, middle(expand))
+                floating(True)
+                races.append({'case': label, 'cursorOverCard': over, 'exitToDoneSeconds': race(f'{label} race cursor {"over" if over else "away"}', over, columns)})
             # Once per run, the real cursor decides: it must be away from the region, since nothing here may move it.
             if not real_cursor_checked:
                 pointer(away, middle(expand))
@@ -1087,7 +1112,8 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
             evidence.append({'case': label, 'closeSeconds': round(elapsed, 3), 'stage': stage, 'panes': {k: v for k, v in frames.items()},
                              'ptys': sizes, 'wireFramesChecked': len(self.wire()) - mark})
             print(f'PASS sidebar-hover {label}: floated over a still stage, region held, press and Settings held, click pinned', flush=True)
-        evidence.append({'realCursor': real_cursor_checked})
+        evidence.append({'realCursor': real_cursor_checked, 'races': races})
+        print('RACES', json.dumps(races), flush=True)
         print('REAL_CURSOR', real_cursor_checked, flush=True)
         (self.directory / 'sidebar-hover.json').write_text(json.dumps(evidence, indent=2))
         self.write_case_summary()

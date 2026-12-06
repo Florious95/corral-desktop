@@ -37,6 +37,11 @@ public final class CorralAnchoredCardPanel: NSPanel {
     public override var canBecomeKey: Bool { true }
     public override var canBecomeMain: Bool { false }
 
+    public override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        NotificationCenter.default.post(name: .corralTransientDidDismiss, object: self)
+    }
+
     public override func resignKey() {
         super.resignKey()
         lastDismissedAt = ProcessInfo.processInfo.systemUptime

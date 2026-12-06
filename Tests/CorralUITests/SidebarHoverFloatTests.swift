@@ -261,6 +261,78 @@ final class SidebarHoverFloatTests: XCTestCase {
         XCTAssertEqual(content.sizeChanges, 0, "none of it resized the pane")
     }
 
+    /// The race backend-dev measured on the packaged app: the pointer's exit is tracked while Settings holds the columns,
+    /// Settings closes well inside the grace, and the close that exit scheduled must not act on it. Repeated with the
+    /// close landing near the end of the grace, so a lucky heartbeat cannot hide a stale close.
+    func testClosingSettingsWithinTheGraceAfterAnExitAsksWhereTheCursorIsNow() throws {
+        let (workspace, window, content) = try makeWorkspace()
+        defer { window.close() }
+        populate(workspace.sidebar)
+        var settings: SettingsDialogViewController?
+        workspace.onSettings = {
+            let dialog = SettingsDialogViewController()
+            dialog.present(over: window)
+            settings = dialog
+        }
+        try click(workspace.titleBar.collapseButton, in: window)
+        settle(window)
+        let stage = windowRect(of: workspace.stageContainer)
+        content.resetCounts()
+        let outside = NSPoint(x: stage.maxX - 40, y: stage.midY)
+        var cursor = outside
+        workspace.sidebarHover.cursorLocation = { cursor }
+        let cases: [(SidebarLayout, TimeInterval, Bool)] = [.singleColumn, .twoColumn].flatMap { layout in
+            [(layout, 0.164, true), (layout, 0.2, true), (layout, 0.22, true), (layout, 0.22, true), (layout, 0.164, false), (layout, 0.22, false)]
+        }
+        for (layout, delay, cursorOverTheCard) in cases {
+            let label = "\(layout), Done \(Int(delay * 1000))ms after the exit, cursor " + (cursorOverTheCard ? "over the card" : "away")
+            workspace.setSidebarLayout(layout)
+            try float(workspace, window)
+            workspace.sidebar.settingsButton.performClick(nil)
+            let dialog = try XCTUnwrap(settings, label)
+            XCTAssertTrue(window.makeFirstResponder(dialog.fontFamilyField))
+            cursor = cursorOverTheCard ? center(of: layout == .twoColumn ? workspace.sessionCard : workspace.sidebarCard) : outside
+            move(to: outside, in: workspace) // the tracked exit, while Settings holds the columns
+            wait(delay)
+            dialog.dismiss()
+            settings = nil
+            // Away, they go one grace after Settings closes: the close looks at once, not at the next heartbeat.
+            wait(cursorOverTheCard ? 2 * CorralSidebarHoverController.closeGrace + 0.25 : CorralSidebarHoverController.closeGrace + 0.1)
+            XCTAssertEqual(workspace.isSidebarFloating, cursorOverTheCard, "\(label): the cursor where it is now decides, not the exit")
+            if workspace.isSidebarFloating {
+                move(to: cursor, in: workspace)
+                cursor = outside
+                move(to: outside, in: workspace)
+                wait(2 * CorralSidebarHoverController.closeGrace + 0.25)
+                XCTAssertFalse(workspace.isSidebarFloating, "\(label): leaving afterwards still puts them away")
+            }
+        }
+        XCTAssertEqual(windowRect(of: workspace.stageContainer), stage)
+        XCTAssertEqual(content.sizeChanges, 0)
+    }
+
+    func testACloseAsksWhereTheCursorIsBeforeItActs() throws {
+        let (workspace, window, _) = try makeWorkspace()
+        defer { window.close() }
+        populate(workspace.sidebar)
+        try click(workspace.titleBar.collapseButton, in: window)
+        settle(window)
+        let outside = NSPoint(x: windowRect(of: workspace.stageContainer).maxX - 40, y: 100)
+        try float(workspace, window)
+        var cursor = outside
+        workspace.sidebarHover.cursorLocation = { cursor }
+        move(to: outside, in: workspace)
+        wait(0.1)
+        cursor = center(of: workspace.sidebarCard) // back over the card, but its enter never arrived
+        wait(2 * CorralSidebarHoverController.closeGrace)
+        XCTAssertTrue(workspace.isSidebarFloating, "the close finds the cursor over the card and keeps them")
+        cursor = outside
+        move(to: center(of: workspace.sidebarCard), in: workspace)
+        move(to: outside, in: workspace)
+        wait(CorralSidebarHoverController.closeGrace + 0.15)
+        XCTAssertFalse(workspace.isSidebarFloating, "with the cursor away the same close goes ahead")
+    }
+
     func testClickingTheExpandControlWhileFloatingPinsTheSidebarOpen() throws {
         let (workspace, window, content) = try makeWorkspace()
         defer { window.close() }

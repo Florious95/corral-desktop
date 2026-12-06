@@ -19,6 +19,7 @@ final class CorralAcceptanceDriver {
     private var switchSamples: [[String: Any]] = []
     private var lastDrag: [String: Any] = [:]
     private var lastPointer: CGPoint?
+    private var lastPointerEventUptime: TimeInterval = 0
 
     static func directory(environment: [String: String]) throws -> URL? {
         guard let path = environment["CORRAL_NATIVE_ACCEPTANCE_DIRECTORY"] else { return nil }
@@ -300,6 +301,7 @@ final class CorralAcceptanceDriver {
                               let event = NSEvent.enterExitEvent(with: now ? .mouseEntered : .mouseExited, location: point, modifierFlags: [],
                                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                                  context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) else { continue }
+                        lastPointerEventUptime = ProcessInfo.processInfo.systemUptime
                         if now { owner.mouseEntered(with: event) } else { owner.mouseExited(with: event) }
                     }
                 }
@@ -310,8 +312,18 @@ final class CorralAcceptanceDriver {
             // What the floating sidebar reads as the cursor when a lock ends: this app-local pointer, or the real cursor.
             switch command["source"] as? String {
             case "pointer": workspace.overrideSidebarCursor { [weak self] in self?.lastPointer }
+            case "point":
+                guard let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat else { throw Failure.invalidCommand }
+                workspace.overrideSidebarCursor { CGPoint(x: x, y: y) }
             case "real": workspace.overrideSidebarCursor(nil)
             default: throw Failure.invalidCommand
+            }
+        case "batch":
+            // Sub-commands back to back inside the app, each after its own `waitMs`, for timings tighter than one round trip.
+            guard let steps = command["commands"] as? [[String: Any]] else { throw Failure.invalidCommand }
+            for step in steps {
+                if let wait = step["waitMs"] as? Int, wait > 0 { try await Task.sleep(for: .milliseconds(wait)) }
+                try await perform(step)
             }
         case "agent-press":
             // One half of a press on an agent row, so a held press can be observed between the two.
@@ -676,6 +688,7 @@ final class CorralAcceptanceDriver {
             "lastKeyDispatchTime": lastKeyDispatchTime,
             "switchSamples": switchSamples,
             "lastDrag": lastDrag,
+            "lastPointerEventUptime": lastPointerEventUptime, "lastMouseDownUptime": lastMouseDownDispatchUptime,
             "inputAckSequence": coordinator.lastInputAcknowledgement?.sequence ?? 0,
             "inputAckSucceeded": coordinator.lastInputAcknowledgement?.succeeded ?? false,
             "workspace": try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)),
