@@ -66,7 +66,6 @@ public enum CorralAestheticTokens {
     public static var sidebarGlassTint: NSColor { isDark ? color(0x1C1F25).withAlphaComponent(0.55) : color(0xF8F7F3).withAlphaComponent(0.70) }
     /// Reduce Transparency / Increase Contrast stand-in for the sidebar glass.
     public static var sidebarOpaque: NSColor { palette(0x20232A, 0xF6F5F1) }
-    public static var sidebarRowOpen: NSColor { edge(dark: 0.04, light: 0.045) }
     public static var sidebarRowHover: NSColor { edge(dark: 0.07, light: 0.06) }
     public static var sidebarRowSelected: NSColor { isDark ? color(0x8FAADC).withAlphaComponent(0.18) : color(0x2A2419).withAlphaComponent(0.085) }
     public static var sidebarButtonFill: NSColor { NSColor.white.withAlphaComponent(isDark ? 0.06 : 0.55) }

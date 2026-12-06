@@ -50,7 +50,6 @@ final class NativeWorkspaceTests: XCTestCase {
         }
         XCTAssertTrue(spaceCell === sidebar.spacesTable.view(atColumn: 0, row: 2, makeIfNecessary: true))
 
-        agents[1].isOpen = true
         agents[1].isActive = true
         agents[1].name = "Renamed session"
         sidebar.setAgents(agents)
@@ -58,7 +57,6 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(before[2] === table.view(atColumn: 0, row: 2, makeIfNecessary: true))
         let changedRow = try XCTUnwrap(table.rowView(atRow: 1, makeIfNecessary: true) as? CorralSidebarRowView)
         XCTAssertTrue(changedRow.isActive)
-        XCTAssertTrue(changedRow.isOpen)
         let changedCell = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: true))
         XCTAssertEqual(changedCell.accessibilityLabel(), "Renamed session")
         var pressed: SessionID?

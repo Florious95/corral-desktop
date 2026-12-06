@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import CorralContracts
+import CryptoKit
 import CorralUI
 import CorralServices
 
@@ -68,7 +69,7 @@ final class CorralAcceptanceDriver {
                             reply["error"] = String(describing: error)
                         }
                         try record("completed", fields: ["id": command["id"] ?? "", "ok": reply["ok"] ?? false, "error": reply["error"] ?? NSNull()])
-                        reply["state"] = try snapshot()
+                        reply["state"] = try snapshot(looks: command["op"] as? String == "looks")
                         let output = try JSONSerialization.data(withJSONObject: reply, options: [.prettyPrinted, .sortedKeys])
                         try output.write(to: directory.appendingPathComponent("result.json"), options: .atomic)
                     } catch {
@@ -104,7 +105,7 @@ final class CorralAcceptanceDriver {
         let workspace = coordinator.workspaceView
         window.contentView?.layoutSubtreeIfNeeded()
         switch command["op"] as? String {
-        case "state": break
+        case "state", "looks": break
         case "resize-window":
             guard let width = command["width"] as? CGFloat, let height = command["height"] as? CGFloat,
                   width > 0, height > 0 else { throw Failure.invalidCommand }
@@ -287,12 +288,12 @@ final class CorralAcceptanceDriver {
             } else if let button = target as? NSButton { button.performClick(nil) } else { try click(target) }
         case "pointer":
             // Moves an app-local pointer through window points, dwelling `ms` at each: every tracking area on the
-            // workspace and its chrome icon controls whose rectangle a move crosses gets the enter/exit AppKit would
-            // send. Not OS cursor tracking.
+            // workspace, its chrome icon controls and its table rows whose rectangle a move crosses gets the enter/exit
+            // AppKit would send. Not OS cursor tracking.
             guard let path = command["path"] as? [[CGFloat]], path.allSatisfy({ $0.count == 3 }) else { throw Failure.invalidCommand }
             for step in path {
                 let point = CGPoint(x: step[0], y: step[1])
-                let owners: [NSView] = [workspace] + descendants(workspace).filter { $0 is CorralChromeIconButton }
+                let owners: [NSView] = [workspace] + descendants(workspace).filter { $0 is CorralChromeIconButton || $0 is NSTableRowView }
                 for view in owners {
                     for area in view.trackingAreas {
                         let rect = view.convert(area.options.contains(.inVisibleRect) ? view.visibleRect : area.rect, to: nil)
@@ -325,6 +326,18 @@ final class CorralAcceptanceDriver {
                 if let wait = step["waitMs"] as? Int, wait > 0 { try await Task.sleep(for: .milliseconds(wait)) }
                 try await perform(step)
             }
+        case "row-action":
+            // A sidebar row's accessibility press, or one of its context-menu items by title, as VoiceOver performs them.
+            let sidebar = workspace.sidebar
+            let (table, row): (NSTableView, Int?) = if let space = command["space"] as? String {
+                (sidebar.spacesTable, sidebar.spaces.firstIndex { $0.id.uuidString == space })
+            } else {
+                (sidebar.agentsTable, sidebar.agents.firstIndex { $0.sessionID?.rawValue == command["session"] as? String })
+            }
+            guard let row, let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) else { throw Failure.missingView }
+            if let title = command["title"] as? String {
+                guard let action = cell.accessibilityCustomActions()?.first(where: { $0.name == title }), action.handler?() == true else { throw Failure.missingView }
+            } else if !cell.accessibilityPerformPress() { throw Failure.missingView }
         case "agent-press":
             // One half of a press on an agent row, so a held press can be observed between the two.
             guard let session = command["session"] as? String, let phase = command["phase"] as? String,
@@ -640,12 +653,43 @@ final class CorralAcceptanceDriver {
             "spaces": sidebar.spaces.map { ["id": $0.id.uuidString, "name": $0.name, "pinned": $0.isPinned] as [String: Any] },
             "selectedSpace": sidebar.selectedSpaceID.uuidString, "selectedSpaceRow": sidebar.spacesTable.selectedRow,
             "agentOrder": sidebar.agents.map { $0.sessionID?.rawValue ?? "" }, "selectedAgentRow": sidebar.agentsTable.selectedRow,
-            "agentRows": sidebar.agents.map { ["id": $0.sessionID?.rawValue ?? "", "open": $0.isOpen, "active": $0.isActive, "favorite": $0.isFavorite] as [String: Any] }
+            "agentRows": sidebar.agents.map { ["id": $0.sessionID?.rawValue ?? "", "active": $0.isActive, "favorite": $0.isFavorite, "status": "\($0.status)"] as [String: Any] }
         ]
     }
     private func rect(_ frame: CGRect) -> [CGFloat] { [frame.minX, frame.minY, frame.width, frame.height] }
 
-    private func snapshot() throws -> [String: Any] {
+    /// Each listed agent row, hashed so one row can be compared across states: as its table draws it (row fill,
+    /// selection, hover and cell), as the window's committed layer tree composites it (everything over and under it
+    /// but backdrop blur), and the row view's own appearance.
+    private func agentRowLooks(_ sidebar: CorralSidebarView, in window: NSWindow) -> [[String: Any]] {
+        let table = sidebar.agentsTable, scale = window.backingScaleFactor
+        func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        func composite(_ frame: CGRect) -> String {
+            let width = Int(frame.width * scale), height = Int(frame.height * scale)
+            guard let layer = window.contentView?.layer, let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let bytes = context.data else { return "" }
+            context.scaleBy(x: scale, y: scale)
+            context.translateBy(x: -frame.minX, y: -frame.minY)
+            layer.render(in: context)
+            return digest(Data(bytes: bytes, count: width * height * 4))
+        }
+        return sidebar.agents.indices.compactMap { index in
+            let bounds = table.rect(ofRow: index)
+            guard let row = table.rowView(atRow: index, makeIfNecessary: false),
+                  let bitmap = table.bitmapImageRepForCachingDisplay(in: bounds), let bytes = bitmap.bitmapData else { return nil }
+            table.cacheDisplay(in: bounds, to: bitmap)
+            let pixels = Data(bytes: bytes, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+            let frame = table.convert(bounds, to: nil)
+            return ["id": sidebar.agents[index].sessionID?.rawValue ?? "",
+                    "pixels": digest(pixels), "composite": composite(frame),
+                    "selected": row.isSelected, "emphasized": row.isEmphasized, "alpha": row.alphaValue, "hidden": row.isHiddenOrHasHiddenAncestor,
+                    "layerFill": row.layer?.backgroundColor?.components ?? [], "sublayers": row.layer?.sublayers?.count ?? 0,
+                    "frame": rect(frame)]
+        }
+    }
+
+    private func snapshot(looks: Bool = false) throws -> [String: Any] {
         guard let window = coordinator.windowController.window else { throw Failure.missingView }
         let workspace = coordinator.workspaceView
         let state = coordinator.workspaceState
@@ -684,6 +728,7 @@ final class CorralAcceptanceDriver {
             "workspaceFrame": rect(workspace.frame), "sidebarFrame": rect(workspace.sidebarCard.frame),
             "stageFrame": rect(workspace.stageContainer.frame),
             "sidebarChrome": sidebarChromeSnapshot(workspace),
+            "agentRowLooks": looks ? agentRowLooks(workspace.sidebar, in: window) : [],
             "connected": coordinator.connected, "lastError": coordinator.lastConnectionError ?? "",
             "lastKeyDispatchTime": lastKeyDispatchTime,
             "switchSamples": switchSamples,
