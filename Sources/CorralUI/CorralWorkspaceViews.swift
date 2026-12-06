@@ -1264,6 +1264,22 @@ private final class SidebarTableData: NSObject, NSTableViewDataSource, NSTableVi
     }
 }
 
+/// Reports a viewport resize with the distance from the bottom edge it had before, so bottom-up lists keep it.
+@MainActor
+private final class CorralSidebarScrollView: NSScrollView {
+    var onResize: ((_ bottomDistance: CGFloat) -> Void)?
+    /// The content below the viewport; a list that has not been laid out yet starts at its anchored edge.
+    var bottomDistance: CGFloat {
+        guard frame.height > 0, let document = documentView else { return 0 }
+        return max(0, document.frame.height - contentView.bounds.maxY)
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+        let distance = bottomDistance, resized = newSize.height != frame.height
+        super.setFrameSize(newSize)
+        if resized { onResize?(distance) }
+    }
+}
+
 @MainActor
 public final class CorralSidebarView: NSView {
     public let spacesTable: NSTableView = CorralSpacesTableView()
@@ -1291,12 +1307,14 @@ public final class CorralSidebarView: NSView {
     public private(set) var selectedSpaceID = CorralSidebarSpace.allSpacesID
     public private(set) var spacesExpanded = true
     public private(set) var agentsExpanded = true
+    /// One direction for both lists; bottom-up is the exact mirror of top-down, anchored to the bottom edge.
+    public private(set) var order: SidebarOrder = .topDown
     private let spaceData = SidebarTableData(.spaces)
     private let agentData = SidebarTableData(.agents)
     private let spacesHeader = CorralSidebarSectionHeader(title: "Spaces")
     private let agentsHeader = CorralSidebarSectionHeader(title: "Agents")
-    private let spacesScroll = NSScrollView()
-    private let agentsScroll = NSScrollView()
+    private let spacesScroll = CorralSidebarScrollView()
+    private let agentsScroll = CorralSidebarScrollView()
     private var contextMenuControllers: [UUID: SessionContextMenuController] = [:]
     private var allAgents: [CorralSidebarAgent] = []
     private let footerBorder = NSView()
@@ -1352,8 +1370,8 @@ public final class CorralSidebarView: NSView {
     public override func layout() {
         updateScrollHeights()
         super.layout()
-        sizeDocumentView(spacesTable, in: spacesScroll)
-        sizeDocumentView(agentsTable, in: agentsScroll)
+        sizeDocumentView(spacesTable, in: spacesScroll, bottomDistance: spacesScroll.bottomDistance)
+        sizeDocumentView(agentsTable, in: agentsScroll, bottomDistance: agentsScroll.bottomDistance)
     }
     private func updateScrollHeights() {
         let available = max(0, bounds.height - 2 * CorralSidebarSectionHeader.height - Self.footerHeight)
@@ -1371,12 +1389,14 @@ public final class CorralSidebarView: NSView {
         let previous = self.spaces
         let workspaces = spaces.filter { $0.kind == .workspace && !$0.isVirtual }
         // Pinned directories lead; each group keeps the caller's (alphabetical) order.
-        self.spaces = [
+        let topDown = [
             CorralSidebarSpace(id: CorralSidebarSpace.allSpacesID, name: "All Spaces", kind: .allSpaces),
             CorralSidebarSpace(id: CorralSidebarSpace.favoritesID, name: "收藏", kind: .favorites)
         ] + workspaces.filter(\.isPinned) + workspaces.filter { !$0.isPinned }
+        self.spaces = order == .bottomUp ? topDown.reversed() : topDown
         applyAgentCounts()
         guard self.spaces != previous else { return }
+        let distance = spacesScroll.bottomDistance
         spaceData.spaces = self.spaces
         let selectionWasRemoved = !self.spaces.contains { $0.id == selectedSpaceID }
         if selectionWasRemoved { selectedSpaceID = CorralSidebarSpace.allSpacesID }
@@ -1391,6 +1411,7 @@ public final class CorralSidebarView: NSView {
             spacesTable.reloadData()
         }
         updateScrollHeights()
+        sizeDocumentView(spacesTable, in: spacesScroll, bottomDistance: distance)
         if let index = self.spaces.firstIndex(where: { $0.id == selectedSpaceID }) { spacesTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
         refreshVisibleAgents()
         updateSectionHeaders()
@@ -1529,11 +1550,13 @@ public final class CorralSidebarView: NSView {
         case .favorites: allAgents.filter(\.isFavorite)
         case .workspace: allAgents.filter { $0.spaceID == selectedSpaceID }
         }
-        let updated = visible.enumerated().sorted { lhs, rhs in
+        let topDown = visible.enumerated().sorted { lhs, rhs in
             if lhs.element.isFavorite != rhs.element.isFavorite { return lhs.element.isFavorite }
             return lhs.offset < rhs.offset
         }.map(\.element)
+        let updated: [CorralSidebarAgent] = order == .bottomUp ? topDown.reversed() : topDown
         guard updated != agents else { return }
+        let distance = agentsScroll.bottomDistance
         let previous = agents
         let oldRow = agentsTable.selectedRow
         let selected = previous.indices.contains(oldRow) ? previous[oldRow].sessionID : nil
@@ -1560,6 +1583,7 @@ public final class CorralSidebarView: NSView {
                 }
             }
         }
+        sizeDocumentView(agentsTable, in: agentsScroll, bottomDistance: distance)
         // Preserve only an explicitly selected, still-visible session across snapshots.
         // Row numbers can change when another host lists, filters or reorders its agents.
         let target = selected.flatMap { id in agents.firstIndex { $0.sessionID == id } }
@@ -1567,6 +1591,21 @@ public final class CorralSidebarView: NSView {
             agentsTable.selectRowIndexes(IndexSet(integer: target), byExtendingSelection: false)
         } else if target == nil, agentsTable.selectedRow != -1 {
             agentsTable.deselectAll(nil)
+        }
+    }
+    /// Mirrors both lists in one step: the same rows and selections, reloaded without row motion and shown from their anchored edge.
+    public func setOrder(_ order: SidebarOrder) {
+        guard order != self.order else { return }
+        let agentRow = agentsTable.selectedRow
+        self.order = order
+        spaces.reverse(); spaceData.spaces = spaces
+        agents.reverse(); agentData.agents = agents
+        spacesTable.reloadData(); agentsTable.reloadData()
+        if let index = spaces.firstIndex(where: { $0.id == selectedSpaceID }) { spacesTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
+        if agents.indices.contains(agentRow) { agentsTable.selectRowIndexes(IndexSet(integer: agents.count - 1 - agentRow), byExtendingSelection: false) }
+        for (table, scroll) in [(spacesTable, spacesScroll), (agentsTable, agentsScroll)] {
+            sizeDocumentView(table, in: scroll, bottomDistance: 0)
+            if order == .topDown { scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView) }
         }
     }
     /// Slides `table`'s rows from `oldIDs` to `newIDs` order (the favorite / pin reorder motion).
@@ -1659,14 +1698,30 @@ public final class CorralSidebarView: NSView {
             agentTable.onAgentClick = { [weak data] sessionID, gesture in data?.agentClicked(sessionID: sessionID, gesture: gesture) }
         }
     }
-    private func configureScroll(_ scroll: NSScrollView, table: NSTableView) {
+    private func configureScroll(_ scroll: CorralSidebarScrollView, table: NSTableView) {
         table.autoresizingMask = [.width]
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.onResize = { [weak self, weak scroll] distance in
+            guard let self, let scroll, self.order == .bottomUp else { return }
+            self.sizeDocumentView(table, in: scroll, bottomDistance: distance)
+        }
         scroll.documentView = table; scroll.drawsBackground = false; scroll.hasVerticalScroller = false; scroll.autohidesScrollers = true; scroll.borderType = .noBorder; scroll.translatesAutoresizingMaskIntoConstraints = false
     }
-    private func sizeDocumentView(_ table: NSTableView, in scroll: NSScrollView) {
+    /// Bottom-up: a short list hugs the bottom edge (a top inset fills the space above its rows), and a scrollable one
+    /// keeps `bottomDistance` — the content below the viewport — so updates never shift the rows the user sees.
+    private func sizeDocumentView(_ table: NSTableView, in scroll: NSScrollView, bottomDistance: CGFloat) {
         let rowsHeight = CGFloat(table.numberOfRows) * (table === spacesTable ? Self.spaceRowHeight : Self.agentRowHeight)
-        let size = NSSize(width: max(1, scroll.contentSize.width), height: max(scroll.contentSize.height, rowsHeight))
+        let viewport = scroll.frame.height
+        let inset = order == .bottomUp ? max(0, viewport - rowsHeight) : 0
+        if scroll.contentInsets.top != inset { scroll.contentInsets.top = inset }
+        let size = NSSize(width: max(1, scroll.contentSize.width), height: max(viewport - inset, rowsHeight))
         if table.frame.size != size { table.setFrameSize(size) }
+        guard order == .bottomUp else { return }
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        bounds.origin.y = size.height - bottomDistance - bounds.height
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
     }
     @objc private func toggleDevices() { onToggleDevices?() }
     @objc private func openSettings() { onSettings?() }
@@ -1786,27 +1841,32 @@ public final class CorralSidebarTitleBarView: NSView {
     public var onToggleSidebar: (() -> Void)?
     private let trafficLightsSpacer = NSView()
     public let collapseButton = NSButton(title: "▤", target: nil, action: nil)
+    public let viewOptionsButton = NSButton(title: "", target: nil, action: nil)
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect); wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
         trafficLightsSpacer.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(trafficLightsSpacer); addSubview(collapseButton)
+        addSubview(trafficLightsSpacer); addSubview(collapseButton); addSubview(viewOptionsButton)
+        // Same borderless chrome as the collapse control beside it.
+        viewOptionsButton.image = CorralLegacyIcon.image(.more, size: 16); viewOptionsButton.imagePosition = .imageOnly; viewOptionsButton.imageScaling = .scaleProportionallyDown; viewOptionsButton.isBordered = false; viewOptionsButton.contentTintColor = CorralAestheticTokens.icon; viewOptionsButton.translatesAutoresizingMaskIntoConstraints = false
+        viewOptionsButton.toolTip = "视图选项"; viewOptionsButton.setAccessibilityLabel("视图选项"); viewOptionsButton.setAccessibilityIdentifier("corral.sidebar.viewOptions")
         collapseButton.image = CorralLegacyIcon.image(.sidebar, size: 16)
         collapseButton.title = ""; collapseButton.imagePosition = .imageOnly; collapseButton.imageScaling = .scaleProportionallyDown; collapseButton.isBordered = false; collapseButton.contentTintColor = CorralAestheticTokens.icon; collapseButton.translatesAutoresizingMaskIntoConstraints = false
         collapseButton.target = self; collapseButton.action = #selector(toggle); collapseButton.toolTip = "隐藏侧边栏"; collapseButton.setAccessibilityLabel("隐藏侧边栏"); collapseButton.setAccessibilityIdentifier("corral.sidebar.toggle")
         NSLayoutConstraint.activate([
             trafficLightsSpacer.leadingAnchor.constraint(equalTo: leadingAnchor), trafficLightsSpacer.topAnchor.constraint(equalTo: topAnchor), trafficLightsSpacer.bottomAnchor.constraint(equalTo: bottomAnchor), trafficLightsSpacer.widthAnchor.constraint(equalToConstant: 80),
-            collapseButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9), collapseButton.centerYAnchor.constraint(equalTo: centerYAnchor), collapseButton.widthAnchor.constraint(equalToConstant: 28), collapseButton.heightAnchor.constraint(equalToConstant: 27)
+            collapseButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9), collapseButton.centerYAnchor.constraint(equalTo: centerYAnchor), collapseButton.widthAnchor.constraint(equalToConstant: 28), collapseButton.heightAnchor.constraint(equalToConstant: 27),
+            viewOptionsButton.trailingAnchor.constraint(equalTo: collapseButton.leadingAnchor, constant: -2), viewOptionsButton.centerYAnchor.constraint(equalTo: centerYAnchor), viewOptionsButton.widthAnchor.constraint(equalToConstant: 28), viewOptionsButton.heightAnchor.constraint(equalToConstant: 27)
         ])
     }
     public required init?(coder: NSCoder) { fatalError("CorralSidebarTitleBarView is created programmatically") }
-    /// Everything except the collapse control moves the window.
+    /// Everything except the chrome controls moves the window.
     public override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
         return hit is NSControl ? hit : self
     }
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } // like a native titlebar, an inactive window moves too
     public override func mouseDown(with event: NSEvent) { window?.moveFromTitleChrome(with: event) }
-    public func refreshTheme() { layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor; collapseButton.contentTintColor = CorralAestheticTokens.icon }
+    public func refreshTheme() { layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor; collapseButton.contentTintColor = CorralAestheticTokens.icon; viewOptionsButton.contentTintColor = CorralAestheticTokens.icon }
     @objc private func toggle() { onToggleSidebar?() }
 }
 
@@ -1848,6 +1908,8 @@ public final class CorralWorkspaceView: NSView {
     public var onSettings: (() -> Void)?
     public var onCreateAgent: ((UUID?) -> Void)?
     public var onToggleSidebar: (() -> Void)?
+    /// The user picked a list direction in the view-options menu; the sidebar has already flipped.
+    public var onSetSidebarOrder: ((SidebarOrder) -> Void)?
     public var onSelectAgent: ((SessionID, SessionOpenGesture) -> Void)?
     public var onClosePreview: (() -> Void)?
     public var onOpenSession: ((UUID, UUID?, Bool) -> Void)?
@@ -1915,6 +1977,7 @@ public final class CorralWorkspaceView: NSView {
         titleBar.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
         tabBar.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
         tabBar.bindSidebarToggleButton(titleBar.collapseButton)
+        titleBar.viewOptionsButton.target = self; titleBar.viewOptionsButton.action = #selector(showViewOptions(_:))
         tabBar.bindDevicesButton(sidebar.devicesButton)
         sidebar.onSettings = { [weak self] in self?.onSettings?() }; sidebar.onCreateAgent = { [weak self] in self?.onCreateAgent?($0) }; sidebar.onToggleDevices = { [weak self] in self?.onDevices?() }
         sidebar.onSelectAgent = { [weak self] sessionID, gesture in self?.onSelectAgent?(sessionID, gesture) }
@@ -2033,6 +2096,20 @@ public final class CorralWorkspaceView: NSView {
     private func toggleSidebar() {
         setSidebarCollapsed(sidebarIsVisible)
         onToggleSidebar?()
+    }
+    /// Drops down below the button. One direction serves both Spaces and Agents; the check marks the current one.
+    @objc private func showViewOptions(_ sender: NSButton) {
+        let menu = NSMenu(title: "视图选项")
+        for (title, order) in [("自上而下", SidebarOrder.topDown), ("自下往上", SidebarOrder.bottomUp)] {
+            let item = menu.addItem(withTitle: title, action: #selector(chooseSidebarOrder(_:)), keyEquivalent: "")
+            item.target = self; item.representedObject = order; item.state = sidebar.order == order ? .on : .off
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
+    }
+    @objc private func chooseSidebarOrder(_ item: NSMenuItem) {
+        guard let order = item.representedObject as? SidebarOrder, order != sidebar.order else { return }
+        sidebar.setOrder(order)
+        onSetSidebarOrder?(order)
     }
     private func attach(_ tab: CorralTab) {
         let view = tab.contentView; view.translatesAutoresizingMaskIntoConstraints = false; view.isHidden = true; stageContainer.addTabContent(view)
