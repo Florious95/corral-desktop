@@ -1118,6 +1118,121 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         (self.directory / 'sidebar-hover.json').write_text(json.dumps(evidence, indent=2))
         self.write_case_summary()
 
+    def run_sidebar_occupancy(self):
+        """A session other Tabs show looks exactly like one no Tab shows on the packaged app: its row in Favorites and in
+        its Space, in one or two columns, docked or floating, idle or hovered, draws the same pixels, composites to the
+        same pixels in the window's layer tree, and keeps the same row attributes. The active session's selection and the
+        pointer's hover still mark rows, and switching Tabs moves the selection. Row hover is app-local enter/exit (see
+        the driver's pointer); screenshots need a Screen Recording grant this runner does not have."""
+        favorites = '00000000-0000-0000-0000-000000000002'
+        def chrome(state): return state['sidebarChrome']
+        def middle(rect): return [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2]
+        def until(predicate, timeout=20):
+            return wait_for(lambda: (lambda s: s if predicate(s) else None)(self.command('state')), timeout)
+        def strings(value):
+            if isinstance(value, str): yield value
+            elif isinstance(value, dict): yield from (s for v in value.values() for s in strings(v))
+            elif isinstance(value, list): yield from (s for v in value for s in strings(v))
+        def holders(state, sid): return [t['id'] for t in state['workspace']['tabs'] if sid in strings(t.get('root'))]
+        def statuses(state): return {r['id']: r['status'] for r in chrome(state)['agentRows']}
+        def selected(state): return chrome(state)['agentOrder'][chrome(state)['selectedAgentRow']] if chrome(state)['selectedAgentRow'] >= 0 else None
+        held, free, home_sid = self.session_id('B'), self.session_id('C'), self.session_id('A')
+        attributes = ('pixels', 'composite', 'selected', 'emphasized', 'alpha', 'hidden', 'layerFill', 'sublayers')
+        self.command('cursor-source', source='pointer')
+        state = self.sidebar('A')
+        assert len(state['workspace']['tabs']) == 1 and holders(state, held) == holders(state, free) == [], ('one Tab showing A', state['workspace']['tabs'])
+        home = state['workspace']['activeTabId']
+        for sid in (held, free): self.command('row-action', session=sid, title='收藏')
+        state = until(lambda s: all(r['favorite'] for r in chrome(s)['agentRows'] if r['id'] in (held, free)))
+        space = None
+        for candidate in (s['id'] for s in chrome(state)['spaces'] if s['id'] not in (favorites, '00000000-0000-0000-0000-000000000001')):
+            if held in chrome(self.command('row-action', space=candidate))['agentOrder']: space = candidate; break
+        assert space, ('no Space lists the held session', chrome(state)['spaces'])
+        stage = state['sidebarChrome']['stageWindowFrame']
+        away = [stage[0] + stage[2] - 40, stage[1] + stage[3] / 2]
+
+        def survey(phase):
+            """Every layout, presentation and list: each row's look, idle and hovered."""
+            seen, settle = {}, None
+            for layout in ('singleColumn', 'twoColumn'):
+                self.command('preferences', sidebarLayout=layout)
+                for floating in (False, True):
+                    mode = 'floating' if floating else 'docked'
+                    if floating:
+                        self.command('click-ax', identifier='corral.sidebar.toggle', native=True)
+                        state = until(lambda s: chrome(s)['collapsed'])
+                        expand = next(c for c in chrome(state)['controls'] if c['id'] == 'corral.sidebar.expand')
+                        self.command('pointer', path=[[*middle(expand['frame']), 400]])
+                        state = until(lambda s: chrome(s)['floating'], 3)
+                    for listed, shown in (('Favorites', favorites), ('Space', space)):
+                        self.command('row-action', space=shown)
+                        state = self.command('looks')
+                        c = chrome(state)
+                        assert (c['twoColumn'], c['floating'], c['selectedSpace']) == (layout == 'twoColumn', floating, shown), (phase, layout, mode, listed, c)
+                        card = c['cards'][0]['frame']
+                        rest = [card[0] + card[2] / 2, card[1] + 22] if floating else away  # the footer, off every row
+                        self.command('pointer', path=[[*rest, 0]])
+                        tag = f'{layout} {mode} {listed}'
+                        idle = self.command('looks')
+                        for who, sid in (('held', held), ('free', free)):
+                            row = next(r for r in idle['agentRowLooks'] if r['id'] == sid)
+                            seen[f'{tag} {who}'] = {k: row[k] for k in attributes}
+                            self.command('pointer', path=[[*middle(row['frame']), 0]])
+                            row = next(r for r in self.command('looks')['agentRowLooks'] if r['id'] == sid)
+                            seen[f'{tag} {who} hovered'] = {k: row[k] for k in attributes}
+                            self.command('pointer', path=[[*rest, 0]])
+                        assert chrome(self.command('state'))['floating'] == floating, (phase, tag, 'the floating columns went away')
+                    if floating:
+                        self.command('click-ax', identifier='corral.sidebar.expand', native=True)
+                        until(lambda s: not chrome(s)['collapsed'] and not chrome(s)['floating'])
+            self.command('pointer', path=[[*away, 0]])
+            return seen
+
+        alone = survey('alone')
+        assert len(alone) == 32, len(alone)
+        for key, look in alone.items():
+            if key.endswith('hovered'): continue
+            hovered = alone[key + ' hovered']
+            assert not look['selected'], (key, 'an inactive row is selected')
+            assert look['pixels'] != hovered['pixels'] and look['composite'] != hovered['composite'], (key, 'hover does not mark the row')
+        quiet = statuses(self.command('state'))
+
+        # Two more Tabs show the held session; the home Tab is active again.
+        for _ in range(2):
+            self.command('new-tab')
+            until(lambda s: not holders(s, held) or s['workspace']['activeTabId'] not in holders(s, held))
+            self.command('row-action', session=held, title='添加到当前标签页')
+            until(lambda s: s['visibleSessionID'] == held)
+        state = self.command('tab', tab=home)
+        state = until(lambda s: s['visibleSessionID'] == home_sid and statuses(s) == quiet)
+        tabs = holders(state, held)
+        assert len(tabs) == 2 and home not in tabs and holders(state, free) == [], ('held by two other Tabs', state['workspace']['tabs'])
+
+        shared = survey('shared')
+        differences = {key: [k for k in attributes if alone[key][k] != shared[key][k]] for key in sorted(alone) if alone[key] != shared[key]}
+        assert not differences, ('a session two other Tabs show looks different from one no Tab shows', differences)
+        print(f'PASS sidebar-occupancy: {len(alone)} row looks identical with 0 and 2 other Tabs (drawn pixels, composited pixels, row attributes)', flush=True)
+
+        # Switching to a Tab that shows it makes it the active session, and only that marks it.
+        self.command('tab', tab=tabs[0])
+        state = until(lambda s: s['visibleSessionID'] == held and chrome(s)['selectedSpace'] == space)
+        state = self.command('looks')
+        row = next(r for r in state['agentRowLooks'] if r['id'] == held)
+        assert row['selected'] and selected(state) == held, ('the active session is not selected', chrome(state))
+        reference = alone['twoColumn docked Space held']
+        assert row['pixels'] != reference['pixels'] and row['composite'] != reference['composite'], 'the active session draws no selection'
+        free_row = next(r for r in state['agentRowLooks'] if r['id'] == free)
+        assert {k: free_row[k] for k in attributes} == alone['twoColumn docked Space free'], 'an untouched row changed'
+        self.command('tab', tab=home)
+        state = until(lambda s: s['visibleSessionID'] == home_sid and selected(s) == home_sid)
+        state = self.command('looks')
+        row = next(r for r in state['agentRowLooks'] if r['id'] == held)
+        assert {k: row[k] for k in attributes} == reference, 'leaving it for another Tab left a mark'
+        print('PASS sidebar-occupancy: the active session alone is selected, hover marks rows, Tab switches move the selection', flush=True)
+        (self.directory / 'sidebar-occupancy.json').write_text(json.dumps({
+            'heldBy': tabs, 'home': home, 'space': space, 'looks': alone}, indent=2))
+        self.write_case_summary()
+
     def write_case_summary(self):
         (self.directory/'summary.json').write_text(json.dumps({'status':'PASS_APP_LOCAL', 'case':self.case,
             'identity':self.identity, 'commands':len(self.receipts)},ensure_ascii=False,indent=2))
@@ -1189,7 +1304,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--legacy-root', type=Path, required=True)
     parser.add_argument('--smoke', action='store_true')
-    parser.add_argument('--case', choices=['parity','many-sessions','many-sessions-stress','window-resize','sidebar-hover','session-liveness','mouse-drag-backlog','pi-scrollbar-drag','mobile-shared-anchor','mobile-resize-repro'], default='parity')
+    parser.add_argument('--case', choices=['parity','many-sessions','many-sessions-stress','window-resize','sidebar-hover','sidebar-occupancy','session-liveness','mouse-drag-backlog','pi-scrollbar-drag','mobile-shared-anchor','mobile-resize-repro'], default='parity')
     parser.add_argument('--no-resize', action='store_true')
     parser.add_argument('--server-binary', type=Path)
     parser.add_argument('--pi-session', type=Path, help='Pi transcript copied privately for pi-scrollbar-drag')
@@ -1205,6 +1320,7 @@ def main():
         elif args.case.startswith('many-sessions'): run.run_many_sessions()
         elif args.case == 'window-resize': run.run_window_resize()
         elif args.case == 'sidebar-hover': run.run_sidebar_hover()
+        elif args.case == 'sidebar-occupancy': run.run_sidebar_occupancy()
         elif args.case == 'mouse-drag-backlog': run.run_mouse_drag_backlog()
         elif args.case == 'pi-scrollbar-drag': run.run_pi_scrollbar_drag()
         elif args.case == 'mobile-shared-anchor': run.run_mobile_shared_anchor()

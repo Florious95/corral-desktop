@@ -909,13 +909,12 @@ public struct CorralSidebarAgent: Identifiable, Sendable, Equatable {
     public var deviceName: String?
     public var spaceID: UUID?
     public var isFavorite: Bool
-    public var isOpen: Bool
     public var isActive: Bool
     public var isClosing: Bool
     /// The real device-scoped session this row drags onto the stage.
     public var sessionID: SessionID?
-    public init(id: UUID = UUID(), name: String, status: CorralStatusIndicatorView.Status = .idle, provider: String? = nil, deviceName: String? = nil, spaceID: UUID? = nil, isFavorite: Bool = false, isOpen: Bool = false, isActive: Bool = false, isClosing: Bool = false, sessionID: SessionID? = nil) {
-        self.id = id; self.name = name; self.status = status; self.provider = provider; self.deviceName = deviceName; self.spaceID = spaceID; self.isFavorite = isFavorite; self.isOpen = isOpen; self.isActive = isActive; self.isClosing = isClosing; self.sessionID = sessionID
+    public init(id: UUID = UUID(), name: String, status: CorralStatusIndicatorView.Status = .idle, provider: String? = nil, deviceName: String? = nil, spaceID: UUID? = nil, isFavorite: Bool = false, isActive: Bool = false, isClosing: Bool = false, sessionID: SessionID? = nil) {
+        self.id = id; self.name = name; self.status = status; self.provider = provider; self.deviceName = deviceName; self.spaceID = spaceID; self.isFavorite = isFavorite; self.isActive = isActive; self.isClosing = isClosing; self.sessionID = sessionID
     }
 }
 
@@ -964,11 +963,11 @@ class CorralSidebarCellView: NSTableCellView {
 }
 
 /// Draws `.spaces-row` / `.agents-row` backgrounds inside the sidebar card: both lists inset 8pt with a 7pt radius,
-/// agents keep their 2px vertical gap; ink/white alphas read on the glass.
+/// agents keep their 2px vertical gap; ink/white alphas read on the glass. Only the active session and the pointer mark
+/// a row: a session other Tabs show looks like one no Tab shows.
 @MainActor
 final class CorralSidebarRowView: NSTableRowView {
     var isAgentRow = false
-    var isOpen = false
     var isActive = false
     private var isHovered = false { didSet { needsDisplay = true; revealHoverControls() } }
     override var isSelected: Bool { didSet { revealHoverControls() } }
@@ -976,8 +975,7 @@ final class CorralSidebarRowView: NSTableRowView {
     var backgroundRadius: CGFloat { 7 }
     var fillColor: NSColor? {
         if isSelected || isActive { return CorralAestheticTokens.sidebarRowSelected }
-        if isHovered { return CorralAestheticTokens.sidebarRowHover }
-        return isOpen ? CorralAestheticTokens.sidebarRowOpen : nil
+        return isHovered ? CorralAestheticTokens.sidebarRowHover : nil
     }
     override func drawBackground(in dirtyRect: NSRect) {
         guard let color = fillColor else { return }
@@ -1190,7 +1188,7 @@ private final class SidebarTableData: NSObject, NSTableViewDataSource, NSTableVi
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let rowView = CorralSidebarRowView()
         rowView.isAgentRow = kind == .agents
-        if kind == .agents, agents.indices.contains(row) { rowView.isOpen = agents[row].isOpen; rowView.isActive = agents[row].isActive }
+        if kind == .agents, agents.indices.contains(row) { rowView.isActive = agents[row].isActive }
         return rowView
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1620,7 +1618,6 @@ public final class CorralSidebarView: NSView {
             agentsTable.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
             for index in changed {
                 if let row = agentsTable.rowView(atRow: index, makeIfNecessary: false) as? CorralSidebarRowView {
-                    row.isOpen = agents[index].isOpen
                     row.isActive = agents[index].isActive
                     row.needsDisplay = true
                 }
@@ -1709,7 +1706,6 @@ public final class CorralSidebarView: NSView {
         for id in favoriteIDs {
             guard let rowIndex = agents.firstIndex(where: { $0.id == id }),
                   let row = agentsTable.rowView(atRow: rowIndex, makeIfNecessary: true) as? CorralSidebarRowView else { continue }
-            row.isOpen = updatedByID[id]?.isOpen ?? row.isOpen
             row.isActive = updatedByID[id]?.isActive ?? row.isActive
             row.animateFavoritePin()
         }

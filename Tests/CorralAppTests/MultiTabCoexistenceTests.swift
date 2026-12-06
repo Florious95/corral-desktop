@@ -377,6 +377,130 @@ final class MultiTabCoexistenceTests: XCTestCase {
         XCTAssertEqual(sharedView.frame, visibleView.frame, "the first background Tab shows it full size, like the visible pane")
     }
 
+    /// A session other Tabs show looks exactly like one no Tab shows, in Favorites and in its Space, in one or two
+    /// columns, docked or floating: no fill, tint or mark. The active session's selection and the pointer's hover still
+    /// mark their rows, and switching Tabs moves the selection.
+    func testASessionOtherTabsShowLooksExactlyLikeOneNoTabShows() async throws {
+        let fixture = try await makeFixture(references: ["home", "held", "free"]) { store, ids in
+            _ = try await store.smartOpenSession(ids[0], gesture: .doubleClick)
+        }
+        defer { cleanup(fixture) }
+        let coordinator = fixture.coordinator, ids = fixture.sessionIDs, window = fixture.window
+        let workspace = coordinator.workspaceView, sidebar = workspace.sidebar, table = sidebar.agentsTable
+        let listed = await waitUntil { sidebar.agents.count == 3 && sidebar.spaces.contains { $0.kind == .workspace } }
+        XCTAssertTrue(listed)
+        let home = coordinator.workspaceState.activeTabID
+        XCTAssertEqual(coordinator.workspaceState.tabs.map(\.sessionIDs), [[ids[0]]], "only the home Tab shows a session")
+        let space = try XCTUnwrap(sidebar.spaces.first { $0.kind == .workspace }).id
+        func menu(_ title: String, on session: SessionID) throws {
+            sidebar.selectSpace(id: CorralSidebarSpace.allSpacesID)
+            let agent = try XCTUnwrap(sidebar.agents.first { $0.sessionID == session })
+            let item = try XCTUnwrap(sidebar.agentContextMenu(for: agent.id)?.items.first { $0.title == title }, title)
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        }
+        for id in ids { try menu("收藏", on: id) }
+        let favorited = await waitUntil { coordinator.workspaceState.favorites.count == 3 && sidebar.agents.allSatisfy(\.isFavorite) }
+        XCTAssertTrue(favorited)
+
+        let enter = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        let exit = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        let expand = try XCTUnwrap(descendants(of: workspace.tabBar).first { $0.accessibilityIdentifier() == "corral.sidebar.expand" } as? NSButton)
+        func settle() async { window.contentView?.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(150)); window.contentView?.layoutSubtreeIfNeeded() }
+        /// The row as its table draws it (row fill, selection, hover and cell), and the row view's own appearance.
+        struct Look: Equatable { let pixels: Data; let selected: Bool; let alpha: CGFloat; let layerFill: [CGFloat]; let sublayers: Int }
+        func look(_ session: SessionID, hovered: Bool = false) throws -> Look {
+            let index = try XCTUnwrap(sidebar.agents.firstIndex { $0.sessionID == session })
+            let row = try XCTUnwrap(table.rowView(atRow: index, makeIfNecessary: true)), bounds = table.rect(ofRow: index)
+            if hovered { row.mouseEntered(with: enter) }
+            defer { if hovered { row.mouseExited(with: exit) } }
+            let bitmap = try XCTUnwrap(table.bitmapImageRepForCachingDisplay(in: bounds))
+            table.cacheDisplay(in: bounds, to: bitmap)
+            return Look(pixels: Data(bytes: try XCTUnwrap(bitmap.bitmapData), count: bitmap.bytesPerRow * bitmap.pixelsHigh),
+                        selected: row.isSelected, alpha: row.alphaValue, layerFill: row.layer?.backgroundColor?.components ?? [],
+                        sublayers: row.layer?.sublayers?.count ?? 0)
+        }
+        func looks() async throws -> [String: Look] {
+            var seen: [String: Look] = [:]
+            for layout in [SidebarLayout.singleColumn, .twoColumn] {
+                var preferences = coordinator.userPreferences
+                preferences.sidebarLayout = layout
+                try await coordinator.updateUserPreferences(preferences)
+                await settle()
+                XCTAssertTrue(coordinator.userPreferences.sidebarLayout == layout && sidebar.isTwoColumn == (layout == .twoColumn), "\(layout.rawValue) applies")
+                for floating in [false, true] {
+                    if floating {
+                        workspace.titleBar.collapseButton.performClick(nil)
+                        // Collapsing and pinning save the sidebar's preferences; the next layout waits for that save.
+                        let collapsed = await waitUntil { workspace.isSidebarCollapsed && coordinator.userPreferences.sidebarCollapsed }
+                        XCTAssertTrue(collapsed)
+                        expand.mouseEntered(with: enter)
+                        let floated = await waitUntil(timeout: .seconds(2)) { workspace.isSidebarFloating }
+                        XCTAssertTrue(floated, "resting on the expand control floats the collapsed sidebar")
+                    }
+                    for shown in [CorralSidebarSpace.favoritesID, space] {
+                        sidebar.selectSpace(id: shown)
+                        await settle()
+                        for (name, session) in [("held", ids[1]), ("free", ids[2])] {
+                            for hovered in [false, true] {
+                                let key = "\(layout.rawValue) \(floating ? "floating" : "docked") \(shown == space ? "Space" : "Favorites") \(name)"
+                                seen[key + (hovered ? " hovered" : "")] = try look(session, hovered: hovered)
+                            }
+                        }
+                    }
+                    if floating {
+                        expand.performClick(nil)
+                        let pinned = await waitUntil { !workspace.isSidebarCollapsed && !workspace.isSidebarFloating && !coordinator.userPreferences.sidebarCollapsed }
+                        XCTAssertTrue(pinned, "a click while floating pins the sidebar")
+                    }
+                }
+            }
+            return seen
+        }
+
+        let alone = try await looks()
+        XCTAssertEqual(alone.count, 32)
+        for (key, value) in alone where !key.hasSuffix("hovered") {
+            XCTAssertFalse(value.selected, key)
+            XCTAssertNotEqual(value.pixels, alone[key + " hovered"]?.pixels, "\(key): hover marks the row")
+        }
+        // Two more Tabs show the held session; the home Tab is active again.
+        for _ in 0..<2 {
+            await coordinator.createWorkspaceTab()
+            try menu("添加到当前标签页", on: ids[1])
+            let added = await waitUntil { coordinator.workspaceState.activeTab?.root == .session(ids[1]) }
+            XCTAssertTrue(added)
+        }
+        let holders = coordinator.workspaceState.tabs.filter { $0.sessionIDs.contains(ids[1]) }.map(\.id)
+        XCTAssertEqual(holders.count, 2)
+        XCTAssertFalse(holders.contains(home))
+        await coordinator.selectWorkspaceTab(id: home)
+        let returned = await waitUntil { coordinator.workspaceState.visibleSessionID == ids[0] }
+        XCTAssertTrue(returned)
+
+        let shared = try await looks()
+        for key in alone.keys.sorted() {
+            XCTAssertEqual(shared[key], alone[key], "\(key): a session two other Tabs show must look like one no Tab shows")
+        }
+
+        // Switching to a Tab that shows it makes it the active session, and only that marks it.
+        await coordinator.selectWorkspaceTab(id: holders[0])
+        let switched = await waitUntil { coordinator.workspaceState.visibleSessionID == ids[1] && sidebar.selectedSpaceID == space }
+        XCTAssertTrue(switched)
+        await settle()
+        let active = try look(ids[1])
+        XCTAssertTrue(active.selected, "the active session's row is selected")
+        XCTAssertEqual(table.selectedRow, sidebar.agents.firstIndex { $0.sessionID == ids[1] })
+        XCTAssertNotEqual(active.pixels, alone["twoColumn docked Space held"]?.pixels, "and draws the selection")
+        XCTAssertEqual(try look(ids[2]), alone["twoColumn docked Space free"])
+        await coordinator.selectWorkspaceTab(id: home)
+        let back = await waitUntil { coordinator.workspaceState.visibleSessionID == ids[0] && table.selectedRow == sidebar.agents.firstIndex { $0.sessionID == ids[0] } }
+        XCTAssertTrue(back)
+        await settle()
+        XCTAssertEqual(try look(ids[1]), alone["twoColumn docked Space held"], "leaving it for another Tab leaves no mark")
+    }
+
     // MARK: - Fixture
 
     /// Tab 1: shared | companion (active). Tab 2: shared alone.

@@ -3237,7 +3237,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
                 spaceID = id
             }
             let id = uiSessionID(for: descriptor.id)
-            let isOpen = workspaceState.previewUID == descriptor.id || workspaceState.tabs.contains(where: { $0.sessionIDs.contains(descriptor.id) })
             return CorralSidebarAgent(
                 id: id,
                 name: descriptor.name,
@@ -3247,7 +3246,6 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
                     ?? deviceLinks[descriptor.key.deviceID]?.configuration?.deviceName,
                 spaceID: spaceID,
                 isFavorite: workspaceState.favorites.contains(favoriteKey(for: descriptor)),
-                isOpen: isOpen,
                 isActive: workspaceState.visibleSessionID == descriptor.id,
                 isClosing: closingSessionKeys.contains(descriptor.key),
                 sessionID: descriptor.id
