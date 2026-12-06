@@ -11,6 +11,7 @@ import XCTest
 /// by full path, even while the directory has no live session. Bottom-up order (the titlebar's view options) mirrors
 /// both lists, so pinned rows sit just above 收藏 / All Spaces and favorite agents at the bottom. The Spaces header's
 /// jump button scrolls All Spaces back to that anchored edge and touches nothing else: no selection, no wire traffic.
+/// Two columns (also a view option, kept in preferences.json) put Agents in a second card while the window is wide enough.
 @MainActor
 final class DirectoryPinTests: XCTestCase {
     private let deviceID = DeviceID("corral-native-development-endpoint")
@@ -145,13 +146,13 @@ final class DirectoryPinTests: XCTestCase {
         sidebar.selectSpace(id: CorralSidebarSpace.allSpacesID) // list every directory's agent
         let topDownAgents = sidebar.agents.map(\.name)
         XCTAssertEqual(topDownAgents.count, 3)
-        XCTAssertEqual(try chooseOrder("自下往上", in: fixture), ["✓自上而下", "自下往上"], "the menu marks the current direction")
+        XCTAssertEqual(try chooseViewOption("自下往上", in: fixture), ["✓自上而下", "自下往上", "", "✓单列", "双列"], "the menu marks the current direction and layout")
         XCTAssertEqual(sidebar.spaces.map(\.name), ["gamma", "beta", "alpha", "收藏", "All Spaces"], "Spaces mirror")
         XCTAssertEqual(sidebar.agents.map(\.name), topDownAgents.reversed(), "Agents mirror")
         let savedBottomUp = await waitUntil { (try? self.savedOrder(fixture)) == "bottomUp" }
         XCTAssertTrue(savedBottomUp, "the direction is kept in preferences.json")
 
-        XCTAssertEqual(try chooseOrder("自上而下", in: fixture), ["自上而下", "✓自下往上"])
+        XCTAssertEqual(try chooseViewOption("自上而下", in: fixture), ["自上而下", "✓自下往上", "", "✓单列", "双列"])
         XCTAssertEqual(sidebar.spaces.map(\.name), ["All Spaces", "收藏", "alpha", "beta", "gamma"])
         XCTAssertEqual(sidebar.agents.map(\.name), topDownAgents)
         let savedTopDown = await waitUntil { (try? self.savedOrder(fixture)) == "topDown" }
@@ -232,7 +233,7 @@ final class DirectoryPinTests: XCTestCase {
         let large = NSSize(width: 1400, height: 860), small = NSSize(width: 480, height: 540)
         var topDownViewports: [[NSRect]] = []
         for order in [SidebarOrder.topDown, .bottomUp] {
-            if order == .bottomUp { _ = try chooseOrder("自下往上", in: fixture) }
+            if order == .bottomUp { _ = try chooseViewOption("自下往上", in: fixture) }
             try assertJumpButton(pointsTo: order, in: fixture)
             for (index, size) in [large, small].enumerated() {
                 try await resize(fixture, to: size)
@@ -255,7 +256,7 @@ final class DirectoryPinTests: XCTestCase {
                 if order == .topDown { topDownViewports.append(viewports) } else { XCTAssertEqual(viewports, topDownViewports[index], "\(label): the lists keep their top-down frames") }
             }
         }
-        _ = try chooseOrder("自上而下", in: fixture)
+        _ = try chooseViewOption("自上而下", in: fixture)
         try assertJumpButton(pointsTo: .topDown, in: fixture)
     }
 
@@ -292,6 +293,193 @@ final class DirectoryPinTests: XCTestCase {
             let traffic = await fixture.link.sent.dropFirst(sent)
             XCTAssertEqual(Array(traffic), [], "\(label): the jump sends nothing")
         }
+    }
+
+    // MARK: - One or two columns
+
+    func testTheViewOptionsMenuSwitchesToTwoColumnsAndBackWithTheFoldsKept() async throws {
+        let fixture = try await makeFixture()
+        defer { cleanup(fixture) }
+        let workspace = fixture.coordinator.workspaceView, sidebar = workspace.sidebar
+        try await resize(fixture, to: NSSize(width: 1400, height: 860))
+        try clickHeader(titled: "Spaces", in: fixture)
+        try clickHeader(titled: try XCTUnwrap(sectionHeaders(in: workspace).compactMap(headerTitle).first { $0 != "Spaces" }), in: fixture)
+        try await settle(fixture)
+        XCTAssertFalse(sidebar.spacesExpanded, "a real click on each header folds it in one column")
+        XCTAssertFalse(sidebar.agentsExpanded)
+        let folded = columnFrames(fixture)
+
+        XCTAssertEqual(try chooseViewOption("双列", in: fixture), ["✓自上而下", "自下往上", "", "✓单列", "双列"])
+        try await settle(fixture)
+        let savedTwo = await waitUntil { (try? self.savedLayout(fixture)) == "twoColumn" }
+        XCTAssertTrue(savedTwo, "双列 is saved")
+        try assertTwoColumns(in: fixture, label: "双列")
+        XCTAssertTrue(chevrons(in: fixture).allSatisfy(\.isHidden), "two columns show no fold chevrons")
+        try clickHeader(titled: "Spaces", in: fixture)
+        try await settle(fixture)
+        try assertTwoColumns(in: fixture, label: "after a header click")
+        XCTAssertFalse(sidebar.spacesExpanded, "the one-column fold is kept for later")
+
+        // A real click on a Space in the first column titles the second.
+        for (name, title) in [("All Spaces", "Agents"), ("收藏", "收藏的 Agents"), ("alpha", "alpha 的 Agents"), ("All Spaces", "Agents")] {
+            let row = try XCTUnwrap(sidebar.spaces.firstIndex { $0.name == name })
+            try leftClick(row: row, in: sidebar.spacesTable, fixture: fixture)
+            XCTAssertEqual(sidebar.selectedSpaceID, sidebar.spaces[row].id, "the click selects \(name)")
+            let header = try XCTUnwrap(sectionHeaders(in: workspace.sessionCard).first, "the second card has the Agents header")
+            XCTAssertEqual(headerTitle(header), title)
+        }
+
+        XCTAssertEqual(try chooseViewOption("单列", in: fixture), ["✓自上而下", "自下往上", "", "单列", "✓双列"])
+        try await settle(fixture)
+        let savedOne = await waitUntil { (try? self.savedLayout(fixture)) == "singleColumn" }
+        XCTAssertTrue(savedOne, "单列 is saved")
+        XCTAssertFalse(sidebar.isTwoColumn)
+        XCTAssertTrue(workspace.sessionCard.isHidden)
+        XCTAssertFalse(sidebar.spacesExpanded)
+        XCTAssertFalse(sidebar.agentsExpanded)
+        XCTAssertEqual(columnFrames(fixture), folded, "one column comes back as it was, both sections still folded")
+        XCTAssertTrue(chevrons(in: fixture).allSatisfy { !$0.isHidden })
+    }
+
+    func testAStoredTwoColumnLayoutOpensInTwoColumnsAndOutlivesNarrowWindows() async throws {
+        let fixture = try await makeFixture(layout: .twoColumn)
+        defer { cleanup(fixture) }
+        let workspace = fixture.coordinator.workspaceView
+        XCTAssertEqual(workspace.sidebarLayout, .twoColumn, "the stored layout is applied at launch")
+        try assertTwoColumns(in: fixture, label: "launch")
+        let threshold = CorralWorkspaceView.twoColumnMinimumWidth
+        for width in [threshold - 1, threshold, 600, 520, 900, threshold - 1, 1400] {
+            try await resize(fixture, to: NSSize(width: width, height: 860))
+            let label = "\(Int(width))pt"
+            if width >= threshold {
+                try assertTwoColumns(in: fixture, label: label)
+            } else {
+                XCTAssertFalse(workspace.sidebar.isTwoColumn, "\(label): one column")
+                XCTAssertTrue(workspace.sessionCard.isHidden, "\(label): no second card")
+                let column = min(280, max(180, width - 300))
+                XCTAssertEqual(windowRect(of: workspace.sidebarCard).width, column - 6, accuracy: 0.5, "\(label): the one-column width of before")
+                XCTAssertEqual(windowRect(of: workspace.stageContainer).width, width - column - 12, accuracy: 0.5, label)
+            }
+            XCTAssertEqual(workspace.sidebarLayout, .twoColumn, "\(label): the choice stays two columns")
+            XCTAssertEqual(try savedLayout(fixture), "twoColumn", "\(label): and so does preferences.json")
+        }
+    }
+
+    func testTwoColumnBottomUpListsPinAndJumpInTheirOwnCards() async throws {
+        let fixture = try await makeFixture(order: .bottomUp, layout: .twoColumn)
+        defer { cleanup(fixture) }
+        let workspace = fixture.coordinator.workspaceView, sidebar = workspace.sidebar
+        try await resize(fixture, to: NSSize(width: 1400, height: 860))
+        sidebar.selectSpace(id: CorralSidebarSpace.allSpacesID) // list every directory's agent
+        try await settle(fixture)
+        try assertTwoColumns(in: fixture, label: "bottom-up")
+        func assertRestingOnTheirCards(_ label: String) throws {
+            for (table, rows) in [(sidebar.spacesTable, sidebar.spaces.count), (sidebar.agentsTable, sidebar.agents.count)] {
+                let clip = windowRect(of: try XCTUnwrap(table.enclosingScrollView).contentView)
+                XCTAssertEqual(windowRect(ofRow: rows - 1, in: table).minY, clip.minY, accuracy: 0.5, "\(label): the last row rests on the bottom of its card")
+                XCTAssertTrue(clip.contains(windowRect(ofRow: 0, in: table)), "\(label): the short list shows whole")
+            }
+        }
+        try assertRestingOnTheirCards("before pinning")
+        try choose("固定", onSpace: "gamma", expecting: ["新建 Agent", "固定"], in: fixture)
+        let pinned = await waitUntil { sidebar.spaces.map(\.name) == ["beta", "alpha", "gamma", "收藏", "All Spaces"] }
+        XCTAssertTrue(pinned, "a pinned directory sits just above the virtual rows: \(sidebar.spaces.map(\.name))")
+        XCTAssertEqual(try savedPins(fixture), ["/work/gamma"])
+        try await settle(fixture)
+        try assertRestingOnTheirCards("after pinning")
+
+        // A real left-click on an agent in the second card opens it.
+        let subscribed = await fixture.link.subscribedNames
+        let row = try XCTUnwrap(sidebar.agents.indices.last { !subscribed.contains(sidebar.agents[$0].name) }, "an agent that is not open yet")
+        let name = sidebar.agents[row].name
+        try leftClick(row: row, in: sidebar.agentsTable, fixture: fixture)
+        let opened = await waitUntil { await fixture.link.subscribedNames.contains(name) }
+        XCTAssertTrue(opened, "the click opens \(name)")
+
+        // The Spaces jump scrolls the first card back to All Spaces.
+        let many = try await makeFixture(sessions: manyDirectories, order: .bottomUp, layout: .twoColumn)
+        defer { cleanup(many) }
+        try await resize(many, to: NSSize(width: 1400, height: 860))
+        try assertTwoColumns(in: many, label: "26 directories")
+        try scrollSpacesAwayFromAllSpaces(in: many, label: "two columns")
+        let sent = await many.link.sent.count
+        try clickSpacesJump(in: many)
+        try await settle(many)
+        try assertAllSpacesFlush(in: many, label: "two columns")
+        try assertTwoColumns(in: many, label: "after the jump")
+        let traffic = await many.link.sent.dropFirst(sent)
+        XCTAssertEqual(Array(traffic), [], "the jump sends nothing")
+    }
+
+    /// Two equal cards with each list filling its own, and the tab bar and a stage of at least 300pt after the second.
+    private func assertTwoColumns(in fixture: Fixture, label: String) throws {
+        let workspace = fixture.coordinator.workspaceView, sidebar = workspace.sidebar
+        XCTAssertTrue(sidebar.isTwoColumn, "\(label): two columns")
+        XCTAssertFalse(workspace.sessionCard.isHidden, "\(label): the second card shows")
+        let first = windowRect(of: workspace.sidebarCard), second = windowRect(of: workspace.sessionCard)
+        let width = try XCTUnwrap(fixture.window.contentView).bounds.width
+        XCTAssertEqual(first.width, min(274, (width - 324) / 2), accuracy: 0.5, "\(label): the cards share what the stage leaves")
+        XCTAssertEqual(second.width, first.width, accuracy: 0.5, "\(label): both cards share one width")
+        XCTAssertGreaterThanOrEqual(first.width, 180, label)
+        XCTAssertEqual(second.minX - first.maxX, 6, accuracy: 0.5, label)
+        XCTAssertEqual(windowRect(of: workspace.tabBar).minX, second.maxX, accuracy: 0.5, "\(label): the tab bar starts after the second card")
+        let stage = windowRect(of: workspace.stageContainer)
+        XCTAssertEqual(stage.minX, second.maxX + 6, accuracy: 0.5, label)
+        XCTAssertGreaterThanOrEqual(stage.width, 300, "\(label): the stage keeps 300pt")
+        let spaces = windowRect(of: try XCTUnwrap(sidebar.spacesTable.enclosingScrollView)), agents = windowRect(of: try XCTUnwrap(sidebar.agentsTable.enclosingScrollView))
+        XCTAssertEqual(spaces.height, first.height - 38 - CorralSidebarView.footerHeight, accuracy: 0.5, "\(label): Spaces fills its card above the footer")
+        XCTAssertTrue(first.contains(spaces), label)
+        XCTAssertEqual(agents.height, second.height - 38, accuracy: 0.5, "\(label): Agents fills the second card below its header")
+        XCTAssertTrue(second.contains(agents), label)
+    }
+
+    /// The sidebar's frames in window coordinates: cards, lanes, lists and section headers.
+    private func columnFrames(_ fixture: Fixture) -> [NSRect] {
+        let workspace = fixture.coordinator.workspaceView
+        let views: [NSView] = [workspace.sidebarCard, workspace.sessionCard, workspace.titleBar, workspace.tabBar, workspace.stageContainer]
+            + [workspace.sidebar.spacesTable, workspace.sidebar.agentsTable].compactMap(\.enclosingScrollView) + sectionHeaders(in: workspace)
+        return views.map(windowRect(of:))
+    }
+
+    private func sectionHeaders(in root: NSView) -> [NSView] {
+        descendants(of: root).filter { String(describing: type(of: $0)) == "CorralSidebarSectionHeader" && !$0.isHidden }
+    }
+
+    private func headerTitle(_ header: NSView) -> String? {
+        header.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.first
+    }
+
+    /// Each section header's disclosure glyph.
+    private func chevrons(in fixture: Fixture) -> [NSView] {
+        sectionHeaders(in: fixture.coordinator.workspaceView).compactMap { $0.subviews.first { $0 is NSImageView } }
+    }
+
+    /// A real left-click on the header's title.
+    private func clickHeader(titled title: String, in fixture: Fixture) throws {
+        let header = try XCTUnwrap(sectionHeaders(in: fixture.coordinator.workspaceView).first { headerTitle($0) == title })
+        let label = try XCTUnwrap(header.subviews.first { $0 is NSTextField })
+        let location = label.convert(NSPoint(x: label.bounds.midX, y: label.bounds.midY), to: nil)
+        let hit = fixture.window.contentView?.hitTest(location)
+        XCTAssertTrue(hit === header || hit?.isDescendant(of: header) == true, "the click lands on the \(title) header")
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { fixture.window.sendEvent(try mouseEvent(type, at: location, in: fixture)) }
+    }
+
+    /// A left-click on the centre of a row, hit-tested in the window. Agent rows take the real events. The Spaces table
+    /// is a stock NSTableView, which ignores synthesized presses while the test app is inactive, so its click resolves
+    /// the row under the point and selects it the way the table's own press does.
+    private func leftClick(row: Int, in table: NSTableView, fixture: Fixture) throws {
+        let rect = windowRect(ofRow: row, in: table), location = NSPoint(x: rect.midX, y: rect.midY)
+        let hit = fixture.window.contentView?.hitTest(location)
+        XCTAssertTrue(hit === table || hit?.isDescendant(of: table) == true, "the click lands on row \(row)")
+        XCTAssertEqual(table.row(at: table.convert(location, from: nil)), row)
+        if table === fixture.coordinator.workspaceView.sidebar.spacesTable { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false); return }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { fixture.window.sendEvent(try mouseEvent(type, at: location, in: fixture)) }
+    }
+
+    private func savedLayout(_ fixture: Fixture) throws -> String? {
+        let file = fixture.root.appendingPathComponent("com.corral.native.dev/preferences.json")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        return json["sidebarLayout"] as? String
     }
 
     // MARK: - Spaces jump
@@ -416,13 +604,13 @@ final class DirectoryPinTests: XCTestCase {
     }
 
     /// `sessions` maps each directory to the one session listed in it.
-    private func makeFixture(sessions: [String: String]? = nil, order: SidebarOrder = .topDown) async throws -> Fixture {
+    private func makeFixture(sessions: [String: String]? = nil, order: SidebarOrder = .topDown, layout: SidebarLayout = .singleColumn) async throws -> Fixture {
         let sessions = sessions ?? directories
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("corral-directory-pin-\(UUID().uuidString)", isDirectory: true)
         let store = try CorralWorkspaceStore(applicationSupportDirectory: root)
         let preferences = try UserPreferencesStore(applicationSupportDirectory: root)
-        _ = try await preferences.update(UserPreferences(sidebarOrder: order))
+        _ = try await preferences.update(UserPreferences(sidebarOrder: order, sidebarLayout: layout))
         let link = DirectoryPinRecordingLink()
         let coordinator = CorralApplicationCoordinator(
             deviceRepository: DirectoryPinEmptyDeviceRepository(),
@@ -483,8 +671,8 @@ final class DirectoryPinTests: XCTestCase {
     }
 
     /// Clicks the titlebar's view-options button with real events and picks `title` from the menu it drops down;
-    /// returns that menu as shown, the current direction marked "✓".
-    private func chooseOrder(_ title: String, in fixture: Fixture) throws -> [String] {
+    /// returns that menu as shown, the current direction and layout marked "✓".
+    private func chooseViewOption(_ title: String, in fixture: Fixture) throws -> [String] {
         let titleBar = fixture.coordinator.workspaceView.titleBar
         titleBar.layoutSubtreeIfNeeded()
         let button = try XCTUnwrap(descendants(of: titleBar).first { $0.accessibilityIdentifier() == "corral.sidebar.viewOptions" } as? NSButton)
@@ -604,6 +792,11 @@ private actor DirectoryPinRecordingLink: SessionLinkProtocol {
     func disconnect() async {
         authenticated = nil
         await stream.finish()
+    }
+
+    /// The sessions the app has subscribed to.
+    var subscribedNames: Set<String> {
+        Set(sent.compactMap { if case let .subscribe(reference, _) = $0 { reference.rawValue } else { nil } })
     }
 
     func emit(_ event: SessionEvent) async throws {

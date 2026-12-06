@@ -1027,6 +1027,8 @@ final class CorralSidebarSectionHeader: NSView {
     private let workingIndicator = CorralStatusIndicatorView()
     var onToggle: (() -> Void)?
     private(set) var isExpanded = true
+    /// A section that cannot fold shows no chevron, and a click on its header does nothing.
+    var isFoldable = true { didSet { chevron.isHidden = !isFoldable } }
     /// `.sidebar-group-head` padding 14px 20px 4px around a 20px `.sidebar-group-btn`.
     static let height: CGFloat = 38
     /// `accessory` is a control at the trailing end, on the title's line; the folded-section indicator sits just before it.
@@ -1074,7 +1076,7 @@ final class CorralSidebarSectionHeader: NSView {
         chevron.contentTintColor = CorralAestheticTokens.textMuted
         titleLabel.textColor = CorralAestheticTokens.textMuted
     }
-    override func mouseDown(with event: NSEvent) { onToggle?() }
+    override func mouseDown(with event: NSEvent) { if isFoldable { onToggle?() } }
 }
 
 /// Spaces rows open their context menu on right-click; selecting a Space stays a left-click choice.
@@ -1318,6 +1320,13 @@ public final class CorralSidebarView: NSView {
     public private(set) var agentsExpanded = true
     /// One direction for both lists; bottom-up is the exact mirror of top-down, anchored to the bottom edge.
     public private(set) var order: SidebarOrder = .topDown
+    /// The Agents header and list when the sidebar shows two columns; the host puts it in the second card.
+    public let sessionColumn = NSView()
+    /// Two columns give each list its own full-height card. Folds are suspended there: both sections show,
+    /// and `spacesExpanded` / `agentsExpanded` keep the one-column choice for when it returns.
+    public private(set) var isTwoColumn = false
+    private var showsSpaces: Bool { spacesExpanded || isTwoColumn }
+    private var showsAgents: Bool { agentsExpanded || isTwoColumn }
     private let spaceData = SidebarTableData(.spaces)
     private let agentData = SidebarTableData(.agents)
     /// Brings All Spaces back into view at the list's anchored edge; its arrow points there.
@@ -1329,6 +1338,7 @@ public final class CorralSidebarView: NSView {
     private var contextMenuControllers: [UUID: SessionContextMenuController] = [:]
     private var allAgents: [CorralSidebarAgent] = []
     private let footerBorder = NSView()
+    private var stack: NSStackView!
     private var spacesHeight: NSLayoutConstraint!
     private var agentsHeight: NSLayoutConstraint!
     public static let spaceRowHeight: CGFloat = 32
@@ -1362,7 +1372,7 @@ public final class CorralSidebarView: NSView {
             settingsButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -8), settingsButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor), settingsButton.widthAnchor.constraint(equalToConstant: 32), settingsButton.heightAnchor.constraint(equalToConstant: 32)
         ])
         let spacer = NSView()
-        let stack = NSStackView(views: [spacesHeader, spacesScroll, agentsHeader, agentsScroll, spacer, footer])
+        stack = NSStackView(views: [spacesHeader, spacesScroll, agentsHeader, agentsScroll, spacer, footer])
         stack.orientation = .vertical; stack.alignment = .width; stack.distribution = .fill; stack.spacing = 0; stack.translatesAutoresizingMaskIntoConstraints = false
         stack.setClippingResistancePriority(.defaultLow, for: .vertical)
         addSubview(stack)
@@ -1387,6 +1397,13 @@ public final class CorralSidebarView: NSView {
         sizeDocumentView(agentsTable, in: agentsScroll, bottomDistance: agentsScroll.bottomDistance)
     }
     private func updateScrollHeights() {
+        if isTwoColumn {
+            // Spaces fills its card above the footer; Agents fills the second card, which is exactly as tall, below its header.
+            let spaces = max(0, bounds.height - CorralSidebarSectionHeader.height - Self.footerHeight), agents = max(0, bounds.height - CorralSidebarSectionHeader.height)
+            if spacesHeight.constant != spaces { spacesHeight.constant = spaces }
+            if agentsHeight.constant != agents { agentsHeight.constant = agents }
+            return
+        }
         let available = max(0, bounds.height - 2 * CorralSidebarSectionHeader.height - Self.footerHeight)
         let minimumAgentsSpace = agentsExpanded ? min(2 * Self.agentRowHeight, available) : 0
         let spacesLimit = max(0, available - minimumAgentsSpace)
@@ -1620,6 +1637,24 @@ public final class CorralSidebarView: NSView {
         let (glyph, label) = order == .topDown ? (CorralLegacyIcon.arrowUp, "回到 Spaces 顶部") : (.arrowDown, "回到 Spaces 底部")
         spacesJumpButton.image = CorralLegacyIcon.image(glyph, size: 12); spacesJumpButton.toolTip = label; spacesJumpButton.setAccessibilityLabel(label)
     }
+    /// Moves the Agents header and list between this view's stack (one column, exactly as before) and `sessionColumn`.
+    public func setTwoColumn(_ twoColumn: Bool) {
+        guard twoColumn != isTwoColumn else { return }
+        isTwoColumn = twoColumn
+        for view in [agentsHeader, agentsScroll] { view.removeFromSuperview() } // leaving the stack's subviews leaves its arranged ones too
+        if twoColumn {
+            agentsHeader.translatesAutoresizingMaskIntoConstraints = false
+            sessionColumn.addSubview(agentsHeader); sessionColumn.addSubview(agentsScroll)
+            NSLayoutConstraint.activate([
+                agentsHeader.topAnchor.constraint(equalTo: sessionColumn.topAnchor), agentsHeader.leadingAnchor.constraint(equalTo: sessionColumn.leadingAnchor), agentsHeader.trailingAnchor.constraint(equalTo: sessionColumn.trailingAnchor),
+                agentsScroll.topAnchor.constraint(equalTo: agentsHeader.bottomAnchor), agentsScroll.leadingAnchor.constraint(equalTo: sessionColumn.leadingAnchor), agentsScroll.trailingAnchor.constraint(equalTo: sessionColumn.trailingAnchor)
+            ])
+        } else {
+            stack.insertArrangedSubview(agentsHeader, at: 2); stack.insertArrangedSubview(agentsScroll, at: 3)
+        }
+        spacesHeader.isFoldable = !twoColumn; agentsHeader.isFoldable = !twoColumn
+        updateSectionHeaders(); updateScrollHeights(); needsLayout = true
+    }
     /// Scrolls a list to its anchored edge: the first row flush with the top in top-down, the last one with the bottom in bottom-up.
     private func scrollToAnchoredEdge(_ table: NSTableView, in scroll: NSScrollView) {
         sizeDocumentView(table, in: scroll, bottomDistance: 0)
@@ -1628,7 +1663,7 @@ public final class CorralSidebarView: NSView {
     /// The Spaces header's jump opens a folded section, then scrolls All Spaces to its anchored edge. It only scrolls:
     /// the selected Space and Agent stay as they are.
     @objc private func jumpToAllSpaces() {
-        if !spacesExpanded { setSpacesExpanded(true) }
+        if !showsSpaces { setSpacesExpanded(true) }
         scrollToAnchoredEdge(spacesTable, in: spacesScroll)
     }
     /// Slides `table`'s rows from `oldIDs` to `newIDs` order (the favorite / pin reorder motion).
@@ -1688,7 +1723,7 @@ public final class CorralSidebarView: NSView {
         spacesTable.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
     }
     private func updateSectionHeaders() {
-        spacesHeader.update(isExpanded: spacesExpanded, hasWorking: spaces.contains { $0.workingCount > 0 })
+        spacesHeader.update(isExpanded: showsSpaces, hasWorking: spaces.contains { $0.workingCount > 0 })
         let selected = spaces.first { $0.id == selectedSpaceID }
         let agentsTitle = switch selected?.kind {
         case .favorites: "收藏的 Agents"
@@ -1696,7 +1731,7 @@ public final class CorralSidebarView: NSView {
         default: "Agents"
         }
         agentsHeader.setTitle(agentsTitle)
-        agentsHeader.update(isExpanded: agentsExpanded, hasWorking: agents.contains { $0.status == .working })
+        agentsHeader.update(isExpanded: showsAgents, hasWorking: agents.contains { $0.status == .working })
     }
     private func configureTable(_ table: NSTableView, data: SidebarTableData) {
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name")))
@@ -1925,6 +1960,8 @@ public final class CorralWorkspaceView: NSView {
     public let sidebar: CorralSidebarView
     /// The floating card that hosts `sidebar` inside the sidebar column.
     public let sidebarCard: CorralSidebarCardView
+    /// The second column's card, around `sidebar.sessionColumn`; it takes no width while one column shows.
+    public let sessionCard: CorralSidebarCardView
     public let stageContainer = CorralWorkspaceStageView()
     public let tabSwitchTelemetry = TabSwitchTelemetry()
     public private(set) var tabs: [CorralTab] = []
@@ -1939,6 +1976,8 @@ public final class CorralWorkspaceView: NSView {
     public var onToggleSidebar: (() -> Void)?
     /// The user picked a list direction in the view-options menu; the sidebar has already flipped.
     public var onSetSidebarOrder: ((SidebarOrder) -> Void)?
+    /// The user picked one or two columns in the view-options menu; the sidebar has already changed.
+    public var onSetSidebarLayout: ((SidebarLayout) -> Void)?
     public var onSelectAgent: ((SessionID, SessionOpenGesture) -> Void)?
     public var onClosePreview: (() -> Void)?
     public var onOpenSession: ((UUID, UUID?, Bool) -> Void)?
@@ -1952,18 +1991,27 @@ public final class CorralWorkspaceView: NSView {
     public var isSidebarCollapsed: Bool { !sidebarIsVisible }
     /// The sidebar column footprint: the card plus its leading gutter. The column's trailing edge is the card's.
     public static let sidebarWidth: CGFloat = 280
+    /// Two cards of at least 180pt and a stage of at least 300pt, with the four gutters between them (684pt);
+    /// a narrower window shows one column.
+    public static let twoColumnMinimumWidth: CGFloat = 2 * 180 + 300 + 4 * CorralCardMetrics.gutter
     public static let headerHeight: CGFloat = 38
+    /// The saved choice; `sidebar.isTwoColumn` is what the window's width allows of it.
+    public private(set) var sidebarLayout: SidebarLayout = .singleColumn
     private var sidebarCardLeading: NSLayoutConstraint!
     private var sidebarCardWidth: NSLayoutConstraint!
+    private var sessionCardLeading: NSLayoutConstraint!
+    private var sessionCardWidth: NSLayoutConstraint!
     private var sidebarIsVisible = true
     private var lastObservedEffectiveAppearance: NSAppearance.Name?
 
     public init(tabs: [CorralTab] = [], sidebar: CorralSidebarView = CorralSidebarView()) {
         self.sidebar = sidebar
-        sidebarCard = CorralSidebarCardView(sidebar: sidebar)
+        sidebarCard = CorralSidebarCardView(content: sidebar)
+        sessionCard = CorralSidebarCardView(content: sidebar.sessionColumn)
         super.init(frame: .zero)
         wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
-        for view in [titleBar, sidebarCard, tabBar, stageContainer, previewBanner] {
+        sessionCard.isHidden = true
+        for view in [titleBar, sidebarCard, sessionCard, tabBar, stageContainer, previewBanner] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -1971,6 +2019,8 @@ public final class CorralWorkspaceView: NSView {
         sidebarCardLeading = sidebarCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: gutter)
         sidebarCardWidth = sidebarCard.widthAnchor.constraint(equalToConstant: Self.sidebarWidth - gutter)
         sidebarCardWidth.priority = .required
+        sessionCardLeading = sessionCard.leadingAnchor.constraint(equalTo: sidebarCard.trailingAnchor)
+        sessionCardWidth = sessionCard.widthAnchor.constraint(equalToConstant: 0)
         previewBanner.wantsLayer = true
         previewBanner.layer?.cornerRadius = 8
         previewBanner.layer?.borderWidth = 1
@@ -1989,14 +2039,15 @@ public final class CorralWorkspaceView: NSView {
         previewExitButton.translatesAutoresizingMaskIntoConstraints = false
         previewBanner.addSubview(previewLabel)
         previewBanner.addSubview(previewExitButton)
-        // One gutter frames the sidebar card and the stage on the canvas; the lanes attach at the column boundary.
+        // One gutter frames the sidebar cards and the stage on the canvas; the lanes attach at the last column's boundary.
         // Only a GUI preview shows the banner: it sits below that pane's header, clear of its mode and action controls.
         NSLayoutConstraint.activate([
-            sidebarCardLeading, sidebarCardWidth,
-            titleBar.leadingAnchor.constraint(equalTo: leadingAnchor), titleBar.trailingAnchor.constraint(equalTo: sidebarCard.trailingAnchor), titleBar.topAnchor.constraint(equalTo: topAnchor), titleBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+            sidebarCardLeading, sidebarCardWidth, sessionCardLeading, sessionCardWidth,
+            titleBar.leadingAnchor.constraint(equalTo: leadingAnchor), titleBar.trailingAnchor.constraint(equalTo: sessionCard.trailingAnchor), titleBar.topAnchor.constraint(equalTo: topAnchor), titleBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
             sidebarCard.topAnchor.constraint(equalTo: titleBar.bottomAnchor), sidebarCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -gutter),
-            tabBar.leadingAnchor.constraint(equalTo: sidebarCard.trailingAnchor), tabBar.trailingAnchor.constraint(equalTo: trailingAnchor), tabBar.topAnchor.constraint(equalTo: topAnchor), tabBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
-            stageContainer.leadingAnchor.constraint(equalTo: sidebarCard.trailingAnchor, constant: gutter), stageContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -gutter), stageContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor), stageContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -gutter),
+            sessionCard.topAnchor.constraint(equalTo: sidebarCard.topAnchor), sessionCard.bottomAnchor.constraint(equalTo: sidebarCard.bottomAnchor),
+            tabBar.leadingAnchor.constraint(equalTo: sessionCard.trailingAnchor), tabBar.trailingAnchor.constraint(equalTo: trailingAnchor), tabBar.topAnchor.constraint(equalTo: topAnchor), tabBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+            stageContainer.leadingAnchor.constraint(equalTo: sessionCard.trailingAnchor, constant: gutter), stageContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -gutter), stageContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor), stageContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -gutter),
             previewBanner.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor, constant: -12), previewBanner.topAnchor.constraint(equalTo: stageContainer.topAnchor, constant: CorralViewportHeaderView.height + 12), previewBanner.widthAnchor.constraint(equalToConstant: 196), previewBanner.heightAnchor.constraint(equalToConstant: 34),
             previewLabel.leadingAnchor.constraint(equalTo: previewBanner.leadingAnchor, constant: 10), previewLabel.centerYAnchor.constraint(equalTo: previewBanner.centerYAnchor), previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: previewExitButton.leadingAnchor, constant: -6),
             previewExitButton.trailingAnchor.constraint(equalTo: previewBanner.trailingAnchor, constant: -8), previewExitButton.centerYAnchor.constraint(equalTo: previewBanner.centerYAnchor), previewExitButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 62)
@@ -2031,17 +2082,38 @@ public final class CorralWorkspaceView: NSView {
         onEffectiveAppearanceChanged?()
     }
     public override func layout() {
-        // Keep both the sidebar and two minimum-width terminal panes usable in
-        // a one-third-width desktop window. Wide windows retain the full sidebar.
-        applySidebarColumn(sidebarIsVisible ? min(Self.sidebarWidth, max(180, bounds.width - 300)) : 0)
+        updateSidebarColumns()
         super.layout()
     }
-    /// A collapsed column has no card and no gutter allocation: the stage then starts one gutter from the edge.
-    private func applySidebarColumn(_ column: CGFloat) {
-        let leading = column > 0 ? CorralCardMetrics.gutter : 0
-        let width = max(0, column - leading)
-        if sidebarCardLeading.constant != leading { sidebarCardLeading.constant = leading }
-        if sidebarCardWidth.constant != width { sidebarCardWidth.constant = width }
+    /// A resize settles one or two columns before layout, so the Agents list never changes cards mid-pass.
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateSidebarColumns()
+    }
+    private func updateSidebarColumns() {
+        // Keep both the sidebar and two minimum-width terminal panes usable in
+        // a one-third-width desktop window. Wide windows retain the full sidebar.
+        // Two columns split what a 300pt stage and its two gutters leave equally, each card keeping at least 180pt.
+        let twoColumn = sidebarIsVisible && sidebarLayout == .twoColumn && bounds.width >= Self.twoColumnMinimumWidth
+        sidebar.setTwoColumn(twoColumn)
+        sessionCard.isHidden = !twoColumn
+        let column = twoColumn ? min(Self.sidebarWidth, (bounds.width - 300 - 2 * CorralCardMetrics.gutter) / 2) : min(Self.sidebarWidth, max(180, bounds.width - 300))
+        applySidebarColumns(sidebarIsVisible ? column : 0, second: twoColumn ? column : 0)
+    }
+    /// Each column is a card plus its leading gutter. A collapsed or one-column sidebar gives the second column no width
+    /// and no gutter, and a collapsed one gives the first none either: the stage then starts one gutter from the edge.
+    private func applySidebarColumns(_ column: CGFloat, second: CGFloat) {
+        for (value, leading, width) in [(column, sidebarCardLeading!, sidebarCardWidth!), (second, sessionCardLeading!, sessionCardWidth!)] {
+            let gutter = value > 0 ? CorralCardMetrics.gutter : 0
+            if leading.constant != gutter { leading.constant = gutter }
+            if width.constant != max(0, value - gutter) { width.constant = max(0, value - gutter) }
+        }
+    }
+    /// One column, or two when the window is at least `twoColumnMinimumWidth` wide; the choice outlives narrower windows.
+    public func setSidebarLayout(_ layout: SidebarLayout) {
+        sidebarLayout = layout
+        updateSidebarColumns()
+        needsLayout = true
     }
     public func addTab(_ tab: CorralTab, select: Bool = true) { guard !tabs.contains(where: { $0.id == tab.id }) else { return }; attach(tab); tabs.append(tab); stageContainer.showEmptyState(false, action: nil); tabBar.setTabs(tabs, selectedTabID: activeTabID); if select || activeTabID == nil { selectTab(id: tab.id) } }
     public func synchronizeWorkspaceTabs(_ tabs: [CorralTab], selectedTabID: UUID, previewSessionID: UUID?) {
@@ -2060,7 +2132,8 @@ public final class CorralWorkspaceView: NSView {
     public func setSidebarCollapsed(_ collapsed: Bool) {
         let isVisible = !collapsed
         sidebarIsVisible = isVisible
-        applySidebarColumn(isVisible ? Self.sidebarWidth : 0)
+        updateSidebarColumns()
+        needsLayout = true
         tabBar.setSidebarCollapsed(collapsed)
         titleBar.isHidden = !isVisible
         sidebarCard.isHidden = !isVisible
@@ -2114,7 +2187,7 @@ public final class CorralWorkspaceView: NSView {
         titleBar.refreshTheme(); sidebar.refreshTheme(); tabBar.refreshTheme()
         applyTheme(to: self)
         // Card layers are not view colors, so the recursive remap above cannot reach them.
-        sidebarCard.refreshTheme(); stageContainer.splitView.refreshTheme()
+        sidebarCard.refreshTheme(); sessionCard.refreshTheme(); stageContainer.splitView.refreshTheme()
     }
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: event) }
@@ -2126,12 +2199,18 @@ public final class CorralWorkspaceView: NSView {
         setSidebarCollapsed(sidebarIsVisible)
         onToggleSidebar?()
     }
-    /// Drops down below the button. One direction serves both Spaces and Agents; the check marks the current one.
+    /// Drops down below the button. One direction serves both Spaces and Agents; the checks mark the current direction
+    /// and the saved column layout.
     @objc private func showViewOptions(_ sender: NSButton) {
         let menu = NSMenu(title: "视图选项")
         for (title, order) in [("自上而下", SidebarOrder.topDown), ("自下往上", SidebarOrder.bottomUp)] {
             let item = menu.addItem(withTitle: title, action: #selector(chooseSidebarOrder(_:)), keyEquivalent: "")
             item.target = self; item.representedObject = order; item.state = sidebar.order == order ? .on : .off
+        }
+        menu.addItem(.separator())
+        for (title, layout) in [("单列", SidebarLayout.singleColumn), ("双列", SidebarLayout.twoColumn)] {
+            let item = menu.addItem(withTitle: title, action: #selector(chooseSidebarLayout(_:)), keyEquivalent: "")
+            item.target = self; item.representedObject = layout; item.state = sidebarLayout == layout ? .on : .off
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
     }
@@ -2139,6 +2218,11 @@ public final class CorralWorkspaceView: NSView {
         guard let order = item.representedObject as? SidebarOrder, order != sidebar.order else { return }
         sidebar.setOrder(order)
         onSetSidebarOrder?(order)
+    }
+    @objc private func chooseSidebarLayout(_ item: NSMenuItem) {
+        guard let layout = item.representedObject as? SidebarLayout, layout != sidebarLayout else { return }
+        setSidebarLayout(layout)
+        onSetSidebarLayout?(layout)
     }
     private func attach(_ tab: CorralTab) {
         let view = tab.contentView; view.translatesAutoresizingMaskIntoConstraints = false; view.isHidden = true; stageContainer.addTabContent(view)
