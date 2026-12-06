@@ -404,7 +404,11 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         }
         workspaceView.sidebar.onAddAgentToCurrentTab = { [weak self] id in
             guard let self, let key = self.uiSessionKeys[id], self.canAddToActiveTab(key) else { return }
-            Task { @MainActor in await self.splitWorkspacePane(key, target: nil, edge: .right) }
+            // Adds queued before this one commits change the layout; the store re-checks the minimum atomically.
+            let bounds = self.workspaceView.stageContainer.splitView.bounds
+            Task { @MainActor in
+                await self.splitWorkspacePane(key, target: nil, edge: .right, accepting: { SplitLayout.fits($0, in: bounds) })
+            }
         }
         workspaceView.sidebar.onRenameAgent = { [weak self] id in self?.presentRenameAgent(id: id) }
         workspaceView.tabBar.onRenameTab = { [weak self] id, title in
@@ -727,10 +731,11 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         return SplitLayout.fits(layout, in: workspaceView.stageContainer.splitView.bounds)
     }
 
-    public func splitWorkspacePane(_ session: SessionKey, target: SessionID?, edge: WorkspaceDropZone) async {
+    public func splitWorkspacePane(_ session: SessionKey, target: SessionID?, edge: WorkspaceDropZone,
+                                   accepting: (@Sendable (WorkspaceLayoutNode) -> Bool)? = nil) async {
         guard let descriptor = sessions[session]?.descriptor else { return }
         do {
-            let state = try await workspaceStore.splitSession(descriptor, target: target, edge: edge)
+            let state = try await workspaceStore.splitSession(descriptor, target: target, edge: edge, accepting: accepting)
             await applyWorkspaceState(state)
         } catch { lastConnectionError = String(describing: error) }
     }

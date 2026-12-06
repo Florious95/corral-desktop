@@ -284,6 +284,27 @@ final class CorralWorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(state.tabs.flatMap(\.sessionIDs).contains(shared))
     }
 
+    func testASplitIsJudgedOnTheLatestLayoutInsideTheStore() async throws {
+        let support = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let base = try makeSession(id: "base", ref: "base-ref")
+        let first = try makeSession(id: "first", ref: "first-ref")
+        let second = try makeSession(id: "second", ref: "second-ref")
+        _ = try await store.smartOpenSession(base, gesture: .doubleClick)
+        let atMostTwoPanes: @Sendable (WorkspaceLayoutNode) -> Bool = { $0.leafIDs.count <= 2 }
+
+        _ = try await store.splitSession(first, edge: .right, accepting: atMostTwoPanes)
+        let accepted = await store.snapshot()
+        XCTAssertEqual(accepted.activeTab?.sessionIDs, [base.id, first.id])
+        _ = try await store.splitSession(second, edge: .right, accepting: atMostTwoPanes)
+        let afterRejection = await store.snapshot()
+        XCTAssertEqual(afterRejection, accepted, "a rejected split changes nothing")
+        let reloaded = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let onDisk = await reloaded.snapshot()
+        XCTAssertEqual(onDisk, accepted, "nor workspace.json")
+    }
+
     func testPaneCloseCollapsesOnlyClientLayoutAndClosingLastTabRestoresBlank() async throws {
         let support = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: support) }

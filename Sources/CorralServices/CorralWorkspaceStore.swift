@@ -452,26 +452,31 @@ public actor CorralWorkspaceStore {
         try applySplitSession(sessionID, target: targetID, edge: edge, identity: nil)
     }
 
+    /// `accepting` judges the resulting layout against the latest committed state, so splits queued behind each
+    /// other are each checked on the layout they would really change; a rejected split changes nothing.
     @discardableResult
     public func splitSession(
         _ session: SessionDescriptor,
         target targetID: SessionID? = nil,
-        edge: WorkspaceDropZone
+        edge: WorkspaceDropZone,
+        accepting: (@Sendable (WorkspaceLayoutNode) -> Bool)? = nil
     ) throws -> CorralWorkspaceState {
-        try applySplitSession(session.id, target: targetID, edge: edge, identity: WorkspaceSessionIdentity(session))
+        try applySplitSession(session.id, target: targetID, edge: edge, identity: WorkspaceSessionIdentity(session), accepting: accepting)
     }
 
     private func applySplitSession(
         _ sessionID: SessionID,
         target targetID: SessionID?,
         edge: WorkspaceDropZone,
-        identity: WorkspaceSessionIdentity?
+        identity: WorkspaceSessionIdentity?,
+        accepting: (@Sendable (WorkspaceLayoutNode) -> Bool)? = nil
     ) throws -> CorralWorkspaceState {
         guard !sessionID.rawValue.isEmpty,
               let activeIndex = value.tabs.firstIndex(where: { $0.id == value.activeTabID }) else {
             throw WorkspaceStoreError.invalidSessionID
         }
-        guard let layout = value.layoutAfterSplitting(sessionID, target: targetID, edge: edge) else { return value }
+        guard let layout = value.layoutAfterSplitting(sessionID, target: targetID, edge: edge),
+              accepting?(layout) ?? true else { return value }
         var next = value
         next.tabs[activeIndex].root = layout
         next.tabs[activeIndex].activeSessionID = sessionID

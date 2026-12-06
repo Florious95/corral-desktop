@@ -210,6 +210,47 @@ final class MultiTabCoexistenceTests: XCTestCase {
                        "a refused add sends nothing")
     }
 
+    func testTwoQueuedAddsOnANarrowStageCommitOnlyTheOneThatStillFits() async throws {
+        // Tab 1: first. Tab 2: second. Tab 3: base (active), on a 480pt window.
+        let fixture = try await makeFixture(references: ["first", "second", "base"], windowWidth: 480) { store, ids in
+            _ = try await store.smartOpenSession(ids[0], gesture: .doubleClick)
+            _ = try await store.createTab()
+            _ = try await store.smartOpenSession(ids[1])
+            _ = try await store.createTab()
+            _ = try await store.smartOpenSession(ids[2])
+        }
+        defer { cleanup(fixture) }
+        let refs = fixture.references, ids = fixture.sessionIDs, coordinator = fixture.coordinator, sidebar = coordinator.workspaceView.sidebar
+        let ready = await waitUntil { sidebar.agents.count == 3 && coordinator.subscribedSessionIDs == [refs[2].rawValue] }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(coordinator.workspaceState.activeTab?.root, .session(ids[2]))
+        let stage = coordinator.workspaceView.stageContainer.splitView.bounds
+        XCTAssertLessThan(stage.width, 3 * 120 + 2 * SplitLayout.gap, "three columns do not fit")
+        XCTAssertGreaterThanOrEqual(stage.width, 2 * 120 + SplitLayout.gap, "two columns do")
+
+        // Both menus are opened on the one-pane layout, so each add fits on its own.
+        let adds = try [ids[0], ids[1]].map { id in
+            let agent = try XCTUnwrap(sidebar.agents.first { $0.sessionID == id })
+            return try XCTUnwrap(sidebar.agentContextMenu(for: agent.id)?.items.first { $0.title == "添加到当前标签页" })
+        }
+        // Back to back on the main actor: the second fires before the first reaches the store.
+        for add in adds { XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(add.action), to: add.target, from: add)) }
+
+        let firstAdded = await waitUntil { coordinator.workspaceState.activeTab?.sessionIDs == [ids[2], ids[0]] }
+        XCTAssertTrue(firstAdded, "the first add still fits and commits")
+        try? await Task.sleep(for: .milliseconds(300)) // let the queued second add reach the store
+        let root = coordinator.workspaceState.activeTab?.root
+        let widths = SplitLayout.project(root, in: stage).panes.map(\.frame.width)
+        XCTAssertEqual(coordinator.workspaceState.activeTab?.sessionIDs, [ids[2], ids[0]], "pane widths: \(widths)")
+        XCTAssertTrue(widths.allSatisfy { $0 >= SplitLayout.minimumPaneWidth }, "pane widths: \(widths)")
+        XCTAssertNil(coordinator.terminalView(for: refs[1]), "the rejected session gets no view")
+        let commands = await fixture.link.commands()
+        XCTAssertFalse(commands.contains { if case .subscribe(reference: refs[1], _) = $0 { true } else { false } })
+        let reloaded = try CorralWorkspaceStore(applicationSupportDirectory: fixture.root)
+        let onDisk = await reloaded.snapshot()
+        XCTAssertEqual(onDisk.tabs.last?.sessionIDs, [ids[2], ids[0]], "workspace.json keeps the two-pane layout")
+    }
+
     func testAHiddenSessionShownByTwoBackgroundTabsPrewarmsAtTheFirstTabsFrame() throws {
         _ = NSApplication.shared
         let stage = NativeTerminalStageView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
