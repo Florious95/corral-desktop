@@ -20,6 +20,8 @@ final class SplitWorkspaceViewTests: XCTestCase {
         window.contentView = container
         let overlay = SplitWorkspaceView()
         overlay.frame = container.bounds
+        overlay.backdrop.frame = container.bounds
+        container.addSubview(overlay.backdrop)
         container.addSubview(overlay)
         overlay.update(root: root, focusedSessionID: focused)
         return (window, container, overlay)
@@ -31,12 +33,16 @@ final class SplitWorkspaceViewTests: XCTestCase {
         table.dispatchClickIfCompleted(from: sessionID, to: sessionID, wasDragged: false, gesture: gesture)
     }
 
+    private func rgb(_ color: NSColor) -> UInt32 {
+        UInt32((color.redComponent * 255).rounded()) << 16 | UInt32((color.greenComponent * 255).rounded()) << 8 | UInt32((color.blueComponent * 255).rounded())
+    }
+
     private func mouse(_ type: NSEvent.EventType, at point: CGPoint, in overlay: SplitWorkspaceView) -> NSEvent {
         NSEvent.mouseEvent(with: type, location: overlay.convert(point, to: nil), modifierFlags: [], timestamp: 0,
                            windowNumber: overlay.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     }
 
-    func testFourPaneOverlayDrawsLegacyCardsGapsAndFocusOverATransparentStage() throws {
+    func testFourPaneOverlayFloatsCardsWithRingsAndElevationInsteadOfColoredStrokes() throws {
         CorralAestheticTokens.themeMode = .dark
         let (_, _, overlay) = hosted(grid, focused: a, size: NSSize(width: 1206, height: 806))
         XCTAssertTrue(overlay.isFlipped)
@@ -47,31 +53,111 @@ final class SplitWorkspaceViewTests: XCTestCase {
         ])
         XCTAssertEqual(Set(overlay.closeButtons.keys), [a, b, c, d])
         let close = try XCTUnwrap(overlay.closeButtons[b])
-        XCTAssertEqual(close.frame, CGRect(x: 1178, y: 6, width: 22, height: 22), "`.pane-close-btn`: 22×22 at top 6 / right 6")
+        XCTAssertEqual(close.frame, CGRect(x: 1176, y: 8, width: 22, height: 22), "a 22pt circular close button 8pt inside the card corner")
+        XCTAssertEqual(close.layer?.cornerRadius, 11)
         XCTAssertEqual(close.alphaValue, 0, "revealed only while its pane is hovered")
         XCTAssertEqual(close.accessibilityIdentifier(), "corral.pane.close")
         XCTAssertEqual(close.accessibilityLabel(), "关闭窗格")
 
-        let bitmap = try XCTUnwrap(overlay.bitmapImageRepForCachingDisplay(in: overlay.bounds))
-        overlay.cacheDisplay(in: overlay.bounds, to: bitmap)
-        let scale = CGFloat(bitmap.pixelsWide) / overlay.bounds.width
-        func pixel(_ x: CGFloat, _ y: CGFloat) -> NSColor { bitmap.colorAt(x: Int(x * scale), y: Int(y * scale))! }
-        func assertColor(_ color: NSColor, _ hex: UInt32, _ message: String, line: UInt = #line) {
-            let expected = CorralAestheticTokens.color(hex).usingColorSpace(bitmap.colorSpace)!
-            XCTAssertEqual(color.alphaComponent, 1, accuracy: 0.01, message, line: line)
-            for (actual, wanted) in zip([color.redComponent, color.greenComponent, color.blueComponent], [expected.redComponent, expected.greenComponent, expected.blueComponent]) {
-                XCTAssertEqual(actual * 255, wanted * 255, accuracy: 2, "\(message): #\(String(hex, radix: 16))", line: line)
-            }
+        // Each pane is a card: one 1-device-pixel ring with the card radius, the focused one sharper, none filled,
+        // so the terminal below still shows through the overlay.
+        XCTAssertEqual(overlay.ringLayers.map(\.frame), overlay.projection.panes.map(\.frame))
+        let pixel = 1 / (overlay.window?.backingScaleFactor ?? 2)
+        for (ring, pane) in zip(overlay.ringLayers, overlay.projection.panes) {
+            XCTAssertEqual(ring.cornerRadius, CorralCardMetrics.radius)
+            XCTAssertEqual(ring.borderWidth, pixel, accuracy: 0.001)
+            XCTAssertNil(ring.backgroundColor)
+            let expected = pane.sessionID == a ? CorralAestheticTokens.cardRingActive : CorralAestheticTokens.cardRing
+            XCTAssertEqual(ring.borderColor, expected.cgColor)
         }
-        XCTAssertEqual(pixel(300, 200).alphaComponent, 0, accuracy: 0.01, "pane interiors stay transparent so the Metal stage shows through")
-        assertColor(pixel(603, 200), 0x0F1115, "the 6pt gap shows the stage background")
-        assertColor(pixel(0.5, 0.5), 0x0F1115, "8pt card corners are masked with the stage background")
-        assertColor(pixel(300, 0.5), 0x5C79A3, "the focused pane has the 1px pane-active-border outline")
-        assertColor(pixel(900, 399.5), 0x2A323E, "other panes keep the 1px border-subtle card edge")
+        XCTAssertFalse(overlay.ringLayers.contains { NSColor(cgColor: $0.borderColor!)?.usingColorSpace(.sRGB).map(rgb) == 0x5C79A3 },
+                       "the old blue/gold perimeter stroke is gone")
+        XCTAssertEqual(overlay.backdrop.cards.map(\.frame), overlay.projection.panes.map(\.frame))
+        XCTAssertEqual(overlay.backdrop.elevation(at: 0), .focusedInInactiveWindow, "the focused card stays lifted, dimmed while its window is not key")
+        XCTAssertEqual((1..<4).map { overlay.backdrop.elevation(at: $0) }, [.card, .card, .card])
+        XCTAssertEqual(overlay.dividerHandleState, .hidden, "an idle gap paints nothing")
+        XCTAssertEqual(overlay.dividerHandle.opacity, 0)
 
         overlay.update(root: .session(a), focusedSessionID: a)
         XCTAssertEqual(overlay.splitterCount, 0)
-        XCTAssertTrue(overlay.closeButtons.isEmpty, "a lone pane has no card chrome and cannot be closed")
+        XCTAssertTrue(overlay.closeButtons.isEmpty, "a lone pane cannot be closed")
+        XCTAssertEqual(overlay.ringLayers.map(\.frame), [overlay.bounds], "a lone pane is still a card")
+        XCTAssertEqual(overlay.ringLayers.first?.borderColor, CorralAestheticTokens.cardRingActive.cgColor)
+        XCTAssertEqual(overlay.backdrop.cards, [CorralCardBackdropView.Card(frame: overlay.bounds, isFocused: true)])
+
+        overlay.update(root: nil, focusedSessionID: nil)
+        XCTAssertEqual(overlay.backdrop.cards, [CorralCardBackdropView.Card(frame: overlay.bounds, isFocused: false)], "an empty stage is one resting card")
+        XCTAssertEqual(overlay.ringLayers.first?.borderColor, CorralAestheticTokens.cardRing.cgColor)
+    }
+
+    func testFocusMovesTheRingAndElevationWithoutChangingCardGeometry() throws {
+        CorralAestheticTokens.themeMode = .light
+        defer { CorralAestheticTokens.themeMode = .dark }
+        let (_, _, overlay) = hosted(pair, focused: a, size: NSSize(width: 1000, height: 600))
+        let frames = overlay.ringLayers.map(\.frame)
+        func splitter() throws -> NSAccessibilityElement {
+            try XCTUnwrap(overlay.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }.first { $0.accessibilityRole() == .splitter })
+        }
+        let originalSplitter = try splitter()
+        let shadow = try XCTUnwrap(overlay.backdrop.layer?.sublayers?.flatMap { $0.sublayers ?? [] }.first { $0.shadowPath != nil })
+        let path = try XCTUnwrap(shadow.shadowPath)
+        overlay.update(root: pair, focusedSessionID: a)
+        overlay.layoutSubtreeIfNeeded()
+        XCTAssertTrue(try splitter() === originalSplitter, "a no-op update must not replace the AX divider in use")
+        overlay.update(root: pair, focusedSessionID: b)
+        XCTAssertTrue(try splitter() === originalSplitter)
+        XCTAssertTrue(shadow.shadowPath === path, "focus alone must not resubmit shadow geometry")
+        XCTAssertEqual(overlay.ringLayers.map(\.frame), frames)
+        XCTAssertEqual(overlay.ringLayers.map(\.borderColor), [CorralAestheticTokens.cardRing.cgColor, CorralAestheticTokens.cardRingActive.cgColor])
+        XCTAssertEqual(overlay.backdrop.elevation(at: 0), .card)
+        XCTAssertEqual(overlay.backdrop.elevation(at: 1), .focusedInInactiveWindow)
+        let resting = CorralAestheticTokens.elevation(.card), lifted = CorralAestheticTokens.elevation(.focused)
+        XCTAssertEqual(resting.ambient.opacity, 0)
+        XCTAssertGreaterThan(lifted.ambient.opacity, 0)
+        XCTAssertGreaterThan(lifted.ambient.down, resting.ambient.down, "the focused card's ambient shadow falls further")
+    }
+
+    func testDividerHandleIsInvisibleAtRestAndAppearsOnHoverAndDragWithoutShrinkingTheHitTarget() throws {
+        let (_, container, overlay) = hosted(pair, focused: a, size: NSSize(width: 1000, height: 600))
+        let gap = try XCTUnwrap(overlay.projection.dividers.first).frame
+        XCTAssertEqual(gap.width, 6, "the whole 6pt gap stays the drag handle")
+        func hit(_ x: CGFloat) -> NSView? { overlay.hitTest(container.convert(CGPoint(x: x, y: 300), from: overlay)) }
+        XCTAssertTrue(hit(gap.minX + 0.5) === overlay)
+        XCTAssertTrue(hit(gap.maxX - 0.5) === overlay)
+        XCTAssertNil(hit(gap.minX - 0.5))
+        XCTAssertEqual(overlay.dividerHandleState, .hidden)
+
+        overlay.mouseMoved(with: mouse(.mouseMoved, at: CGPoint(x: gap.midX, y: 300), in: overlay))
+        XCTAssertEqual(overlay.dividerHandleState, .hover)
+        XCTAssertEqual(overlay.dividerHandle.opacity, 1)
+        let pixel = 1 / (overlay.window?.backingScaleFactor ?? 2)
+        XCTAssertEqual(overlay.dividerHairline.frame.width, pixel, accuracy: 0.001, "a single device-pixel hairline")
+        XCTAssertEqual(overlay.dividerHairline.frame.minY, gap.minY + CorralCardMetrics.radius, "the hairline stops short of the card corners")
+        XCTAssertEqual(overlay.dividerHairline.frame.maxY, gap.maxY - CorralCardMetrics.radius)
+        XCTAssertEqual(overlay.dividerGrip.bounds.size, CGSize(width: 2, height: 32))
+        XCTAssertEqual(overlay.dividerGrip.position.y, gap.midY)
+        XCTAssertEqual(overlay.dividerGrip.frame.midX, gap.midX, accuracy: pixel)
+        XCTAssertEqual(overlay.dividerHairline.backgroundColor, CorralAestheticTokens.dividerHairline.cgColor)
+
+        overlay.mouseDown(with: mouse(.leftMouseDown, at: CGPoint(x: gap.midX, y: 300), in: overlay))
+        XCTAssertEqual(overlay.dividerHandleState, .drag)
+        XCTAssertEqual(overlay.dividerGrip.bounds.size, CGSize(width: 2, height: 48), "dragging lengthens the grip")
+        XCTAssertEqual(overlay.dividerGrip.backgroundColor, CorralAestheticTokens.dividerGripDrag.cgColor)
+        XCTAssertGreaterThan(overlay.dividerGrip.shadowOpacity, 0, "the dragged grip glows")
+        overlay.mouseDragged(with: mouse(.leftMouseDragged, at: CGPoint(x: gap.midX + 40, y: 300), in: overlay))
+        let moved = try XCTUnwrap(overlay.projection.dividers.first).frame
+        XCTAssertEqual(overlay.dividerGrip.frame.midX, moved.midX, accuracy: pixel, "the handle tracks the live divider")
+
+        overlay.mouseUp(with: mouse(.leftMouseUp, at: CGPoint(x: gap.midX + 40, y: 300), in: overlay))
+        XCTAssertEqual(overlay.dividerHandleState, .hover, "a release inside the gap returns to hover")
+        XCTAssertEqual(overlay.dividerGrip.bounds.size, CGSize(width: 2, height: 32))
+        overlay.mouseMoved(with: mouse(.mouseMoved, at: CGPoint(x: 10, y: 10), in: overlay))
+        XCTAssertEqual(overlay.dividerHandleState, .hidden)
+        XCTAssertEqual(overlay.dividerHandle.opacity, 0)
+
+        overlay.mouseDown(with: mouse(.leftMouseDown, at: CGPoint(x: moved.midX, y: 300), in: overlay))
+        overlay.mouseUp(with: mouse(.leftMouseUp, at: CGPoint(x: 10, y: 300), in: overlay))
+        XCTAssertEqual(overlay.dividerHandleState, .hidden, "a release outside the gap fades the handle out")
     }
 
     func testTerminalClicksFallThroughEveryPaneAndInvisibleCloseButton() throws {
@@ -111,7 +197,8 @@ final class SplitWorkspaceViewTests: XCTestCase {
         XCTAssertEqual(commits.first?.0, "root")
         XCTAssertEqual(commits.first?.1, 0.6514, "the release coordinate counts: round4(647.5 / 994), floor(994 × 0.6514) = 647")
         XCTAssertEqual(overlay.projection.panes.first?.frame.width, 647)
-        XCTAssertNil(overlay.activeDividerPath)
+        XCTAssertEqual(overlay.activeDividerPath, "root", "the pointer released on the moved gap keeps hovering it")
+        XCTAssertEqual(overlay.dividerHandleState, .hover)
 
         // Returning to the start writes nothing and ends the live preview.
         commits.removeAll(); previews.removeAll()

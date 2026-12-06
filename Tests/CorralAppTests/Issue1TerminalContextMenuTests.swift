@@ -12,7 +12,8 @@ final class Issue1TerminalContextMenuTests: XCTestCase {
         var actions: [String] = []
         terminal.workspaceContextMenuActions = {
             .init(onAdapt: { actions.append("adapt") },
-                  onClosePane: { actions.append("close") })
+                  onClosePane: { actions.append("close") },
+                  onSwitchToGUI: { actions.append("gui") })
         }
         let rightClick = try XCTUnwrap(NSEvent.mouseEvent(
             with: .rightMouseDown,
@@ -32,17 +33,13 @@ final class Issue1TerminalContextMenuTests: XCTestCase {
             "适应当前窗口",
             "关闭此分屏",
             "<separator>",
-            "复制",
-            "粘贴",
-            "全选",
-            "<separator>",
-            "清屏",
-        ], "Terminal menu must retain its required workspace and terminal actions without sidebar-only favorites")
+            "切换为 GUI 模式",
+        ], "Fit comes first and the GUI switch last; editing stays on the keyboard and favorites on the sidebar")
         XCTAssertFalse(actual.contains("收藏"), "Favorite belongs to the sidebar session row, not the terminal context menu")
         XCTAssertFalse(actual.contains("取消收藏"), "Unfavorite belongs to the sidebar session row, not the terminal context menu")
-        for item in menu.items where ["适应当前窗口", "关闭此分屏"].contains(item.title) {
+        for item in menu.items where !item.isSeparatorItem {
             XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
         }
-        XCTAssertEqual(actions, ["adapt", "close"])
+        XCTAssertEqual(actions, ["adapt", "close", "gui"])
     }
 }

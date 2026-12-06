@@ -1,5 +1,5 @@
 import CorralContracts
-import CorralProtocol
+@testable import CorralProtocol
 import Foundation
 import XCTest
 
@@ -33,6 +33,34 @@ final class ConversationHistoryClientTests: XCTestCase {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(sent.httpBody)) as? [String: String])
         XCTAssertEqual(json, ["ref": "sock\u{1F}%1", "view_id": "v1", "request_id": "h-1", "op": "body", "cursor": "tok", "body_ref": "live:abc"])
         XCTAssertNil(sent.url?.query, "no query token is ever used")
+    }
+
+    func testPageBudgetChecksDeclaredAndActualLengthsAndAcceptsTheExactLimit() async throws {
+        let limit = ConversationHistoryClient.maximumResponseBytes
+        func body(_ count: Int, declared: Int64) async throws -> Data {
+            let stream = AsyncStream<UInt8> { output in
+                for _ in 0..<count { output.yield(42) }
+                output.finish()
+            }
+            return try await ConversationHistoryClient.boundedBody(stream, expectedLength: declared)
+        }
+        let exact = try await body(limit, declared: -1)
+        XCTAssertEqual(exact.count, limit)
+        for (count, declared) in [(0, Int64(limit + 1)), (limit + 1, -1)] {
+            do { _ = try await body(count, declared: declared); XCTFail("over-budget response") }
+            catch let error as URLError { XCTAssertEqual(error.code, .dataLengthExceedsMaximum) }
+        }
+    }
+
+    func testURLLoadingSizeLimitIsNotReportedAsANetworkFailure() async throws {
+        let limited = ConversationHistoryClient { _ in throw URLError(.dataLengthExceedsMaximum) }
+        let route = try ApprovedEndpoint(host: "127.0.0.1", port: 52001)
+        do {
+            _ = try await limited.fetch(request, route: route, token: "t")
+            XCTFail("an over-budget page must not be adopted")
+        } catch let failure as ConversationHistoryFailure {
+            XCTAssertEqual(failure.code, "too_large")
+        }
     }
 
     func testClosedLocalErrorsAndForeignResponsesStayLocal() async throws {

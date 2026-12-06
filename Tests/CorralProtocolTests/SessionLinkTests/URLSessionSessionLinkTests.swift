@@ -4,6 +4,64 @@ import Foundation
 import XCTest
 
 final class URLSessionSessionLinkTests: XCTestCase {
+    func testDisconnectCancelsOutstandingHeartbeatBeforeItsDeadline() async throws {
+        let socket = MockWebSocket()
+        var configuration = URLSessionSessionLink.Configuration()
+        configuration.heartbeatIntervalNanoseconds = 5_000_000
+        configuration.heartbeatTimeoutNanoseconds = 60_000_000_000
+        let cancelled = expectation(description: "pending ping is cancelled by disconnect, not a later deadline")
+        await socket.blockPing { cancelled.fulfill() }
+        let link = URLSessionSessionLink(configuration: configuration) { _ in socket }
+        let connect = Task { try await link.connect(to: ApprovedEndpoint(host: "127.0.0.1", port: 9919),
+            deviceID: DeviceID("heartbeat"), credential: CredentialHandle("test")) }
+        try await waitForAuthentication(on: socket)
+        await socket.enqueue(.text(authenticationAck()))
+        _ = try await connect.value
+        try await waitForPing(on: socket)
+        await link.disconnect()
+        await fulfillment(of: [cancelled], timeout: 1)
+        await socket.releasePing()
+    }
+
+    func testFailedSubscriptionReplayFromOldLifecycleCannotDisconnectReplacement() async throws {
+        let first = MockWebSocket(), replay = MockWebSocket(), replacement = MockWebSocket()
+        let factory = MockWebSocketFactory(sockets: [first, replay, replacement])
+        var config = URLSessionSessionLink.Configuration()
+        config.initialReconnectDelayNanoseconds = 1_000_000
+        let link = URLSessionSessionLink(configuration: config) { factory.make($0) }
+        let stream = try await link.eventStream()
+        let endpoint = try ApprovedEndpoint(host: "127.0.0.1", port: 9919)
+        let device = DeviceID("same-host"), token = CredentialHandle("test")
+        let opening = Task { try await link.connect(to: endpoint, deviceID: device, credential: token) }
+        try await waitForAuthentication(on: first)
+        await first.enqueue(.text(authenticationAck()))
+        _ = try await opening.value
+        _ = try await waitForReady(in: stream)
+        _ = try await link.send(.subscribe(reference: SessionReference("working"), size: GridSize(rows: 24, columns: 80)))
+        await first.fail()
+        try await waitForAuthentication(on: replay)
+        await replay.blockNextSend()
+        await replay.enqueue(.text(authenticationAck()))
+        for _ in 0..<200 where !(await replay.isSendBlocked()) { try await Task.sleep(for: .milliseconds(5)) }
+        let blocked = await replay.isSendBlocked()
+        XCTAssertTrue(blocked)
+        let replacing = Task { try await link.connect(to: endpoint, deviceID: device, credential: token) }
+        try await waitForAuthentication(on: replacement)
+        await replacement.enqueue(.text(authenticationAck()))
+        let current = try await replacing.value
+        while try await waitForReady(in: stream).epoch != current.connectionEpoch {}
+        let obsolete = expectation(description: "old replay cannot publish a new-epoch disconnect")
+        obsolete.isInverted = true
+        let consumer = Task {
+            if let envelope = try? await stream.next(), envelope.origin.connectionEpoch == current.connectionEpoch { obsolete.fulfill() }
+        }
+        await replay.releaseSend(throwing: SessionLinkFailure.transport("old replay stopped"))
+        await fulfillment(of: [obsolete], timeout: 0.25)
+        consumer.cancel()
+        _ = try await link.send(.list(requestID: 1))
+        await link.disconnect()
+    }
+
     func testStalledWriteTimesOutWithoutReplayingInputAndReconnects() async throws {
         var configuration = URLSessionSessionLink.Configuration()
         configuration.sendTimeoutNanoseconds = 40_000_000
@@ -54,6 +112,44 @@ final class URLSessionSessionLinkTests: XCTestCase {
         await stopping.value
         let event = try await stream.next()
         XCTAssertEqual(event?.event, .connectionChanged(.disconnected))
+    }
+
+    func testLateCloseCannotEraseReplacementConnectionEvents() async throws {
+        for disconnecting in [true, false] {
+            let first = MockWebSocket(), second = MockWebSocket()
+            let factory = MockWebSocketFactory(sockets: [first, second])
+            let link = URLSessionSessionLink(configuration: .init()) { factory.make($0) }
+            let events = try await link.eventStream()
+            let endpoint = try ApprovedEndpoint(host: "127.0.0.1", port: 9919)
+            let device = DeviceID("replacing")
+            let token = CredentialHandle("test")
+            let opening = Task { try await link.connect(to: endpoint, deviceID: device, credential: token) }
+            try await waitForAuthentication(on: first)
+            await first.enqueue(.text(authenticationAck()))
+            _ = try await opening.value
+            _ = try await waitForReady(in: events)
+
+            let closing = expectation(description: "previous socket is closing")
+            await first.blockClose { closing.fulfill() }
+            let obsolete = Task {
+                if disconnecting { await link.disconnect() }
+                else { _ = try? await link.connect(to: endpoint, deviceID: device, credential: token) }
+            }
+            await fulfillment(of: [closing], timeout: 2)
+            let replacement = Task { try await link.connect(to: endpoint, deviceID: device, credential: token) }
+            try await waitForAuthentication(on: second)
+            await second.enqueue(.text(authenticationAck()))
+            let current = try await replacement.value
+            await first.releaseClose()
+            await obsolete.value
+
+            // A fresh frame also makes a wrongly emptied mailbox return promptly instead of hanging.
+            let delta = BinaryFrame.delta(reference: try SessionReference("live"), ansi: Data("x".utf8))
+            await second.enqueue(.binary(try BinaryV1Codec().encodeBinaryFrame(delta)))
+            let firstNewEvent = try await events.next()
+            XCTAssertEqual(firstNewEvent?.event, .connectionChanged(.transportOpen(current.connectionEpoch)))
+            await link.disconnect()
+        }
     }
 
     func testDisconnectReleasesInFlightInputAndNewConnectionSender() async throws {
@@ -412,7 +508,7 @@ private actor MockWebSocket: WebSocketConnection {
     private var outgoing: [WebSocketMessage] = []
     private var pings = 0
     private var blockSend = false
-    private var blockedSend: CheckedContinuation<Void, Never>?
+    private var blockedSend: CheckedContinuation<Void, Error>?
 
     func start() async throws {}
 
@@ -420,13 +516,16 @@ private actor MockWebSocket: WebSocketConnection {
         outgoing.append(message)
         if blockSend {
             blockSend = false
-            await withCheckedContinuation { blockedSend = $0 }
+            try await withCheckedThrowingContinuation { blockedSend = $0 }
         }
     }
 
     func blockNextSend() { blockSend = true }
     func isSendBlocked() -> Bool { blockedSend != nil }
-    func releaseSend() { blockedSend?.resume(); blockedSend = nil }
+    func releaseSend(throwing error: Error? = nil) {
+        if let error { blockedSend?.resume(throwing: error) } else { blockedSend?.resume() }
+        blockedSend = nil
+    }
 
     func receive() async throws -> WebSocketMessage {
         if !incoming.isEmpty { return incoming.removeFirst() }
@@ -434,9 +533,31 @@ private actor MockWebSocket: WebSocketConnection {
         return try await withCheckedThrowingContinuation { receiver = $0 }
     }
 
-    func ping() async throws { pings += 1 }
+    private var pingCancelled: (@Sendable () -> Void)?
+    private var blockedPing: CheckedContinuation<Void, Never>?
+    func blockPing(onCancel: @escaping @Sendable () -> Void) { pingCancelled = onCancel }
+    func releasePing() { blockedPing?.resume(); blockedPing = nil }
+    func ping() async throws {
+        pings += 1
+        if let pingCancelled {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { blockedPing = $0 }
+            } onCancel: { pingCancelled() }
+        }
+    }
 
-    func close() async { fail() }
+    private var closeStarted: (@Sendable () -> Void)?
+    private var blockedClose: CheckedContinuation<Void, Never>?
+    func blockClose(_ started: @escaping @Sendable () -> Void) { closeStarted = started }
+    func releaseClose() { blockedClose?.resume(); blockedClose = nil }
+
+    func close() async {
+        if let started = closeStarted {
+            closeStarted = nil
+            await withCheckedContinuation { blockedClose = $0; started() }
+        }
+        fail()
+    }
 
     func enqueue(_ message: WebSocketMessage) {
         if let receiver {

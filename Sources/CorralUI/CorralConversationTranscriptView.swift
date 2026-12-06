@@ -450,20 +450,21 @@ final class CorralTranscriptTextView: NSTextView {
 /// Rendered Markdown is cached per row revision and theme; streaming re-renders only the changed row.
 @MainActor
 enum CorralTranscriptRender {
-    private static var cache: [String: [CorralMarkdown.Segment]] = [:]
+    private static var cache: [String: (signature: (UInt64, Int, Int), segments: [CorralMarkdown.Segment])] = [:]
     private static var order: [String] = []
 
     static func segments(for row: CorralConversationRow, style: CorralMarkdown.Style, variant: String) -> [CorralMarkdown.Segment] {
-        let key = "\(variant)\u{1F}\(row.id)\u{1F}\(row.revision)\u{1F}\(row.text.utf8.count)\u{1F}\(row.text.hashValue)"
-        if let hit = cache[key] { return hit }
+        let key = "\(variant)\u{1F}\(row.id)"
+        let signature = (row.revision, row.text.utf8.count, row.text.hashValue)
+        if let hit = cache[key], hit.signature == signature { return hit.segments }
         // Display bound only (the native body is untouched); matches Core's 200000-unit display clip.
         let limit = 200_000
         let source = row.text.utf16.count > limit
             ? String(row.text.utf16.prefix(limit)).map { $0 + "\n\n… 内容过长，此处仅显示前 \(limit) 个字符" } ?? row.text
             : row.text
         let rendered = CorralMarkdown.render(source, style: style)
-        cache[key] = rendered
-        order.append(key)
+        // Measuring and drawing share the current render; no reader needs past revisions of this row.
+        if cache.updateValue((signature, rendered), forKey: key) == nil { order.append(key) }
         if order.count > 400 { cache.removeValue(forKey: order.removeFirst()) }
         return rendered
     }

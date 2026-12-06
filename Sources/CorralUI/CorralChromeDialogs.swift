@@ -66,6 +66,11 @@ open class CorralDialogViewController: NSViewController {
     public init() { super.init(nibName: nil, bundle: nil) }
     public required init?(coder: NSCoder) { nil }
 
+    /// While any dialog covers `window`, it owns the keyboard: background workspace updates must not refocus panes.
+    public static func isPresented(over window: NSWindow?) -> Bool {
+        window?.contentView?.subviews.contains { $0 is CorralDialogOverlayView } == true
+    }
+
     public func present(over window: NSWindow? = NSApp.keyWindow) {
         guard let window, let container = window.contentView else { return }
         loadViewIfNeeded()
@@ -117,7 +122,12 @@ open class CorralDialogViewController: NSViewController {
     public func closeDialog() {
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor); self.eventMonitor = nil }
         overlayView?.removeFromSuperview(); overlayView = nil
-        if let previousView = previousFirstResponder as? NSView, previousView.window === presentedWindow { _ = presentedWindow?.makeFirstResponder(previousView) }
+        if let previousView = previousFirstResponder as? NSView, previousView.window === presentedWindow, !previousView.isHiddenOrHasHiddenAncestor {
+            _ = presentedWindow?.makeFirstResponder(previousView)
+        } else {
+            // The pane typed into before the dialog closed or left view meanwhile.
+            (presentedWindow as? CorralWindow)?.focusActivePane?()
+        }
         previousFirstResponder = nil; presentedWindow = nil
     }
 

@@ -186,16 +186,15 @@ public struct Attribute: Equatable, Hashable {
 /// additional parameter information in the OSC 8 scenario or to store binary blobs
 /// for images
 ///
-/// This is kept to 16 bits for now, so that we keep the CharData to less than 15 bytes
-/// it could in theory be changed to be 24 bits without much trouble
+/// Monotonic IDs keep released copies from ever referring to a later hyperlink.
 public struct TinyAtom {
-    var code: UInt16
+    var code: UInt32
     private static let lock = NSLock()
-    private static var map: [UInt16:Any] = [:]
-    private static var lastUsed: UInt16 = 0
+    private static var map: [UInt32:Any] = [:]
+    private static var lastUsed: UInt32 = 0
     static let empty = TinyAtom (code: 0)
    
-    private init(code: UInt16)
+    private init(code: UInt32)
     {
         self.code = code
     }
@@ -208,7 +207,7 @@ public struct TinyAtom {
         lock.lock()
         defer { lock.unlock() }
 
-        guard lastUsed < UInt16.max - 1 else {
+        guard lastUsed < UInt32.max else {
             return nil
         }
         lastUsed += 1
@@ -219,17 +218,17 @@ public struct TinyAtom {
     }
     
     public static func release(code: UInt16) {
-        release(codes: [code])
+        release(codes: [UInt32(code)])
     }
 
     /// Releases a caller-owned atom.
     ///
     /// After this call, ``target`` returns nil for this atom and for all copies of it.
     public func release() {
-        TinyAtom.release(code: code)
+        TinyAtom.release(codes: [code])
     }
 
-    static func release<S: Sequence>(codes: S) where S.Element == UInt16 {
+    static func release<S: Sequence>(codes: S) where S.Element == UInt32 {
         lock.lock()
         defer { lock.unlock() }
 
@@ -282,12 +281,12 @@ public struct CharData: CustomDebugStringConvertible {
     // Contains a rune, or a pointer into a Grapheme Cluster
     var code: Int32
     
-    ///Contains the number of columns used by the `Character` stored in this `CharData` on the screen.
-    public private(set) var width: Int8
-    
-    // This contains an assigned key
+    // Keep the two four-byte IDs adjacent so widening TinyAtom does not grow cell stride.
     var payload: TinyAtom
-    
+
+    /// The number of columns occupied by the character.
+    public private(set) var width: Int8
+
     // Kept in the byte that previously existed only for alignment, so OSC 133
     // semantic metadata does not increase the size of a terminal cell.
     private var semanticContentCode: UInt8

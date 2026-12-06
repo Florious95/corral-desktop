@@ -5,6 +5,8 @@ public final class CorralWindow: NSWindow {
     public static let minimumContentSize = NSSize(width: 480, height: 360)
     /// The terminal owns its special paste chord; all other keys follow AppKit's responder chain.
     public var onTerminalKeyDown: ((NSEvent) -> Bool)?
+    /// Gives the keyboard to the active pane when whatever held it before a dialog is gone or hidden.
+    public var focusActivePane: (() -> Void)?
 
     public override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, onTerminalKeyDown?(event) == true { return }
@@ -31,7 +33,7 @@ public final class CorralWindow: NSWindow {
         isMovable = false
         isMovableByWindowBackground = false
         isReleasedWhenClosed = false
-        backgroundColor = CorralAestheticTokens.surface0
+        backgroundColor = CorralAestheticTokens.canvas
         minSize = Self.minimumContentSize
         contentMinSize = Self.minimumContentSize
     }

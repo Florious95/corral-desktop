@@ -5,6 +5,24 @@ import XCTest
 
 @MainActor
 final class StatusIndicatorPulseLifecycleTests: XCTestCase {
+    func testHiddenWorkingIndicatorDropsItsInfiniteAnimationUntilRevealed() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 140, height: 100),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let container = try XCTUnwrap(window.contentView)
+        let indicator = CorralStatusIndicatorView(frame: NSRect(x: 0, y: 0, width: 8, height: 8))
+        container.addSubview(indicator)
+        let layer = try XCTUnwrap(indicator.layer)
+        indicator.status = .working
+        for host in [indicator as NSView, container] {
+            XCTAssertNotNil(layer.animation(forKey: "workingPulse"))
+            host.isHidden = true
+            indicator.refreshTheme()
+            XCTAssertNil(layer.animation(forKey: "workingPulse"), "hidden sidebar/header should submit no repeating animation")
+            host.isHidden = false
+            XCTAssertNotNil(layer.animation(forKey: "workingPulse"))
+        }
+    }
+
     func testWorkingPulsePersistsAcrossTransactionsAndStopsOnStatusChanges() async throws {
         let indicator = CorralStatusIndicatorView(frame: NSRect(x: 0, y: 0, width: 8, height: 8))
         let layer = try XCTUnwrap(indicator.layer)

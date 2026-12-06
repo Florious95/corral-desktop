@@ -62,6 +62,22 @@ final class ConversationMarkdownTests: XCTestCase {
                        "trailing punctuation is not part of a bare URL")
     }
 
+    func testStreamingRowReleasesSupersededRenderedMarkdownAndReusesCurrentRender() throws {
+        defer { CorralTranscriptRender.clear() }
+        func rendered(_ revision: UInt64, _ text: String) throws -> NSAttributedString {
+            let row = CorralConversationRow(id: "streaming-row", revision: revision, kind: .assistant, text: text, streaming: true)
+            let segments = CorralTranscriptRender.segments(for: row, style: style, variant: "assistant")
+            return try XCTUnwrap(segments.compactMap { if case let .text(value) = $0 { return value }; return nil }.first)
+        }
+        weak var previous: NSAttributedString?
+        try autoreleasepool { previous = try rendered(1, "partial") }
+        let latest = try rendered(2, "**complete**")
+        XCTAssertEqual(latest.string, "complete")
+        XCTAssertNil(previous, "an earlier streamed revision has no remaining reader")
+        XCTAssertTrue(try rendered(2, "**complete**") === latest, "measurement and drawing reuse the same result")
+        XCTAssertEqual(try rendered(2, "different source").string, "different source")
+    }
+
     func testFencedCodeIsASeparateSegmentAndHighlighterKeepsTextIntact() {
         let segments = CorralMarkdown.render("intro\n```swift\nlet x = \"s\" // c\n```\nafter", style: style)
         XCTAssertEqual(segments.count, 3)

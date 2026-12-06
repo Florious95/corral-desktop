@@ -1562,15 +1562,13 @@ open class Terminal {
 
     private func code (for char: Character) -> Int32
     {
-        // A single BMP scalar is its own code. Checked directly because
+        // Every Unicode scalar fits below CharData.maxRune. Checked directly because
         // Character.asciiValue compares against the "\r\n" grapheme with a
         // string comparison on every call.
         let scalars = char.unicodeScalars
         let first = scalars[scalars.startIndex].value
         if scalars.index(after: scalars.startIndex) == scalars.endIndex {
-            if first <= 0xFFFF {
-                return Int32(first)
-            }
+            return Int32(first)
         } else if first == 0x0D, char == "\r\n" {
             // Character.asciiValue maps the CR-LF grapheme to LF.
             return 10
@@ -2626,7 +2624,7 @@ open class Terminal {
     }
 
     private var activeHyperlink: ActiveHyperlink? = nil
-    private var payloadCodes = Set<UInt16>()
+    private var payloadCodes = Set<UInt32>()
 
     private func resolveActiveHyperlink() -> TinyAtom? {
         guard let activeHyperlink else {
@@ -6305,33 +6303,46 @@ open class Terminal {
      * available by scrolling.
      */
     public func garbageCollectPayload() {
-        if payloadCodes.isEmpty {
-            return
-        }
-        
-        // check all atoms used in both buffers
-        var used = Set<UInt16>()
-        if let activeHyperlink, case .resolved(let atom) = activeHyperlink {
-            used.insert(atom.code)
+        guard !payloadCodes.isEmpty else { return }
+        collectCellResources(includeCharacters: false)
+    }
+
+    private var nextCollectionSize = 2048
+    private var bytesSinceCollection = 0
+
+    /// For mirrors that keep no independent cell snapshots. Both screens and their
+    /// retained history remain roots; ordinary ASCII streams never trigger a scan.
+    public func collectUnusedCellResources(afterFeeding byteCount: Int) {
+        let count = indexToCharMap.count + payloadCodes.count
+        guard count >= 1024 else { return }
+        bytesSinceCollection += byteCount
+        guard count >= nextCollectionSize || bytesSinceCollection >= 4 * 1024 * 1024 else { return }
+        collectCellResources(includeCharacters: true)
+        nextCollectionSize = max(2048, (indexToCharMap.count + payloadCodes.count) * 2)
+        bytesSinceCollection = 0
+    }
+
+    private func collectCellResources(includeCharacters: Bool) {
+        var used = Set<UInt32>()
+        var characters = Set<Int32>()
+        if case .resolved(let atom) = activeHyperlink { used.insert(atom.code) }
+        func mark(_ cell: CharData) {
+            if cell.hasPayload { used.insert(cell.payload.code) }
+            if includeCharacters && cell.code > CharData.maxRune { characters.insert(cell.code) }
         }
         for buffer in [normalBuffer, altBuffer] {
-            // TODO use a better system than this ugly nest
-            for line in buffer.lines.getArray() {
-                if let array = line?.getData() {
-                    for data in array {
-                        let code = data.payload.code
-                        if code > 0 {
-                            used.insert(code)
-                        }
-                    }
-                }
-            }
+            let (lines, deferred) = buffer.lines.storedRows()
+            for case let line? in lines { line.forEachRetainedCell(mark) }
+            for case let row? in deferred { row.forEachSlice { $0.forEach(mark) } }
         }
-        
         let released = payloadCodes.subtracting(used)
         if !released.isEmpty {
             TinyAtom.release(codes: released)
             payloadCodes.subtract(released)
+        }
+        if includeCharacters && characters.count < indexToCharMap.count {
+            indexToCharMap = indexToCharMap.filter { characters.contains($0.key) }
+            charToIndexMap = charToIndexMap.filter { characters.contains($0.value) }
         }
     }
     
@@ -7383,7 +7394,7 @@ open class Terminal {
         return nil
     }
 
-    private func payloadCode(at position: Position, in buffer: Buffer) -> UInt16?
+    private func payloadCode(at position: Position, in buffer: Buffer) -> UInt32?
     {
         guard position.row >= 0 && position.row < buffer.lines.count else {
             return nil

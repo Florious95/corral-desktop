@@ -157,15 +157,16 @@ final class CorralAcceptanceDriver {
             let items = descendants(workspace.tabBar).filter { $0.accessibilityIdentifier() == "corral.tab" }
             guard items.indices.contains(index), let button = descendants(items[index]).first(where: { $0.accessibilityIdentifier() == "corral.tab.close" }) as? NSButton else { throw Failure.missingView }
             button.performClick(nil)
-        case "adapt":
-            // The real "适应当前窗口" item from the menu a right-click on this Pane opens.
+        case "adapt", "terminal-gui":
+            // The real "适应当前窗口" / "切换为 GUI 模式" item from the menu a right-click on this Pane opens.
+            let title = command["op"] as? String == "adapt" ? "适应当前窗口" : "切换为 GUI 模式"
             let view = try terminal(command)
             guard let window = view.window,
                   let event = NSEvent.mouseEvent(with: .rightMouseDown, location: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil),
                                                  modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
                   let menu = view.menu(for: event), // items only weakly reference their menu target
-                  let item = menu.items.first(where: { $0.title == "适应当前窗口" }), let action = item.action,
+                  let item = menu.items.first(where: { $0.title == title }), let action = item.action,
                   NSApp.sendAction(action, to: item.target, from: item) else { throw Failure.missingView }
             withExtendedLifetime(menu) {}
         case "terminal-click":
@@ -598,7 +599,7 @@ final class CorralAcceptanceDriver {
         return [
             "pid": ProcessInfo.processInfo.processIdentifier, "windowID": window.windowNumber,
             "windowFrame": rect(window.frame), "backingScale": window.backingScaleFactor,
-            "workspaceFrame": rect(workspace.frame), "sidebarFrame": rect(workspace.sidebar.frame),
+            "workspaceFrame": rect(workspace.frame), "sidebarFrame": rect(workspace.sidebarCard.frame),
             "stageFrame": rect(workspace.stageContainer.frame),
             "connected": coordinator.connected, "lastError": coordinator.lastConnectionError ?? "",
             "lastKeyDispatchTime": lastKeyDispatchTime,
@@ -609,6 +610,7 @@ final class CorralAcceptanceDriver {
             "workspace": try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)),
             "subscribed": coordinator.subscribedSessionIDs, "panes": panes, "conversations": conversationSnapshot(window: window),
             "previewUID": state.previewUID?.rawValue ?? "",
+            "previewBannerVisible": descendants(workspace).contains { $0.identifier?.rawValue == "corral.preview.banner" && !$0.isHiddenOrHasHiddenAncestor },
             "visibleSessionID": state.visibleSessionID?.rawValue ?? "",
             "agents": workspace.sidebar.agents.map { ["name": $0.name, "id": $0.sessionID?.rawValue ?? ""] },
             "stageSize": [workspace.stageContainer.bounds.width, workspace.stageContainer.bounds.height],

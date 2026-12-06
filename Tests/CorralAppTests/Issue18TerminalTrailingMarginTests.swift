@@ -15,12 +15,16 @@ final class Issue18TerminalTrailingMarginTests: XCTestCase {
         stage.update(root: .session(id), focusedSessionID: id, views: [id: view])
         stage.layoutSubtreeIfNeeded()
 
-        XCTAssertEqual(view.frame.maxX, stage.bounds.maxX, accuracy: 0.1,
-                       "The single terminal viewport should reach the stage's right edge")
+        XCTAssertEqual(view.frame.minX, stage.bounds.minX + CorralCardMetrics.terminalInsets.left, accuracy: 0.1)
+        XCTAssertEqual(view.frame.maxX, stage.bounds.maxX - CorralCardMetrics.terminalInsets.right, accuracy: 0.1,
+                       "The single terminal viewport keeps exactly its card's trailing padding")
+        XCTAssertEqual(view.frame.maxY, stage.bounds.maxY - CorralCardMetrics.terminalInsets.bottom, accuracy: 0.1,
+                       "The bottom-anchored grid keeps exactly its card's bottom padding")
+        XCTAssertGreaterThanOrEqual(view.frame.minY, stage.bounds.minY + CorralCardMetrics.terminalInsets.top)
         assertTightTrailingGap(in: view, scenario: "single pane")
     }
 
-    func testSplitPaneGridsKeepTrailingMarginsAsTightAsTheirFivePointLeadingInset() throws {
+    func testSplitPaneGridsKeepTrailingMarginsAsTightAsTheirCardPadding() throws {
         _ = NSApplication.shared
         let firstID = SessionID("issue18-split-first")
         let secondID = SessionID("issue18-split-second")
@@ -40,8 +44,8 @@ final class Issue18TerminalTrailingMarginTests: XCTestCase {
         let panes = SplitLayout.project(root, in: stage.bounds).panes
         for (id, view) in [(firstID, firstView), (secondID, secondView)] {
             let pane = try XCTUnwrap(panes.first { $0.sessionID == id })
-            let leadingInset = view.frame.minX - pane.frame.minX
-            XCTAssertEqual(leadingInset, CorralMVPWorkspaceView.terminalViewportLeadingInset, accuracy: 0.1)
+            XCTAssertEqual(view.frame.minX - pane.frame.minX, CorralCardMetrics.terminalInsets.left, accuracy: 0.1)
+            XCTAssertEqual(pane.frame.maxX - view.frame.maxX, CorralCardMetrics.terminalInsets.right, accuracy: 0.1)
             assertTightTrailingGap(in: view, scenario: "split pane \(id.rawValue)")
         }
     }

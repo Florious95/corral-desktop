@@ -127,8 +127,8 @@ public actor URLSessionSessionLink: SessionLinkProtocol {
         self.routes = approved
         self.deviceID = deviceID
         self.credential = credential
-        if let previousSocket { await previousSocket.close() }
         await eventMailbox.discardBufferedEvents()
+        if let previousSocket { await previousSocket.close() }
         guard currentLifecycle == lifecycle else { throw CancellationError() }
 
         do {
@@ -200,8 +200,8 @@ public actor URLSessionSessionLink: SessionLinkProtocol {
         failQueuedSends(SessionLinkFailure.disconnected)
         let previousSocket = socket
         socket = nil
-        if let previousSocket { await previousSocket.close() }
         await eventMailbox.discardBufferedEvents()
+        if let previousSocket { await previousSocket.close() }
         guard currentLifecycle == lifecycle else { return }
         await setState(.disconnected)
     }
@@ -554,18 +554,19 @@ public actor URLSessionSessionLink: SessionLinkProtocol {
     /// The pong or the deadline, whichever comes first. A ping on a dead route may never complete;
     /// it is left to unwind when `transportFailed` closes the socket.
     private static func ping(_ socket: any WebSocketConnection, within timeout: UInt64) async -> Error? {
-        let outcome = PingOutcome()
-        return await withCheckedContinuation { continuation in
-            outcome.continuation = continuation
-            Task {
-                do { try await socket.ping(); outcome.resolve(nil) }
-                catch { outcome.resolve(error) }
-            }
-            Task {
-                try? await Task.sleep(nanoseconds: timeout)
-                outcome.resolve(SessionLinkFailure.transport("Heartbeat timed out"))
-            }
+        let (result, outcome) = AsyncThrowingStream<Void, Error>.makeStream()
+        let deadline = Task {
+            do { try await Task.sleep(nanoseconds: timeout) } catch { return }
+            outcome.finish(throwing: SessionLinkFailure.transport("Heartbeat timed out"))
         }
+        let probe = Task {
+            do { try await socket.ping(); outcome.finish() }
+            catch { outcome.finish(throwing: error) }
+        }
+        defer { deadline.cancel(); probe.cancel() }
+        var iterator = result.makeAsyncIterator()
+        do { _ = try await iterator.next(); return nil }
+        catch { return error }
     }
 
     private func transportFailed(attempt: UInt64, error: Error) async {
@@ -584,12 +585,14 @@ public actor URLSessionSessionLink: SessionLinkProtocol {
         if let previousSocket { await previousSocket.close() }
         guard expectedLifecycle == lifecycle else { return }
         await setState(.disconnected)
+        guard expectedLifecycle == lifecycle else { return }
         await publish(.failed(failure))
-        guard !routes.isEmpty, credential != nil, reconnectTask == nil else { return }
+        guard expectedLifecycle == lifecycle, !routes.isEmpty, credential != nil, reconnectTask == nil else { return }
         reconnectTask = Task { [weak self] in await self?.reconnectLoop(lifecycle: expectedLifecycle) }
     }
 
     private func reconnectLoop(lifecycle expectedLifecycle: UInt64) async {
+        defer { if lifecycle == expectedLifecycle { reconnectTask = nil } }
         var delay = configuration.initialReconnectDelayNanoseconds
         while !Task.isCancelled, expectedLifecycle == lifecycle, !routes.isEmpty {
             do { try await Task.sleep(nanoseconds: delay) }
@@ -597,33 +600,26 @@ public actor URLSessionSessionLink: SessionLinkProtocol {
             guard expectedLifecycle == lifecycle, !routes.isEmpty else { break }
             do {
                 _ = try await establishConnection(lifecycle: expectedLifecycle, restoreSubscriptions: true)
-                reconnectTask = nil
                 return
-            } catch is CancellationError {
-                reconnectTask = nil
-                return
-            } catch let failure as SessionLinkFailure {
+            } catch {
+                guard lifecycle == expectedLifecycle, !Task.isCancelled, !(error is CancellationError) else { return }
+                let failure = sessionFailure(for: error)
                 if failure == .unauthorized {
                     await authenticationFailed(attempt: activeAttempt ?? 0)
-                    reconnectTask = nil
                     return
                 }
                 if case .protocolViolation = failure {
                     await protocolFailed(attempt: activeAttempt ?? 0, failure: failure)
-                    reconnectTask = nil
                     return
                 }
                 await setState(.disconnected)
+                guard lifecycle == expectedLifecycle else { return }
                 await publish(.failed(failure))
-            } catch {
-                await setState(.disconnected)
-                await publish(.failed(sessionFailure(for: error)))
             }
             let doubled = delay.multipliedReportingOverflow(by: 2)
             delay = min(doubled.overflow ? configuration.maximumReconnectDelayNanoseconds : doubled.partialValue,
                         configuration.maximumReconnectDelayNanoseconds)
         }
-        if lifecycle == expectedLifecycle { reconnectTask = nil }
     }
 
     private func authenticationFailed(attempt: UInt64) async {
@@ -761,19 +757,6 @@ private final class OpenedSocket: @unchecked Sendable {
     var socket: (any WebSocketConnection)? {
         get { lock.withLock { value } }
         set { lock.withLock { value = newValue } }
-    }
-}
-
-private final class PingOutcome: @unchecked Sendable {
-    private let lock = NSLock()
-    var continuation: CheckedContinuation<Error?, Never>?
-
-    func resolve(_ error: Error?) {
-        let pending: CheckedContinuation<Error?, Never>? = lock.withLock {
-            defer { continuation = nil }
-            return continuation
-        }
-        pending?.resume(returning: error)
     }
 }
 

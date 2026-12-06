@@ -35,7 +35,6 @@ final class TerminalSessionRegistry {
     func remove(_ key: SessionKey) -> CorralNativeTerminalView? {
         guard let view = views.removeValue(forKey: key) else { return nil }
         keysByView.removeValue(forKey: ObjectIdentifier(view))
-        view.finishRemoteANSI()
         view.terminalDelegate = nil
         view.setInputEnabled(false)
         view.removeFromSuperview()
@@ -50,7 +49,7 @@ final class NativeTerminalStageView: NSView {
     private var views: [SessionID: CorralNativeTerminalView] = [:]
     /// Structured panes share the same split projection; they never get a PTY grid or terminal input.
     private var conversationViews: [SessionID: CorralConversationPaneView] = [:]
-    /// Viewport chrome of managed agent panes; the pane's content (GUI or terminal) sits below it.
+    /// Viewport chrome of GUI panes; the structured view sits below it.
     private var headers: [SessionID: CorralViewportHeaderView] = [:]
     private var backgroundRoots: [WorkspaceLayoutNode] = []
     private var pendingBackgroundFrames: [SessionID: CGRect] = [:]
@@ -76,6 +75,7 @@ final class NativeTerminalStageView: NSView {
             self.headers[id] = header
             header.translatesAutoresizingMaskIntoConstraints = true
             header.isHidden = true
+            Self.clipToCard(header, corners: [.layerMinXMinYCorner, .layerMaxXMinYCorner])
             addSubview(header)
         }
         for id in self.headers.keys where headers[id] == nil {
@@ -87,6 +87,7 @@ final class NativeTerminalStageView: NSView {
             self.conversationViews[id] = view
             view.translatesAutoresizingMaskIntoConstraints = true
             view.isHidden = true
+            Self.clipToCard(view, corners: [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
             addSubview(view)
         }
         for id in self.conversationViews.keys where conversationViews[id] == nil {
@@ -136,13 +137,9 @@ final class NativeTerminalStageView: NSView {
         var backgroundFrames: [SessionID: CGRect] = [:]
         for root in backgroundRoots {
             let backgroundPanes = Array(SplitLayout.project(root, in: bounds).panes.prefix(maximumVisiblePanes))
-            let inset = backgroundPanes.count > 1 ? CorralMVPWorkspaceView.terminalViewportLeadingInset : 0
             for pane in backgroundPanes {
                 guard let view = views[pane.sessionID] else { continue }
-                let content = contentFrame(pane.frame, id: pane.sessionID)
-                backgroundFrames[pane.sessionID] = view.anchoredFrame(in: CGRect(
-                    x: content.minX + inset, y: content.minY,
-                    width: max(0, content.width - inset), height: content.height))
+                backgroundFrames[pane.sessionID] = view.anchoredFrame(in: terminalViewport(pane.frame, id: pane.sessionID))
             }
         }
         for (id, view) in views {
@@ -155,14 +152,7 @@ final class NativeTerminalStageView: NSView {
                 continue
             }
             pendingBackgroundFrames.removeValue(forKey: id)
-            let leadingInset = panes.count > 1 ? CorralMVPWorkspaceView.terminalViewportLeadingInset : 0
-            let content = contentFrame(pane.frame, id: id)
-            view.place(in: CGRect(
-                x: content.minX + leadingInset,
-                y: content.minY,
-                width: max(0, content.width - leadingInset),
-                height: content.height
-            ))
+            view.place(in: terminalViewport(pane.frame, id: id))
             view.isHidden = false
             view.setInputEnabled(id == focusedSessionID)
         }
@@ -183,14 +173,32 @@ final class NativeTerminalStageView: NSView {
         }
     }
 
-    /// Managed panes reserve the viewport header strip; every other pane keeps its full frame.
+    /// The grid sits inside its card's padding in every pane count; the visible and prewarm paths share it, so the
+    /// PTY size sent for a background Tab matches the size it shows with.
+    private func terminalViewport(_ pane: CGRect, id: SessionID) -> CGRect {
+        let content = contentFrame(pane, id: id), insets = CorralCardMetrics.terminalInsets
+        return CGRect(x: content.minX + insets.left, y: content.minY + insets.top,
+                      width: max(0, content.width - insets.left - insets.right),
+                      height: max(0, content.height - insets.top - insets.bottom))
+    }
+
+    /// GUI content fills its card, so the header takes the card's top corners and the conversation its bottom ones
+    /// (flipped layers: min-Y is the top).
+    private static func clipToCard(_ view: NSView, corners: CACornerMask) {
+        view.wantsLayer = true
+        view.layer?.cornerRadius = CorralCardMetrics.radius
+        view.layer?.maskedCorners = corners
+        view.layer?.masksToBounds = true
+    }
+
+    /// GUI panes reserve the viewport header strip; every terminal pane keeps its full frame.
     private func contentFrame(_ pane: CGRect, id: SessionID) -> CGRect {
         guard headerSessionIDs.contains(id) else { return pane }
         let header = min(pane.height, CorralViewportHeaderView.height)
         return CGRect(x: pane.minX, y: pane.minY + header, width: pane.width, height: max(0, pane.height - header))
     }
 
-    /// All managed sessions, including those in background Tabs whose terminals are prewarmed at final size.
+    /// Sessions whose pane reserves the header strip.
     private(set) var headerSessionIDs = Set<SessionID>()
 
     private func layoutOneBackgroundViewport() {

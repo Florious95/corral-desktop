@@ -31,6 +31,17 @@ struct DeferredReflowRow {
     fileprivate let isWrapped: Bool
     var columns: Int { paragraph.columns }
     func materialize() -> BufferLine { BufferLine.materializeDeferredRow(self) }
+
+    func forEachSlice(_ body: (UnsafeBufferPointer<CharData>) -> Void) {
+        var index = sourceIndex, column = sourceColumn, remaining = length
+        while remaining > 0 {
+            let count = min(remaining, paragraph.sourceLengths[index] - column)
+            body(UnsafeBufferPointer(start: paragraph.cells[index].0.baseAddress!.advanced(by: column), count: count))
+            remaining -= count
+            column += count
+            if column == paragraph.sourceLengths[index] { index += 1; column = 0 }
+        }
+    }
 }
 
 /// BufferLines represents a single line of text displayed on the terminal
@@ -178,7 +189,7 @@ public final class BufferLine: CustomDebugStringConvertible {
 
     static func materializeDeferredRow(_ row: DeferredReflowRow) -> BufferLine {
         let paragraph = row.paragraph
-        var sourceIndex = row.sourceIndex, sourceColumn = row.sourceColumn
+        let sourceIndex = row.sourceIndex, sourceColumn = row.sourceColumn
         let line: BufferLine
         if row.length == paragraph.columns && sourceColumn + row.length <= paragraph.sourceLengths[sourceIndex] {
             let cells = paragraph.cells[sourceIndex]
@@ -186,13 +197,10 @@ public final class BufferLine: CustomDebugStringConvertible {
                               owner: cells.1, fill: CharData.Null, bidiState: paragraph.bidiState)
         } else {
             line = BufferLine(cols: paragraph.columns, fillData: CharData.Null, isWrapped: true, bidiState: paragraph.bidiState)
-            var remaining = row.length, destinationColumn = 0
-            while remaining > 0 {
-                let count = min(remaining, paragraph.sourceLengths[sourceIndex] - sourceColumn)
-                line.data.baseAddress!.advanced(by: destinationColumn).update(
-                    from: paragraph.cells[sourceIndex].0.baseAddress!.advanced(by: sourceColumn), count: count)
-                remaining -= count; sourceColumn += count; destinationColumn += count
-                if sourceColumn == paragraph.sourceLengths[sourceIndex] { sourceIndex += 1; sourceColumn = 0 }
+            var destinationColumn = 0
+            row.forEachSlice { slice in
+                line.data.baseAddress!.advanced(by: destinationColumn).update(from: slice.baseAddress!, count: slice.count)
+                destinationColumn += slice.count
             }
         }
         line.isWrapped = row.isWrapped
@@ -205,6 +213,11 @@ public final class BufferLine: CustomDebugStringConvertible {
         get {
             return dataSize
         }
+    }
+
+    func forEachRetainedCell(_ body: (CharData) -> Void) {
+        body(fillCharacter)
+        for index in 0..<dataSize { body(data[index]) }
     }
 
     public func getData() -> [CharData] {

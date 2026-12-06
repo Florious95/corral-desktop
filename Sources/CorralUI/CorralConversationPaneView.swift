@@ -242,8 +242,8 @@ public struct CorralViewportHeaderState: Equatable, Sendable {
     }
 }
 
-/// 40pt viewport header for managed agent panes in either presentation: provider, native session title,
-/// model, authoritative run state or a switch notice, and the GUI/terminal segmented switcher.
+/// 40pt viewport header of a GUI-presented agent pane: provider, native session title, model,
+/// authoritative run state or a switch notice, and the GUI/terminal segmented switcher. Terminal panes have none.
 @MainActor
 public final class CorralViewportHeaderView: NSView, NSTextFieldDelegate {
     public static let height: CGFloat = 40

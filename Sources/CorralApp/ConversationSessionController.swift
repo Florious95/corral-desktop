@@ -130,6 +130,12 @@ final class ConversationSessionController {
     var onPresentationChange: () -> Void = {}
     /// Busy native work needs explicit consent before a forced switch; nil answer means cancelled.
     var onConsentNeeded: (CorralViewportHeaderState.Mode) -> Void = { _ in }
+    /// The host's live activity for this session (the sidebar's Working state). A terminal pane's control
+    /// lane keeps no run state of its own; only a plain stream also projects one.
+    var hostWorking: () -> Bool = { false }
+    private var working: Bool { hostWorking() || (!windowed && liveState?.running == true) }
+    /// A GUI switch awaiting busy consent is only an intent: no event may select the GUI for it.
+    private var guiSwitchApproved: Bool { modeSwitch?.target == .gui && modeSwitch?.awaitingConsent == false }
 
     private var buffered: [ConversationUpdate] = []
     private var olderState: CorralConversationPaneState.Older = .complete
@@ -221,8 +227,6 @@ final class ConversationSessionController {
     var presentsConversation: Bool { guiSelected && !unavailable && nativeMode == .rpc }
     /// The native session this pane shows: the windowed ready's, or Pi's own `get_state` on a plain stream.
     var sessionID: String? { ready?.sessionID ?? (windowed ? nil : nativeState.sessionID) }
-    /// Managed panes (and panes still being identified) carry the viewport header in either presentation.
-    var presentsHeader: Bool { !unavailable }
 
     func start() {
         inputRetired = false
@@ -294,9 +298,6 @@ final class ConversationSessionController {
         operations.stop()
         invalidateInput()
         closeUsage()
-        let reference = key.reference
-        let send = self.send
-        Task { @MainActor in try? await send(.conversationUnsubscribe(reference: reference)) }
     }
 
     // MARK: Wire events
@@ -319,7 +320,7 @@ final class ConversationSessionController {
         controlProbeAttempted = false
         nativeMode = value.mode == "tui" ? .tui : .rpc
         if nativeMode == .tui { guiSelected = false }
-        if modeSwitch?.target == .gui {
+        if guiSwitchApproved {
             guiSelected = nativeMode == .rpc
             finishSwitch(notice: nil)
         }
@@ -373,7 +374,7 @@ final class ConversationSessionController {
                 publish()
                 return
             }
-            if modeSwitch?.target == .gui { guiSelected = true }
+            if guiSwitchApproved { guiSelected = true }
             // An RPC worker does not imply that this client selected its GUI.
             if guiSelected { subscribe(.windowed) }
             publish()
@@ -383,7 +384,7 @@ final class ConversationSessionController {
         guiSelected = false
         if let pending = modeSwitch {
             if pending.target == .tui { finishSwitch(notice: nil) }
-            else if pending.commandID == nil { sendSwitch() }
+            else if pending.commandID == nil, !pending.awaitingConsent { sendSwitch() }
         }
         publish()
         onPresentationChange()
@@ -404,7 +405,7 @@ final class ConversationSessionController {
         let confirmed: NativeMode = mode == "tui" ? .tui : .rpc
         nativeMode = confirmed
         if confirmed == .tui { guiSelected = false }
-        else if modeSwitch?.target == .gui { guiSelected = true }
+        else if guiSwitchApproved { guiSelected = true }
         phase = .ready
         liveState = ConversationLiveState(running: running, queued: projection.queued, mode: mode)
         if let target = modeSwitch?.target, modeSwitch?.awaitingConsent == false, (target == .tui) == (confirmed == .tui) { finishSwitch(notice: nil) }
@@ -576,29 +577,47 @@ final class ConversationSessionController {
         }
         let current: CorralViewportHeaderState.Mode = presentsConversation ? .gui : .tui
         guard target != current else { return }
-        if target == .gui, nativeMode == .rpc {
-            guiSelected = true
-            if windowed, lane == .control { subscribe(.windowed) }
+        // An RPC worker already feeds the GUI: selecting it changes only this pane's view and restarts nothing.
+        let viewOnly = target == .gui && nativeMode == .rpc
+        if !viewOnly {
+            // Each direction needs its own attached lane; otherwise nothing is written. A plain stream serves both.
+            let attached = !windowed || target == .gui ? (lane == .control && phase == .ready) : (lane == .windowed && transcript != nil)
+            guard attached else {
+                showNotice("会话尚未就绪，请稍后再切换", tone: .warning)
+                return
+            }
+            operations.close()
+            closeUsage()
+            notice = nil
+        }
+        // Busy work never leaves the terminal for the GUI before the user explicitly agrees; the host's own
+        // busy refusal of an unforced switch stays the second barrier.
+        if target == .gui, working {
+            modeSwitch = ModeSwitch(target: target, force: false, awaitingConsent: true)
             publish()
-            onPresentationChange()
+            onConsentNeeded(target)
             return
         }
-        // Each direction needs its own attached lane; otherwise nothing is written. A plain stream serves both.
-        let attached = !windowed || target == .gui ? (lane == .control && phase == .ready) : (lane == .windowed && transcript != nil)
-        guard attached else {
-            showNotice("会话尚未就绪，请稍后再切换", tone: .warning)
-            return
-        }
-        operations.close()
-        closeUsage()
-        notice = nil
+        if viewOnly { return selectGUI() }
         modeSwitch = ModeSwitch(target: target, force: false)
         sendSwitch()
     }
 
-    /// Busy consent: the user explicitly agreed to stop the running native task for this switch.
+    private func selectGUI() {
+        guiSelected = true
+        if windowed, lane == .control { subscribe(.windowed) }
+        publish()
+        onPresentationChange()
+    }
+
+    /// Busy consent: the user explicitly agreed to this switch. An RPC worker's GUI is only selected;
+    /// any other switch is forced, stopping the running native task.
     func confirmSwitch() {
         guard var pending = modeSwitch, pending.awaitingConsent else { return }
+        if pending.target == .gui, nativeMode == .rpc {
+            finishSwitch(notice: nil)
+            return selectGUI()
+        }
         pending.awaitingConsent = false
         pending.force = true
         pending.commandID = nil
@@ -681,13 +700,13 @@ final class ConversationSessionController {
         if confirmed != nativeMode { invalidateControls(); closeUsage(); invalidateInput(); operations.invalidate("显示模式已改变，操作结果未确认") }
         nativeMode = confirmed
         if confirmed == .tui { guiSelected = false }
-        else if modeSwitch?.target == .gui { guiSelected = true }
+        else if guiSwitchApproved { guiSelected = true }
         if guiSelected, confirmed == .rpc, lane == .control, windowed {
             // Only an explicit local GUI choice may attach the structured view.
             subscribe(.windowed)
         } else if confirmed == .tui, modeSwitch?.target == .tui {
             finishSwitch(notice: nil)
-        } else if !windowed, confirmed == .rpc, modeSwitch?.target == .gui {
+        } else if !windowed, confirmed == .rpc, guiSwitchApproved {
             finishSwitch(notice: nil)
         }
         publish()

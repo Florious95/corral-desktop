@@ -52,8 +52,8 @@ final class MVPWorkspaceViewTests: XCTestCase {
         let selectedRow = try XCTUnwrap(table.rowView(atRow: 0, makeIfNecessary: true) as? CorralSidebarRowView)
         XCTAssertTrue(selectedRow.isAgentRow)
         XCTAssertTrue(selectedRow.isSelected)
-        XCTAssertEqual(selectedRow.backgroundRect, NSRect(x: 12, y: 2, width: 256, height: 30))
-        XCTAssertEqual(selectedRow.backgroundRadius, 6)
+        XCTAssertEqual(selectedRow.backgroundRect, NSRect(x: 8, y: 2, width: 264, height: 30))
+        XCTAssertEqual(selectedRow.backgroundRadius, 7)
         XCTAssertNotNil(selectedRow.fillColor)
 
         let noProviderCell = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? CorralSidebarCellView)

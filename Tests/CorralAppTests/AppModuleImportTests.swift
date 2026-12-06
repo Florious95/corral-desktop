@@ -318,13 +318,44 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
     func testTerminalColorsAndANSIPaletteFollowDarkLightPreferenceTransitions() async throws {
         let (coordinator, _, refs) = try await interactionFixture()
         defer { coordinator.windowController.window?.close() }
-        let terminal = try XCTUnwrap(coordinator.terminalView(for: refs[0])).getTerminal()
+        let target = try XCTUnwrap(coordinator.workspaceState.visibleSessionID)
+        let device = try XCTUnwrap(coordinator.activeTerminalSessionKey?.deviceID)
+        await coordinator.splitWorkspacePane(SessionKey(deviceID: device, reference: refs[1]), target: target, edge: .right)
+        let panes = try refs.prefix(2).map { try XCTUnwrap(coordinator.terminalView(for: $0)) }
+        let terminal = panes[0].getTerminal()
         let rgb: (SwiftTerm.Color) -> [UInt16] = { [$0.red, $0.green, $0.blue] }
 
         try await coordinator.updateUserPreferences(UserPreferences(theme: .dark))
         let dark = (foreground: rgb(terminal.foregroundColor), background: rgb(terminal.backgroundColor), palette: rgb(terminal.ansiColors[7]))
         try await coordinator.updateUserPreferences(UserPreferences(theme: .light))
         let light = (foreground: rgb(terminal.foregroundColor), background: rgb(terminal.backgroundColor), palette: rgb(terminal.ansiColors[7]))
+
+        terminal.feed(buffer: Array("\u{1b}]4;7;rgb:12/34/56\u{7}".utf8)[...])
+        let programPalette = rgb(terminal.ansiColors[7])
+        XCTAssertNotEqual(programPalette, light.palette, "the running terminal program changed its own palette")
+        var unrelated = coordinator.userPreferences
+        unrelated.followDirectory.toggle()
+        try await coordinator.updateUserPreferences(unrelated)
+        XCTAssertEqual(rgb(terminal.ansiColors[7]), programPalette, "a non-theme preference must not reinstall the palette")
+
+        let lightRed = rgb(terminal.ansiColors[1])
+        for pane in panes { pane.feedRemoteANSI(Array("\u{1b}]4;1;rgb:12/34/56\u{7}".utf8)[...]) }
+        let programmed: [UInt16] = [0x1212, 0x3434, 0x5656]
+        coordinator.workspaceView.onSettings?()
+        let content = try XCTUnwrap(coordinator.windowController.window?.contentView)
+        let button = try XCTUnwrap(descendants(of: content).first {
+            $0.accessibilityIdentifier() == "corral.settings.font.Courier New"
+        } as? NSButton)
+        for pane in panes { XCTAssertEqual(rgb(pane.getTerminal().ansiColors[1]), programmed) }
+        button.performClick(nil)
+        let changed = await waitUntil { coordinator.userPreferences.fontFamily == "Courier New" }
+        XCTAssertTrue(changed)
+        for pane in panes {
+            XCTAssertEqual(pane.font.familyName, "Courier New")
+            XCTAssertEqual(rgb(pane.getTerminal().ansiColors[1]), programmed, "font-only changes must preserve the running terminal program's palette")
+            pane.feedRemoteANSI(Array("\u{1b}]104;1\u{7}".utf8)[...])
+            XCTAssertEqual(rgb(pane.getTerminal().ansiColors[1]), lightRed, "explicit palette reset still uses the installed theme")
+        }
 
         XCTAssertNotEqual(light.background, dark.background, "light appearance must change the terminal background")
         XCTAssertNotEqual(light.foreground, dark.foreground, "light appearance must change the terminal foreground")
@@ -1155,6 +1186,84 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
         await coordinator.stop()
     }
 
+    func testManagedTerminalPreviewHasNoPaneHeaderOrPreviewChromeAndGUIRoundTripRestoresIt() async throws {
+        let link = RecordingSessionLink()
+        let coordinator = try await makeCoordinator(link: link, atlas: .shared, environment: [
+            "CORRAL_NATIVE_ENDPOINT": "ws://127.0.0.1:9927/ws",
+            "CORRAL_NATIVE_TOKEN": "fixture-only-token",
+            "CORRAL_NATIVE_TEST_MODE": "1",
+            "CORRAL_NATIVE_BACKGROUND": "1"
+        ])
+        let window = try XCTUnwrap(coordinator.windowController.window)
+        window.orderBack(nil)
+        await coordinator.start()
+        try await link.emit(.control(.authAck(ok: false, reason: "awaiting-capability-probe")))
+        let probed = await waitUntil { coordinator.lastConnectionError == "awaiting-capability-probe" }
+        XCTAssertTrue(probed)
+        try await link.emit(.control(.authAck(ok: true, reason: nil, capabilities: [ConversationCapability.conversation, ConversationCapability.window])))
+        let acknowledged = await waitUntil { coordinator.lastConnectionError == nil }
+        XCTAssertTrue(acknowledged)
+        let listSent = await waitUntil { await link.commands().contains { if case .list = $0 { true } else { false } } }
+        XCTAssertTrue(listSent)
+
+        let pi = try SessionReference("managed-pi")
+        let records = [
+            WireSessionRecord(reference: try SessionReference("plain-shell"), name: "plain-shell", workingDirectory: "/fixture", state: .idle, rows: 24, columns: 80),
+            WireSessionRecord(reference: pi, name: "managed-pi", workingDirectory: "/fixture", state: .idle, rows: 24, columns: 80, provider: "pi", activity: "idle", health: "normal", conversation: true)
+        ]
+        try await link.emit(.control(.listing(SessionListing(requestID: 1, sequence: 1, workspaces: [
+            WorkspaceRecord(workingDirectory: "/fixture", sessionCount: records.count, aggregateState: .idle, sessions: records)
+        ]))))
+        let listed = await waitUntil { coordinator.workspaceView.sidebar.agents.contains { $0.name == "managed-pi" } }
+        XCTAssertTrue(listed)
+        let piSessionID = try XCTUnwrap(coordinator.workspaceView.sidebar.agents.first { $0.name == "managed-pi" }?.sessionID)
+        coordinator.workspaceView.onSelectAgent?(piSessionID, .singleClick)
+        let previewed = await waitUntil {
+            coordinator.workspaceState.previewUID == piSessionID && coordinator.terminalView(for: pi) != nil
+                && coordinator.conversationControllers.contains { $0.key.reference == pi }
+        }
+        XCTAssertTrue(previewed)
+        let controller = try XCTUnwrap(coordinator.conversationControllers.first { $0.key.reference == pi })
+        try await link.emit(.control(.conversationControlReady(reference: pi, mode: "tui", running: false)))
+        let managed = await waitUntil { controller.headerState().canSwitch == true }
+        XCTAssertTrue(managed, "a ready managed Pi is GUI-capable")
+        let banner = try XCTUnwrap(descendants(of: coordinator.workspaceView).first { $0.identifier?.rawValue == "corral.preview.banner" })
+
+        func assertTerminalOwnsThePane(_ scenario: String) throws {
+            let terminal = try XCTUnwrap(coordinator.terminalView(for: pi), scenario)
+            let stage = try XCTUnwrap(terminal.superview as? NativeTerminalStageView, scenario)
+            XCTAssertFalse(controller.presentsConversation, scenario)
+            XCTAssertNil(controller.header.superview, "\(scenario): a terminal pane mounts no header row")
+            XCTAssertFalse(stage.headerSessionIDs.contains(piSessionID), "\(scenario): no header strip is reserved")
+            XCTAssertTrue(banner.isHidden, "\(scenario): a terminal preview shows no preview chrome")
+            XCTAssertEqual(coordinator.workspaceState.previewUID, piSessionID, "\(scenario): the preview itself is kept")
+        }
+        try assertTerminalOwnsThePane("managed TUI preview")
+
+        // The pane's own right-click entry, confirmed by the worker.
+        let terminal = try XCTUnwrap(coordinator.terminalView(for: pi))
+        let stage = try XCTUnwrap(terminal.superview as? NativeTerminalStageView)
+        let switchToGUI = try XCTUnwrap(terminal.workspaceContextMenuActions?()?.onSwitchToGUI)
+        switchToGUI()
+        let workerMode: (String) throws -> SessionEvent = { mode in
+            .control(.conversationEvent(ConversationEvent(reference: pi, viewID: nil, sourceEpoch: nil,
+                                                          event: try JSONSerialization.data(withJSONObject: ["type": "worker_mode", "mode": mode]))))
+        }
+        try await link.emit(try workerMode("rpc"))
+        let gui = await waitUntil { controller.presentsConversation && controller.header.superview === stage }
+        XCTAssertTrue(gui, "GUI mounts its header")
+        XCTAssertTrue(stage.headerSessionIDs.contains(piSessionID))
+        XCTAssertEqual(controller.pane.frame.minY, CorralViewportHeaderView.height, accuracy: 0.5, "GUI content sits below its header")
+        XCTAssertFalse(banner.isHidden, "a GUI preview keeps its exit control")
+
+        try await link.emit(try workerMode("tui"))
+        let back = await waitUntil { !controller.presentsConversation && coordinator.terminalView(for: pi)?.superview === stage }
+        XCTAssertTrue(back)
+        try assertTerminalOwnsThePane("after returning from GUI")
+        await coordinator.stop()
+        window.close()
+    }
+
     func testInitialListingAutomaticallyOpensAndRendersFirstSession() async throws {
         let link = RecordingSessionLink()
         let coordinator = try await makeCoordinator(link: link, atlas: .shared, environment: [
@@ -1360,15 +1469,17 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
         let rendered = await waitUntil { self.visibleText(in: terminalView).contains("COLD-START-CONTENT") }
         XCTAssertTrue(rendered, "the restored session snapshot must mount and render in its SwiftTerm view")
 
-        // The stored light theme reaches the terminal stage and the terminal itself at launch, without a Settings round trip.
+        // The stored light theme reaches the stage canvas, the session cards and the terminal itself at launch,
+        // without a Settings round trip. The shared terminal stage is clear so the cards beneath it show.
         func rgb(_ color: NSColor?) -> [Int] {
             guard let color = color?.usingColorSpace(.deviceRGB) else { return [] }
             return [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
         }
         let light = [251, 250, 248]
-        XCTAssertEqual(rgb(coordinator.workspaceView.stageContainer.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))), light)
+        XCTAssertEqual(rgb(coordinator.workspaceView.stageContainer.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))), [236, 234, 229])
+        XCTAssertEqual(rgb(coordinator.workspaceView.stageContainer.splitView.backdrop.fillColor), light)
         let stageHost = try XCTUnwrap(coordinator.workspaceView.stageContainer.subviews.first { $0 is NativeTerminalStageView })
-        XCTAssertEqual(rgb(stageHost.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))), light)
+        XCTAssertNil(stageHost.layer?.backgroundColor)
         XCTAssertEqual(coordinator.workspaceView.stageContainer.appearance?.name, .aqua)
         XCTAssertEqual(stageHost.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]), .aqua)
         XCTAssertEqual(rgb(terminalView.nativeBackgroundColor), light)
@@ -2186,6 +2297,12 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
 
     func testAbandonedPreviewReleasesSubscriptionAndIgnoresLateReceipt() async throws {
         let (coordinator, link, refs) = try await interactionFixture()
+        try await link.emit(.control(.authAck(ok: true, reason: nil, capabilities: [ConversationCapability.conversation, ConversationCapability.window])))
+        let records = refs.map { WireSessionRecord(reference: $0, name: $0.rawValue, workingDirectory: "/fixture",
+            state: .idle, rows: 24, columns: 80, conversation: $0 == refs[1]) }
+        try await link.emit(.control(.listing(SessionListing(requestID: 1, sequence: 2, workspaces: [
+            WorkspaceRecord(workingDirectory: "/fixture", sessionCount: records.count, aggregateState: .idle, sessions: records)
+        ]))))
         let window = try XCTUnwrap(coordinator.windowController.window)
         let host = try XCTUnwrap(coordinator.terminalView(for: refs[0]))
         let agents = coordinator.workspaceView.sidebar.agents
@@ -2195,12 +2312,16 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
         let pending = await waitUntil { await link.isSubscribeSuspended(for: refs[1]) }
         XCTAssertTrue(pending)
         let abandoned = try XCTUnwrap(coordinator.terminalView(for: refs[1]))
+        let subscribedControl = await waitUntil { await link.commands().contains(.conversationSubscribeControl(reference: refs[1])) }
+        XCTAssertTrue(subscribedControl)
         coordinator.workspaceView.previewExitButton.performClick(nil)
         let removed = await waitUntil { coordinator.terminalView(for: refs[1]) == nil }
         XCTAssertTrue(removed)
         await link.releaseSuspendedSubscribe()
         let released = await waitUntil { await link.commands().contains(.unsubscribe(reference: refs[1])) }
         XCTAssertTrue(released, "release follows the in-flight subscribe in the single writer's order")
+        let releasedControl = await waitUntil { await link.commands().contains(.conversationUnsubscribe(reference: refs[1])) }
+        XCTAssertTrue(releasedControl, "the conversation lane must unsubscribe even if nobody retains its closed controller")
         try await link.emit(.frame(.snapshot(reference: refs[1], ansi: Data("STALE PREVIEW".utf8))))
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertNil(coordinator.terminalView(for: refs[1]))
@@ -2218,6 +2339,38 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
         XCTAssertFalse(visibleText(in: current).contains("STALE PREVIEW"))
         await coordinator.stop()
         window.close()
+    }
+
+    func testClosingTwelveSessionsReleasesTheirViewsEnginesAndBufferLines() async throws {
+        let (coordinator, _, refs) = try await interactionFixture(sessionCount: 12)
+        defer { coordinator.windowController.window?.close() }
+        let device = try XCTUnwrap(coordinator.activeTerminalSessionKey?.deviceID)
+        let views = NSHashTable<CorralNativeTerminalView>.weakObjects()
+        let engines = NSHashTable<SwiftTerm.Terminal>.weakObjects()
+        let lines = NSHashTable<SwiftTerm.BufferLine>.weakObjects()
+        for ref in refs {
+            await coordinator.openSession(SessionKey(deviceID: device, reference: ref), gesture: .doubleClick)
+        }
+        let subscribed = await waitUntil { Set(coordinator.subscribedSessionIDs) == Set(refs.map(\.rawValue)) }
+        XCTAssertTrue(subscribed)
+        // Capture in one main-actor turn, after subscribe snapshots replace initial lines.
+        let scroll = Array(String(repeating: "retained scrollback\r\n", count: 120).utf8)
+        for ref in refs {
+            let view = try XCTUnwrap(coordinator.terminalView(for: ref))
+            view.feedRemoteANSI(scroll[...])
+            let terminal = view.getTerminal()
+            XCTAssertGreaterThan(terminal.buffer.lines.count, terminal.rows)
+            views.add(view)
+            engines.add(terminal)
+            lines.add(terminal.buffer.lines[0])
+        }
+        XCTAssertEqual(views.allObjects.count, 12)
+        XCTAssertEqual(engines.allObjects.count, 12)
+        XCTAssertEqual(lines.allObjects.count, 12)
+        for id in coordinator.workspaceState.tabs.map(\.id) { await coordinator.closeWorkspaceTab(id: id) }
+        let released = await waitUntil { views.allObjects.isEmpty && engines.allObjects.isEmpty && lines.allObjects.isEmpty }
+        XCTAssertTrue(released, "still alive: views=\(views.allObjects.count) engines=\(engines.allObjects.count) lines=\(lines.allObjects.count)")
+        await coordinator.stop()
     }
 
     func testIssue26FirstFiveSecondsAfterActivatingLargeBackgroundScrollbackStayResponsive() async throws {
@@ -2638,7 +2791,7 @@ final class CorralApplicationCoordinatorTests: XCTestCase {
             }
         }
         let committed = await waitUntil(timeout: .seconds(1)) {
-            overlay.projection.panes.first?.frame.width == initialWidth + 90 && overlay.activeDividerPath == nil
+            overlay.projection.panes.first?.frame.width == initialWidth + 90 && overlay.dividerHandleState == .hover
         }
         XCTAssertTrue(committed)
         let resized = await waitUntil(timeout: .seconds(1)) {

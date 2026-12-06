@@ -15,8 +15,7 @@ final class Issue11ContextMenuActionsTests: XCTestCase {
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
             context: nil, eventNumber: 1, clickCount: 1, pressure: 1
         ))
-        let menu = try XCTUnwrap(view.menu(for: event) as? CorralTerminalContextMenu)
-        XCTAssertFalse(menu.items.contains { ["收藏", "取消收藏", "关闭此分屏", "适应当前窗口"].contains($0.title) })
+        XCTAssertNil(view.menu(for: event), "without a live pane there is nothing to offer")
     }
 
     func testWindowCoordinateAtLeftPaneEdgeKeepsWorkspaceActions() async throws {

@@ -169,6 +169,24 @@ final class ConversationPlainStreamTests: XCTestCase {
         controller.stop()
     }
 
+    func testARunningStreamAsksForConsentBeforeItsGUIIsShown() async throws {
+        let controller = makeController()
+        var consent: [CorralViewportHeaderState.Mode] = []
+        controller.onConsentNeeded = { consent.append($0) }
+        controller.start()
+        controller.handleControlReady(mode: "rpc", running: true, stream: "s1", reset: true)
+        controller.requestSwitch(to: .gui)
+        XCTAssertEqual(consent, [.gui], "the stream's own run state is enough to ask")
+        controller.handleEvent(record(1, ["type": "worker_mode", "mode": "rpc"]))
+        XCTAssertFalse(controller.presentsConversation)
+        controller.confirmSwitch()
+        await settle()
+        XCTAssertTrue(controller.presentsConversation)
+        XCTAssertTrue(commands("switch_mode").isEmpty)
+        XCTAssertEqual(streamSubscribes.count, 1)
+        controller.stop()
+    }
+
     func testEveryActionIsOfferedAndAHostRefusalIsShownInThatActionsUI() async throws {
         let controller = makeController()
         controller.start()

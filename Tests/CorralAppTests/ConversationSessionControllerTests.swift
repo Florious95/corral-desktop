@@ -51,7 +51,7 @@ final class ConversationSessionControllerTests: XCTestCase {
     func testExplicitGUISelectionOfRPCWorkerDoesNotRestartIt() async {
         let controller = makeController()
         controller.start()
-        controller.handleControlReady(mode: "rpc", running: true)
+        controller.handleControlReady(mode: "rpc", running: false)
         XCTAssertFalse(controller.presentsConversation)
         XCTAssertTrue(controller.performAction(.terminal))
         await settle()
@@ -64,6 +64,78 @@ final class ConversationSessionControllerTests: XCTestCase {
         await settle()
         XCTAssertFalse(controller.presentsConversation, "An external mode change must not reauthorize the GUI")
         XCTAssertEqual(subscribes, 1)
+    }
+
+    func testBusyRPCWorkerShownAsTerminalEntersGUIOnlyAfterConsentAndIsNeverRestarted() async {
+        let controller = makeController()
+        var consent: [CorralViewportHeaderState.Mode] = []
+        controller.hostWorking = { true }
+        controller.onConsentNeeded = { consent.append($0) }
+        controller.start()
+        controller.handleControlReady(mode: "rpc", running: false)
+        controller.requestSwitch(to: .gui)
+        await settle()
+        XCTAssertEqual(consent, [.gui])
+        XCTAssertFalse(controller.presentsConversation, "nothing leaves the terminal before consent")
+        XCTAssertEqual(subscribes, 0)
+        // Neither a repeated click nor host events while the dialog is open may stand in for the user's answer.
+        controller.requestSwitch(to: .gui)
+        controller.handleControlReady(mode: "rpc", running: true)
+        controller.handleEvent(event(["type": "worker_mode", "mode": "rpc"]))
+        await settle()
+        XCTAssertEqual(consent, [.gui])
+        XCTAssertFalse(controller.presentsConversation)
+        XCTAssertEqual(subscribes, 0)
+        controller.cancelSwitch()
+        await settle()
+        XCTAssertNil(controller.modeSwitch)
+        XCTAssertFalse(controller.presentsConversation, "cancel keeps the terminal")
+        XCTAssertEqual(subscribes, 0)
+
+        controller.requestSwitch(to: .gui)
+        XCTAssertEqual(consent, [.gui, .gui])
+        controller.confirmSwitch()
+        await settle()
+        XCTAssertTrue(controller.presentsConversation)
+        XCTAssertEqual(subscribes, 1)
+        XCTAssertTrue(switchCommands().isEmpty, "the worker is already RPC: consent selects its view, it never restarts or forces it")
+        XCTAssertNil(controller.modeSwitch)
+    }
+
+    func testBusyTerminalWorkerIsSwitchedToGUIOnlyAfterConsentAndThenForced() async throws {
+        let controller = makeController()
+        var consent: [CorralViewportHeaderState.Mode] = []
+        controller.hostWorking = { true }
+        controller.onConsentNeeded = { consent.append($0) }
+        controller.start()
+        controller.handleControlReady(mode: "tui", running: false)
+        controller.requestSwitch(to: .gui)
+        await settle()
+        XCTAssertEqual(consent, [.gui])
+        XCTAssertTrue(switchCommands().isEmpty, "a busy TUI is not asked to switch before consent")
+        XCTAssertEqual(controller.headerState().canSwitch, false)
+        controller.handleControlReady(mode: "tui", running: true)
+        await settle()
+        XCTAssertTrue(switchCommands().isEmpty, "a ready while the dialog is open sends nothing")
+        controller.confirmSwitch()
+        await settle()
+        let command = try XCTUnwrap(switchCommands().first)
+        XCTAssertEqual(switchCommands().count, 1)
+        XCTAssertEqual(command["mode"] as? String, "rpc")
+        XCTAssertEqual(command["force"] as? Bool, true, "the user agreed to stop the running TUI task")
+        XCTAssertFalse(controller.presentsConversation, "the GUI still waits for the worker to confirm RPC")
+    }
+
+    func testIdleTerminalWorkerSwitchesToGUIWithoutConsent() async throws {
+        let controller = makeController()
+        var consent: [CorralViewportHeaderState.Mode] = []
+        controller.onConsentNeeded = { consent.append($0) }
+        controller.start()
+        controller.handleControlReady(mode: "tui", running: false)
+        controller.requestSwitch(to: .gui)
+        await settle()
+        XCTAssertEqual(consent, [])
+        XCTAssertEqual(try XCTUnwrap(switchCommands().first)["force"] as? Bool, false)
     }
 
     private func ready(view: String, sid: String = "sid") -> ConversationReady {
@@ -690,7 +762,6 @@ final class ConversationSessionControllerTests: XCTestCase {
         XCTAssertEqual(controlSubscribes, 1, "an unopened GUI starts on the control lane")
         controller.handleClosed(.unavailable)
         XCTAssertFalse(controller.presentsConversation)
-        XCTAssertFalse(controller.presentsHeader, "an unmanaged pane is a plain terminal: no switcher")
         XCTAssertNil(ConversationSessionController.toolBody(#"{"arguments":{"path":"a"},"output":"partial"#))
         let parsed = ConversationSessionController.toolBody(#"{"arguments":{"path":"a"},"output":"done"}"#)
         XCTAssertEqual(parsed?.arguments, #"{"path":"a"}"#)
@@ -719,7 +790,6 @@ final class ConversationSessionControllerTests: XCTestCase {
         controller.handleEvent(event(["type": "worker_mode", "mode": "tui"]))
         await settle()
         XCTAssertFalse(controller.presentsConversation)
-        XCTAssertTrue(controller.presentsHeader)
         XCTAssertEqual(controller.headerState().mode, .tui)
         XCTAssertNil(controller.headerState().pendingMode)
         XCTAssertEqual(switchCommands().count, 1, "a switch is written exactly once")

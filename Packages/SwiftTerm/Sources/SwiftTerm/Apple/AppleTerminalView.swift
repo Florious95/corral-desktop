@@ -37,6 +37,36 @@ typealias TTBezierPath = NSBezierPath
 public typealias TTImage = NSImage
 #endif
 
+extension TTColor {
+    /// Moves the color toward black (on light backgrounds) or white (on dark ones), keeping its hue,
+    /// until it reaches `ratio` WCAG contrast against `background`, as xterm.js `minimumContrastRatio` does.
+    func ensuringContrast (_ ratio: CGFloat, against background: TTColor) -> TTColor {
+        guard let space = CGColorSpace (name: CGColorSpace.sRGB),
+              let fg = cgColor.converted (to: space, intent: .defaultIntent, options: nil)?.components,
+              let bg = background.cgColor.converted (to: space, intent: .defaultIntent, options: nil)?.components,
+              fg.count >= 3, bg.count >= 3 else { return self }
+        func luminance (_ c: [CGFloat]) -> CGFloat {
+            func linear (_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow ((v + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear (c[0]) + 0.7152 * linear (c[1]) + 0.0722 * linear (c[2])
+        }
+        let bgLuminance = luminance (bg)
+        func contrast (_ c: [CGFloat]) -> CGFloat {
+            let l = luminance (c)
+            return (max (l, bgLuminance) + 0.05) / (min (l, bgLuminance) + 0.05)
+        }
+        guard contrast (fg) < ratio else { return self }
+        // Black reaches more contrast than white against any background above the WCAG midpoint.
+        let towardBlack = bgLuminance > 0.179
+        var adjusted = fg
+        for step in 1...20 {
+            let t = CGFloat (step) / 20
+            adjusted = fg.prefix (3).map { towardBlack ? $0 * (1 - t) : $0 + (1 - $0) * t }
+            if contrast (adjusted) >= ratio { break }
+        }
+        return TTColor.make (red: adjusted[0], green: adjusted[1], blue: adjusted[2], alpha: cgColor.alpha)
+    }
+}
+
 /// Controls how links are discovered during pointer/hover tracking in terminal views.
 public enum LinkReporting {
     /// Disable link tracking.
@@ -72,7 +102,7 @@ struct ViewLineSegment {
     let utf16ToCellOrdinal: [Int]
     /// True when every cell contributed exactly one UTF-16 unit, so the map
     /// is the identity and glyph index arithmetic can position runs directly.
-    let utf16IsCellIdentity: Bool
+    var utf16IsCellIdentity: Bool { utf16ToCellOrdinal.isEmpty }
 
     var columnSpan: Int {
         return max(0, characterCount * columnWidth)
@@ -80,6 +110,9 @@ struct ViewLineSegment {
 
     @inline(__always)
     func cellOrdinal(forUTF16 index: Int) -> Int {
+        if utf16IsCellIdentity {
+            return index >= 0 && index < characterCount ? index : max(0, characterCount - 1)
+        }
         if index >= 0 && index < utf16ToCellOrdinal.count {
             return utf16ToCellOrdinal[index]
         }
@@ -310,7 +343,9 @@ extension TerminalView {
             // so zooming the font in and back out would drift the column count.
             let newCols = Int(getEffectiveWidth(size: frame.size) / cellDimension.width)
             let newRows = Int(frame.height / cellDimension.height)
-            resize(cols: newCols, rows: newRows)
+            // A font change is geometry, not DECSTR: keep the program's palette and modes.
+            terminal.resize(cols: newCols, rows: newRows)
+            sizeChanged(source: terminal)
         }
         updateCaretView()
         
@@ -701,10 +736,14 @@ extension TerminalView {
             DispatchQueue.main.async { [weak self] in self?.updateTextBlinkLifecycle() }
             return
         }
-        let blinkRows = visibleBlinkRows()
-        let canBlink = window != nil && textBlinkApplicationActive
-            && !textBlinkMotionReduced && !blinkRows.isEmpty
-        guard canBlink else {
+#if os(macOS)
+        let canDraw = window != nil && !isHiddenOrHasHiddenAncestor
+#else
+        let canDraw = window != nil
+#endif
+        let canBlink = canDraw && textBlinkApplicationActive && !textBlinkMotionReduced
+        let blinkRows = canDraw && (canBlink || !textBlinkVisible) ? visibleBlinkRows() : []
+        guard canBlink, !blinkRows.isEmpty else {
             textBlinkTimer?.invalidate()
             textBlinkTimer = nil
             if !textBlinkVisible {
@@ -871,7 +910,7 @@ extension TerminalView {
         }
 
         let flags = attribute.style
-        var bg = attribute.bg
+        var bg = backgroundColorMap [attribute.bg] ?? attribute.bg
         var fg = attribute.fg
 
         if flags.contains (.inverse) {
@@ -907,6 +946,9 @@ extension TerminalView {
         
         var fgColor = mapColor (color: fg, isFg: true, isBold: isBold, useBrightColors: useBrightColors)
         let bgColor = mapColor (color: bg, isFg: false, isBold: false)
+        if minimumContrastRatio > 1 {
+            fgColor = fgColor.ensuringContrast (minimumContrastRatio, against: bgColor)
+        }
         // Apply dim/faint attribute (SGR 2)
         if flags.contains (.dim) {
             fgColor = fgColor.dimmedColor (towards: bgColor)
@@ -1012,44 +1054,37 @@ extension TerminalView {
     fileprivate struct ViewLineSegmentBuilder {
         let column: Int
         let columnWidth: Int
-        private var attributedString = NSMutableAttributedString()
-        private var characterCount: Int = 0
+        private var attributedString: NSMutableAttributedString?
         private var utf16ToCellOrdinal: [Int] = []
-        private var cellCount: Int = 0
-        private var utf16IsCellIdentity = true
-        
+        private var cellCount = 0
+
         init(column: Int, columnWidth: Int) {
             self.column = column
             self.columnWidth = columnWidth
         }
-        
-        var isEmpty: Bool {
-            characterCount == 0
-        }
-        
-        /// Appends a batch of text; `cellUTF16Lengths` holds one entry per
-        /// terminal cell in the batch (its text length in UTF-16 units).
-        mutating func append(text: String, attributes: [NSAttributedString.Key: Any],
-                             cellUTF16Lengths: [Int]) {
-            attributedString.append(NSAttributedString(string: text, attributes: attributes))
-            characterCount += 1
-            for length in cellUTF16Lengths {
-                let units = max(1, length)
-                if units != 1 {
-                    utf16IsCellIdentity = false
-                }
-                for _ in 0..<units {
-                    utf16ToCellOrdinal.append(cellCount)
-                }
-                cellCount += 1
+
+        mutating func recordCell(utf16Length: Int) {
+            // Identity is implicit until a grapheme or presentation selector needs more than one unit.
+            if utf16Length > 1 && utf16ToCellOrdinal.isEmpty { utf16ToCellOrdinal = Array(0..<cellCount) }
+            if utf16Length > 1 || !utf16ToCellOrdinal.isEmpty {
+                utf16ToCellOrdinal.append(contentsOf: repeatElement(cellCount, count: max(1, utf16Length)))
             }
+            cellCount += 1
+        }
+
+        mutating func append(text: String, attributes: [NSAttributedString.Key: Any], singleCellLength: Int? = nil) {
+            if let attributedString {
+                attributedString.append(NSAttributedString(string: text, attributes: attributes))
+            } else {
+                attributedString = NSMutableAttributedString(string: text, attributes: attributes)
+            }
+            if let singleCellLength { recordCell(utf16Length: singleCellLength) }
         }
 
         func buildIfNeeded() -> ViewLineSegment? {
-            guard !isEmpty else {
-                return nil
-            }
-            return ViewLineSegment(column: column, columnWidth: columnWidth, characterCount: characterCount, attributedString: attributedString, utf16ToCellOrdinal: utf16ToCellOrdinal, utf16IsCellIdentity: utf16IsCellIdentity)
+            guard let attributedString else { return nil }
+            return ViewLineSegment(column: column, columnWidth: columnWidth, characterCount: cellCount,
+                                   attributedString: attributedString, utf16ToCellOrdinal: utf16ToCellOrdinal)
         }
     }
     
@@ -1085,7 +1120,6 @@ extension TerminalView {
         
         // Batching state: accumulate consecutive characters with the same attributes
         var pendingText = ""
-        var pendingCellLengths: [Int] = []
         var pendingAttrs: [NSAttributedString.Key: Any]? = nil
         var lastAttr: Attribute? = nil
         var lastHasUrl = false
@@ -1094,10 +1128,8 @@ extension TerminalView {
 
         func flushPending() {
             if !pendingText.isEmpty, let attrs = pendingAttrs {
-                builder?.append(text: pendingText, attributes: attrs,
-                                cellUTF16Lengths: pendingCellLengths)
+                builder?.append(text: pendingText, attributes: attrs)
                 pendingText = ""
-                pendingCellLengths = []
             }
         }
 
@@ -1116,21 +1148,6 @@ extension TerminalView {
             let width = max(1, Int(ch.width))
             let attr = ch.attribute
             let hasUrl = shouldUnderlineLink(row: row, column: col, width: width, cell: ch)
-            guard let attributes = getAttributes(attr, withUrl: hasUrl) else {
-                flushPending()
-                if let finished = builder?.buildIfNeeded() {
-                    segments.append(finished)
-                }
-                builder = nil
-                previousPlaceholder = nil
-                previousPlaceholderAttribute = nil
-                if bidiLayout == nil {
-                    col += width
-                }
-                visualCol += width
-                continue
-            }
-
             if builder == nil || builder!.columnWidth != width {
                 flushPending()
                 if let finished = builder?.buildIfNeeded() {
@@ -1149,11 +1166,23 @@ extension TerminalView {
                 || blinkHidden != lastBlinkHidden
                 || pendingAttrs == nil {
                 flushPending()
+                guard var batchAttributes = getAttributes(attr, withUrl: hasUrl) else {
+                    if let finished = builder?.buildIfNeeded() {
+                        segments.append(finished)
+                    }
+                    builder = nil
+                    previousPlaceholder = nil
+                    previousPlaceholderAttribute = nil
+                    if bidiLayout == nil {
+                        col += width
+                    }
+                    visualCol += width
+                    continue
+                }
                 lastAttr = attr
                 lastHasUrl = hasUrl
                 lastIsSelected = isSelected
                 lastBlinkHidden = blinkHidden
-                var batchAttributes = attributes
                 if isSelected {
                     batchAttributes[.selectionBackgroundColor] = selectedTextBackgroundColor
                     batchAttributes[.foregroundColor] = selectedTextForegroundColor
@@ -1182,6 +1211,17 @@ extension TerminalView {
                 }
                 pendingAttrs = batchAttributes
             }
+            // Ordinary terminal output is a scalar already. It cannot be a custom glyph, Kitty
+            // placeholder or multi-unit grapheme; keep this path out of Unicode classification.
+            if bidiLayout == nil && (ch.code == 0 || (32...126).contains(ch.code)) {
+                pendingText.unicodeScalars.append(Unicode.Scalar(UInt8(blinkHidden || ch.code == 0 ? 32 : ch.code)))
+                builder?.recordCell(utf16Length: 1)
+                previousPlaceholder = nil
+                previousPlaceholderAttribute = nil
+                col += width
+                visualCol += width
+                continue
+            }
             let currentAttributes = pendingAttrs!
 
             let character: Character = displayOverride ?? (ch.code == 0 ? " " : terminal.getCharacter(for: ch))
@@ -1198,8 +1238,7 @@ extension TerminalView {
                                                            columnWidth: width,
                                                            codePoint: renderCodePoint,
                                                            foregroundColor: fgColor))
-                builder?.append(text: " ", attributes: currentAttributes,
-                                cellUTF16Lengths: [1])
+                builder?.append(text: " ", attributes: currentAttributes, singleCellLength: 1)
                 previousPlaceholder = nil
                 previousPlaceholderAttribute = nil
             // Renders box drawing characters independently of the font
@@ -1213,7 +1252,7 @@ extension TerminalView {
                                                         columnWidth: width,
                                                         codePoint: renderCodePoint,
                                                         foregroundColor: fgColor))
-                builder?.append(text: " ", attributes: currentAttributes, cellUTF16Lengths: [1])
+                builder?.append(text: " ", attributes: currentAttributes, singleCellLength: 1)
                 previousPlaceholder = nil
                 previousPlaceholderAttribute = nil
             // Renders block elements independently of the font
@@ -1229,7 +1268,7 @@ extension TerminalView {
                                                             codePoint: renderCodePoint,
                                                             rects: rects,
                                                             foregroundColor: fgColor))
-                builder?.append(text: " ", attributes: currentAttributes, cellUTF16Lengths: [1])
+                builder?.append(text: " ", attributes: currentAttributes, singleCellLength: 1)
                 previousPlaceholder = nil
                 previousPlaceholderAttribute = nil
             } else if let placeholder = KittyPlaceholderDecoder.decode(character: character,
@@ -1240,7 +1279,7 @@ extension TerminalView {
                                                                        previousAttribute: previousPlaceholderAttribute) {
                 flushPending()
                 kittyPlaceholders.append(placeholder)
-                builder?.append(text: " ", attributes: currentAttributes, cellUTF16Lengths: [1])
+                builder?.append(text: " ", attributes: currentAttributes, singleCellLength: 1)
                 previousPlaceholder = placeholder
                 previousPlaceholderAttribute = attr
             } else if !blinkHidden && ((bidiLayout != nil && TerminalBidi.needsCellIsolation(character))
@@ -1256,8 +1295,7 @@ extension TerminalView {
                 var isolatedAttributes = currentAttributes
                 let baseFont = (currentAttributes[.font] as? TTFont) ?? fontSet.normal
                 isolatedAttributes[.font] = resolvedFont(for: character, base: baseFont)
-                builder?.append(text: String(character), attributes: isolatedAttributes,
-                                cellUTF16Lengths: [character.utf16.count])
+                builder?.append(text: String(character), attributes: isolatedAttributes, singleCellLength: character.utf16.count)
                 if let finished = builder?.buildIfNeeded() {
                     segments.append(finished)
                 }
@@ -1275,7 +1313,7 @@ extension TerminalView {
                     pendingText.append("\u{FE0E}")
                     cellUTF16Length += 1
                 }
-                pendingCellLengths.append(cellUTF16Length)
+                builder?.recordCell(utf16Length: cellUTF16Length)
                 previousPlaceholder = nil
                 previousPlaceholderAttribute = nil
             }
