@@ -6,7 +6,7 @@ public enum ThemePreference: String, Codable, Sendable {
     case system
 }
 
-/// How Corral opens managed Pi sessions: the native structured GUI or Pi's own terminal TUI.
+/// Legacy preference retained for file compatibility; opening/creating sessions always defaults to TUI.
 public enum PiOpenMode: String, Codable, Sendable {
     case gui
     case tui
@@ -30,7 +30,7 @@ public struct UserPreferences: Codable, Equatable, Sendable {
         fontSize: Int = 13,
         followDirectory: Bool = false,
         sidebarCollapsed: Bool = false,
-        piOpenMode: PiOpenMode = .gui
+        piOpenMode: PiOpenMode = .tui
     ) {
         self.theme = theme
         self.fontFamily = Self.normalizedFontFamily(fontFamily)
@@ -62,7 +62,7 @@ public struct UserPreferences: Codable, Equatable, Sendable {
             followDirectory: (try? values.decode(Bool.self, forKey: .followDirectory)) ?? false,
             sidebarCollapsed: (try? values.decode(Bool.self, forKey: .sidebarCollapsed)) ?? false,
             // Files written before this setting existed keep every other value and use the product default.
-            piOpenMode: (try? values.decode(PiOpenMode.self, forKey: .piOpenMode)) ?? .gui
+            piOpenMode: (try? values.decode(PiOpenMode.self, forKey: .piOpenMode)) ?? .tui
         )
     }
 

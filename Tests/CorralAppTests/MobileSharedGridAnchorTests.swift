@@ -84,10 +84,14 @@ final class MobileSharedGridAnchorTests: XCTestCase {
             XCTAssertEqual(view.pinnedGrid, phone, label)
             XCTAssertEqual(GridSize(rows: view.terminal.rows, columns: view.terminal.cols), phone, "\(label): the remote grid is kept locally")
             let pane = try XCTUnwrap(coordinator.workspaceView.stageContainer.splitView.projection.panes.first).frame
+            // The grid hangs from the bottom-left corner of the card's padded viewport, which is also its clip.
+            let insets = CorralCardMetrics.terminalInsets
             let paneInStage = stage.convert(pane, from: coordinator.workspaceView.stageContainer.splitView)
-            XCTAssertEqual(view.frame.minX, paneInStage.minX, accuracy: 0.5, "\(label): left edge")
-            XCTAssertEqual(view.frame.maxY, paneInStage.maxY, accuracy: 0.5, "\(label): bottom edge (flipped stage)")
-            return paneInStage
+            let viewport = CGRect(x: paneInStage.minX + insets.left, y: paneInStage.minY + insets.top,
+                                  width: paneInStage.width - insets.left - insets.right, height: paneInStage.height - insets.top - insets.bottom)
+            XCTAssertEqual(view.frame.minX, viewport.minX, accuracy: 0.5, "\(label): left edge")
+            XCTAssertEqual(view.frame.maxY, viewport.maxY, accuracy: 0.5, "\(label): bottom edge (flipped stage)")
+            return viewport
         }
         let wide = try assertAnchored("wide window")
         XCTAssertTrue(wide.contains(view.frame), "a phone grid smaller than the pane is not clipped")

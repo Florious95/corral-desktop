@@ -58,57 +58,81 @@ enum LocalDaemonTokenDiscovery {
     }
 }
 
-/// App-launch-only daemon guard. Coordinator tests use an injected SessionLink and never probe host port 9900.
-enum LocalDaemonSupervisor {
-    static func ensureLocalDaemonRunning(token: String?, environment: [String: String]) async {
-        guard environment["CORRAL_NATIVE_ENDPOINT"].flatMap({ $0.isEmpty ? nil : $0 }) == nil,
-              !isUnitTestProcess(environment),
-              !portIsListening() else { return }
-
-        for executable in executableCandidates(environment: environment) {
-            guard FileManager.default.isExecutableFile(atPath: executable.path) else { continue }
-            let process = Process()
-            process.executableURL = executable
-            var arguments = ["-listen", "127.0.0.1:9900"]
-            if let token = LocalDaemonTokenDiscovery.valid(token) {
-                arguments += ["-token", token]
-            }
-            process.arguments = arguments
-            process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { continue }
-
-            for _ in 0..<20 {
-                if portIsListening() { return }
-                guard process.isRunning else { break }
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-            if process.isRunning { return }
-        }
+/// Before any dial to the local daemon's port, leaves it accepting. A listening port, the operator's
+/// production daemon included, is attached to and never replaced; only this app's own bundled runtime
+/// may still upgrade the job it owns, through `BundledRuntime`'s adopt rule. A port that is down is
+/// started from a verified runtime as `BundledRuntime`'s LaunchAgent job: all interfaces, the shared
+/// state dir, no token on argv, no PATH search, no unverified binary.
+actor LocalServiceAssurance {
+    enum Outcome: Sendable, Equatable {
+        case ready
+        /// `message` is the one line the user sees; `detail` keeps the underlying cause for diagnostics.
+        case unavailable(message: String, detail: String)
     }
 
-    private static func isUnitTestProcess(_ environment: [String: String]) -> Bool {
-        environment["CORRAL_NATIVE_TEST_MODE"] == "1"
-            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-            || ProcessInfo.processInfo.environment["SWIFT_TESTING_ENABLED"] == "1"
+    static let label = "com.corral.native.dev.agentmirrord"
+
+    private let bundledRuntime: URL?
+    private let siblingRuntime: URL?
+    private let home: URL
+    private let support: URL
+    private let port: Int
+    private let budget: Duration
+    private var running: Task<Outcome, Never>?
+
+    init(bundledRuntime: URL?, home: URL, support: URL, port: Int = 9900, budget: Duration = .seconds(10),
+         siblingRuntime: URL? = URL(fileURLWithPath: "/Applications/Corral.app/Contents/Resources/Runtime", isDirectory: true)) {
+        self.bundledRuntime = bundledRuntime
+        self.siblingRuntime = siblingRuntime
+        self.home = home
+        self.support = support
+        self.port = port
+        self.budget = budget
     }
 
-    private static func executableCandidates(environment: [String: String]) -> [URL] {
-        var paths = [environment["CORRAL_NATIVE_DAEMON_PATH"], environment["AGENTMIRRORD_PATH"]].compactMap { $0 }
-        if let bundled = Bundle.main.url(forResource: "agentmirrord", withExtension: nil) {
-            paths.append(bundled.path)
+    /// Concurrent dials share one attempt, so two of them never race to bootstrap the same job.
+    func ensure() async -> Outcome {
+        if let running { return await running.value }
+        let attempt = Task { await assure() }
+        running = attempt
+        let outcome = await attempt.value
+        running = nil
+        return outcome
+    }
+
+    private func assure() async -> Outcome {
+        let listening = Self.portIsListening(port: port)
+        if listening, bundledRuntime == nil { return .ready }
+        let deadline = ContinuousClock.now + budget
+        var failure = (message: "本机服务未启动：未找到可用的 Corral 运行时", detail: "no verified runtime")
+        if let runtime = listening ? bundledRuntime : verifiedRuntime() {
+            do {
+                _ = try await BundledRuntime.shared.prepare(.init(resources: runtime, home: home, support: support, port: port, label: Self.label))
+                return .ready
+            } catch BundledRuntime.Failure.foreignJob {
+                failure = ("本机服务被其他 launchd 任务占用", "launchd foreign job \(Self.label)")
+            } catch BundledRuntime.Failure.notReady {
+                failure = ("本机服务启动超时，请稍后重新选择「本机」", "not ready within the startup wait")
+            } catch {
+                failure = ("本机服务启动失败，请稍后重新选择「本机」", String(describing: error))
+            }
         }
-        let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? FileManager.default.homeDirectoryForCurrentUser.path
-        paths.append(contentsOf: [
-            URL(fileURLWithPath: home).appendingPathComponent(".local/bin/agentmirrord").path,
-            "/opt/homebrew/bin/agentmirrord",
-            "/usr/local/bin/agentmirrord"
-        ])
-        var seen = Set<String>()
-        return paths.map { URL(fileURLWithPath: $0).standardizedFileURL }
-            .filter { seen.insert($0.path).inserted }
+        // Another owner (an operator deploy, a launchd KeepAlive restart) may still bring it up in the budget.
+        while ContinuousClock.now < deadline {
+            if Self.portIsListening(port: port) { return .ready }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return Self.portIsListening(port: port) ? .ready : .unavailable(message: failure.message, detail: failure.detail)
+    }
+
+    /// This app's runtime, then the installed Corral.app's, then the newest installed copy; each must verify.
+    private func verifiedRuntime() -> URL? {
+        let installed = support.appendingPathComponent("runtime", isDirectory: true)
+        let copies = (try? FileManager.default.contentsOfDirectory(at: installed, includingPropertiesForKeys: [.contentModificationDateKey],
+                                                                    options: .skipsHiddenFiles)) ?? []
+        func modified(_ url: URL) -> Date { (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
+        let candidates = [bundledRuntime, siblingRuntime].compactMap { $0 } + copies.sorted { modified($0) > modified($1) }
+        return candidates.first { (try? BundledRuntime.verify($0)) != nil }
     }
 
     static func portIsListening(port: Int = 9900) -> Bool {

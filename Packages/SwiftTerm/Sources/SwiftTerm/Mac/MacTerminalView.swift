@@ -805,8 +805,16 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 #endif
     }
 
+    open override func viewDidHide() {
+        super.viewDidHide()
+        stopWindowMouseMovedFallback()
+        updateTextBlinkLifecycle()
+    }
+
     open override func viewDidUnhide() {
         super.viewDidUnhide()
+        startWindowMouseMovedFallback()
+        updateTextBlinkLifecycle()
 #if canImport(MetalKit)
         if isMetalRendererEligibleForRetry {
             requestMetalDisplay()
@@ -992,6 +1000,18 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 
     /// Controls weather to use high ansi colors, if false terminal will use bold text instead of high ansi colors
     public var useBrightColors: Bool = true
+
+    /// Minimum WCAG contrast between a cell's foreground and its background; 1 disables it.
+    /// A foreground below it keeps its hue and moves toward black or white until it is readable.
+    public var minimumContrastRatio: CGFloat = 1 {
+        didSet { if oldValue != minimumContrastRatio { colorsChanged() } }
+    }
+
+    /// Cell backgrounds drawn as another color, such as a CLI's light card on a dark stage.
+    /// Cells keep the color they were written with, so changing the map repaints existing content too.
+    public var backgroundColorMap: [Attribute.Color: Attribute.Color] = [:] {
+        didSet { if oldValue != backgroundColorMap { colorsChanged() } }
+    }
 
     /// Controls whether this view applies the terminal's BiDi presentation state.
     public var bidiHostPolicy: BidiHostPolicy = .respectTerminal {
@@ -1381,7 +1401,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 
     private func startWindowMouseMovedFallback() {
         guard #available(macOS 26, *) else { return }
-        guard tracking != nil, let window else {
+        guard tracking != nil, !isHiddenOrHasHiddenAncestor, let window else {
             stopWindowMouseMovedFallback()
             return
         }
@@ -1415,7 +1435,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     }
 
     private func shouldHandleWindowMouseMoved(_ event: NSEvent) -> Bool {
-        guard tracking != nil,
+        guard tracking != nil, !isHiddenOrHasHiddenAncestor,
               shouldTrackMouse(),
               let window,
               event.window === window else {

@@ -492,8 +492,10 @@ public enum ClientCommand: Equatable, Sendable {
     case closeSession(CloseSessionRequest)
     /// Windowed structured view of one managed conversation pane; requires both conversation capabilities.
     case conversationSubscribe(reference: SessionReference)
-    /// Non-windowed stream used only as a mode-control lane (TUI panes have no windowed source); its replay is ignored.
-    case conversationSubscribeControl(reference: SessionReference)
+    /// Non-windowed `conversation_v1` stream. Against a windowed host it is only a mode-control lane (TUI panes have no
+    /// windowed source); against a host without `conversation_window_v1` it is the whole structured view, resumed
+    /// after `afterSeq` while `stream` still matches.
+    case conversationSubscribeControl(reference: SessionReference, stream: String? = nil, afterSeq: UInt64? = nil)
     /// Launches a managed structured agent (Pi RPC) next to the anchor pane.
     case conversationCreate(CreateAgentRequest)
     case conversationUnsubscribe(reference: SessionReference)
@@ -518,8 +520,9 @@ public enum ControlMessage: Equatable, Sendable {
     case error(code: WireErrorCode, reason: String?)
     case paneModeChanged(reference: SessionReference, inCopyMode: Bool)
     case conversationReady(ConversationReady)
-    /// Ready of a control-lane (non-windowed) stream: the pane's native mode as the worker reports it.
-    case conversationControlReady(reference: SessionReference, mode: String, running: Bool)
+    /// Ready of a non-windowed stream: the pane's native mode as the worker reports it, and the stream it replays.
+    /// `reset` (or a different `stream`) means local records of the old stream must be discarded.
+    case conversationControlReady(reference: SessionReference, mode: String, running: Bool, stream: String = "", reset: Bool = false, truncated: Bool = false)
     case conversationCreated(ConversationCreatedResult)
     case conversationUpdate(ConversationUpdate)
     case conversationEvent(ConversationEvent)

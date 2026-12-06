@@ -173,7 +173,7 @@ actor BundledRuntime {
         } == true
         let shouldUpgrade = ownsRegistered && (oldOwner?.executable != executable
             || oldOwner?.listenAddress != configuration.listenAddress)
-        if LocalDaemonSupervisor.portIsListening(port: configuration.port), !shouldUpgrade {
+        if LocalServiceAssurance.portIsListening(port: configuration.port), !shouldUpgrade {
             // An externally managed service may use an existing stored credential;
             // let the Coordinator's normal fallback resolve it, without replacing it.
             let token = LocalDaemonTokenDiscovery.fileToken(environment: ["HOME": home.path])
@@ -240,7 +240,7 @@ actor BundledRuntime {
         }
         // Bounded readiness; authentication/listing remains the Coordinator's real gate.
         for _ in 0..<200 {
-            if LocalDaemonSupervisor.portIsListening(port: configuration.port),
+            if LocalServiceAssurance.portIsListening(port: configuration.port),
                let token = LocalDaemonTokenDiscovery.fileToken(environment: ["HOME": home.path]) {
                 return Ready(token: token, installedDirectory: installed, reusedExistingService: false)
             }

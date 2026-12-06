@@ -50,8 +50,58 @@ public enum CorralAestheticTokens {
     public static var fillSubtle: NSColor { isDark ? color(0x1E242D) : NSColor.black.withAlphaComponent(0.04) }
     public static var selectionBackground: NSColor { isDark ? color(0x28374C) : NSColor.black.withAlphaComponent(0.07) }
     public static var accent: NSColor { palette(0x8FAADC, 0x2E5898) }
-    /// `--pane-active-border`: the focused split pane outline (light falls back to `--input-focus`).
-    public static var paneActiveBorder: NSColor { palette(0x5C79A3, 0xB8A273) }
+    // Floating cards: one solid canvas from the window top to bottom, every working surface a card on it.
+    // Light rings and shadows use a warm umber ink; neutral black alphas read grey on the warm palette.
+    public static var canvas: NSColor { palette(0x181B21, 0xECEAE5) }
+    public static var shadowInk: NSColor { isDark ? .black : color(0x2A2419) }
+    private static var increasesContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
+    private static func edge(dark: CGFloat, light: CGFloat) -> NSColor {
+        isDark ? NSColor.white.withAlphaComponent(dark) : color(0x2A2419).withAlphaComponent(light)
+    }
+    public static var cardRing: NSColor { increasesContrast ? edge(dark: 0.18, light: 0.20) : edge(dark: 0.07, light: 0.08) }
+    public static var cardRingActive: NSColor { increasesContrast ? edge(dark: 0.50, light: 0.55) : edge(dark: 0.14, light: 0.16) }
+    public static var sidebarRing: NSColor { increasesContrast ? edge(dark: 0.20, light: 0.20) : edge(dark: 0.08, light: 0.07) }
+    /// The sidebar card's specular top edge.
+    public static var glassRim: NSColor { NSColor.white.withAlphaComponent(isDark ? 0.10 : 0.65) }
+    public static var sidebarGlassTint: NSColor { isDark ? color(0x1C1F25).withAlphaComponent(0.55) : color(0xF8F7F3).withAlphaComponent(0.70) }
+    /// Reduce Transparency / Increase Contrast stand-in for the sidebar glass.
+    public static var sidebarOpaque: NSColor { palette(0x20232A, 0xF6F5F1) }
+    public static var sidebarRowOpen: NSColor { edge(dark: 0.04, light: 0.045) }
+    public static var sidebarRowHover: NSColor { edge(dark: 0.07, light: 0.06) }
+    public static var sidebarRowSelected: NSColor { isDark ? color(0x8FAADC).withAlphaComponent(0.18) : color(0x2A2419).withAlphaComponent(0.085) }
+    public static var sidebarButtonFill: NSColor { NSColor.white.withAlphaComponent(isDark ? 0.06 : 0.55) }
+    public static var sidebarButtonRing: NSColor { edge(dark: 0.08, light: 0.08) }
+    public static var sidebarFooterSeparator: NSColor { edge(dark: 0.06, light: 0.06) }
+    // Divider handle: invisible at rest, a hairline and grip on hover, an accent grip while dragged.
+    private static var dividerBoost: CGFloat { increasesContrast ? 1.6 : 1 }
+    public static var dividerHairline: NSColor { edge(dark: 0.18 * dividerBoost, light: 0.18 * dividerBoost) }
+    public static var dividerGrip: NSColor { edge(dark: 0.34 * dividerBoost, light: 0.30 * dividerBoost) }
+    public static var dividerHairlineDrag: NSColor { accent.withAlphaComponent(min(1, (isDark ? 0.45 : 0.40) * dividerBoost)) }
+    public static var dividerGripDrag: NSColor { accent.withAlphaComponent(isDark ? 0.90 : 0.85) }
+    public static var dividerGlowDrag: CorralShadow { CorralShadow(color: accent, opacity: isDark ? 0.45 : 0.25, radius: isDark ? 5 : 4, down: 0) }
+
+    /// Contact and ambient shadows of a card. Inactive cards keep a transparent ambient layer so focus only
+    /// animates its opacity and offset; the dark focused card trades the shadow for a periwinkle glow.
+    public static func elevation(_ level: CorralElevation) -> (contact: CorralShadow, ambient: CorralShadow) {
+        let ink = shadowInk
+        let focusedAmbient = isDark
+            ? CorralShadow(color: color(0x8FAADC), opacity: 0.16, radius: 14, down: 0)
+            : CorralShadow(color: ink, opacity: 0.12, radius: 12, down: 4)
+        switch level {
+        case .card:
+            var resting = focusedAmbient
+            resting.opacity = 0
+            resting.down = isDark ? 0 : 1
+            return (CorralShadow(color: ink, opacity: isDark ? 0.35 : 0.06, radius: 1, down: 0.5), resting)
+        case .sidebar:
+            return (CorralShadow(color: ink, opacity: isDark ? 0.40 : 0.05, radius: 1, down: 0.5),
+                    CorralShadow(color: ink, opacity: isDark ? 0.30 : 0.07, radius: 10, down: 3))
+        case .focused, .focusedInInactiveWindow:
+            var ambient = focusedAmbient
+            if level == .focusedInInactiveWindow { ambient.opacity = isDark ? 0 : focusedAmbient.opacity / 2 }
+            return (CorralShadow(color: ink, opacity: isDark ? 0.50 : 0.08, radius: isDark ? 2 : 1.5, down: 1), ambient)
+        }
+    }
     public static var success: NSColor { palette(0x72BE93, 0x34C759) }
     public static var successDeep: NSColor { palette(0x72BE93, 0x3F7A4C) }
     public static var warning: NSColor { palette(0xD8B57B, 0xF0B429) }
@@ -156,7 +206,7 @@ public final class CorralDeviceBadgeView: NSView {
 @MainActor
 public final class CorralStatusIndicatorView: NSView {
     public enum Status: String, Sendable { case working, idle, blocked, done, offline, unknown }
-    public var status: Status = .idle { didSet { needsDisplay = true; updatePulse() } }
+    public var status: Status = .idle { didSet { if status != oldValue { needsDisplay = true; updatePulse() } } }
     /// Tab lamps (`.tb-tab-lamp.is-idle`) render idle as a filled dot; sidebar dots stay hollow.
     public var fillsIdle = false { didSet { needsDisplay = true } }
     public override var intrinsicContentSize: NSSize { NSSize(width: 8, height: 8) }
@@ -177,21 +227,30 @@ public final class CorralStatusIndicatorView: NSView {
         }
     }
     public func refreshTheme() { needsDisplay = true; updatePulse() }
-    private func updatePulse() {
+    public override func viewDidHide() {
+        super.viewDidHide()
         layer?.removeAnimation(forKey: "workingPulse")
+    }
+    public override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if status == .working { updatePulse() }
+    }
+    private func updatePulse() {
+        if status != .working { layer?.removeAnimation(forKey: "workingPulse") }
         layer?.opacity = 1
         switch status {
         case .working:
             layer?.shadowColor = CorralAestheticTokens.success.cgColor
             layer?.shadowOpacity = 0.45
             layer?.shadowRadius = 5
+            guard !isHiddenOrHasHiddenAncestor, layer?.animation(forKey: "workingPulse") == nil else { return }
             let pulse = CABasicAnimation(keyPath: "opacity")
             pulse.fromValue = 1
             pulse.toValue = 0.35
             pulse.duration = 1
             pulse.autoreverses = true
             pulse.repeatCount = .infinity
-            // The status transition above owns removal, including when Core Animation commits offscreen.
+            // Status and visibility changes own removal.
             pulse.isRemovedOnCompletion = false
             layer?.add(pulse, forKey: "workingPulse")
         case .blocked:

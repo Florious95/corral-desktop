@@ -20,6 +20,8 @@ public final class CorralSegmentedControl: NSView {
     /// A segment whose change is in flight shows a spinner instead of its icon.
     public var pendingID: String? { didSet { refresh() } }
     public var isEnabled = true { didSet { refresh() } }
+    /// Paints the selected pill in the accent tint instead of the neutral raised surface.
+    public var tintsSelection = false { didSet { refresh() } }
     private let size: Size
     private var spinners: [String: NSProgressIndicator] = [:]
 
@@ -103,10 +105,12 @@ public final class CorralSegmentedControl: NSView {
             button.state = active ? .on : .off
             button.setAccessibilitySelected(active)
             button.layer?.cornerRadius = radius - 2
-            button.layer?.backgroundColor = active ? CorralAestheticTokens.surface3.cgColor : NSColor.clear.cgColor
+            let accent = CorralAestheticTokens.accent
+            let pill = tintsSelection ? accent.withAlphaComponent(CorralAestheticTokens.isDark ? 0.24 : 0.14) : CorralAestheticTokens.surface3
+            button.layer?.backgroundColor = active ? pill.cgColor : NSColor.clear.cgColor
             button.layer?.borderWidth = active ? 1 : 0
-            button.layer?.borderColor = CorralAestheticTokens.borderSubtle.cgColor
-            let color = active ? CorralAestheticTokens.text : (isEnabled ? CorralAestheticTokens.textSecondary : CorralAestheticTokens.textMuted)
+            button.layer?.borderColor = (tintsSelection ? accent.withAlphaComponent(0.6) : CorralAestheticTokens.borderSubtle).cgColor
+            let color = active ? (tintsSelection ? accent : CorralAestheticTokens.text) : (isEnabled ? CorralAestheticTokens.textSecondary : CorralAestheticTokens.textMuted)
             button.contentTintColor = color
             button.image = pending ? nil : segment.icon.flatMap { CorralLegacyIcon.image($0, size: size == .compact ? 12 : 14) }
             let title = pending ? "    " + segment.title : segment.title

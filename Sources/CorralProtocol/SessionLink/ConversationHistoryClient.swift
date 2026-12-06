@@ -19,14 +19,25 @@ public struct ConversationHistoryClient: Sendable {
             configuration.urlCache = nil
             configuration.httpMaximumConnectionsPerHost = 4
             let session = URLSession(configuration: configuration, delegate: RejectConversationRedirects(), delegateQueue: nil)
-            defer { session.finishTasksAndInvalidate() }
-            let (data, response) = try await session.data(for: request)
+            defer { session.invalidateAndCancel() }
+            let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            return (data, http)
+            return (try await Self.boundedBody(bytes, expectedLength: http.expectedContentLength), http)
         }
     }
 
     public init(transport: @escaping Transport) { self.transport = transport }
+
+    static func boundedBody<Bytes: AsyncSequence>(_ bytes: Bytes, expectedLength: Int64) async throws -> Data where Bytes.Element == UInt8 {
+        guard expectedLength <= maximumResponseBytes else { throw URLError(.dataLengthExceedsMaximum) }
+        var data = Data()
+        if expectedLength > 0 { data.reserveCapacity(Int(expectedLength)) }
+        for try await byte in bytes {
+            guard data.count < maximumResponseBytes else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        return data
+    }
 
     public func fetch(_ request: ConversationHistoryRequest, route: ApprovedEndpoint, token: String) async throws -> ConversationHistoryPage {
         let body = try JSONEncoder().encode(request)
@@ -48,6 +59,7 @@ public struct ConversationHistoryClient: Sendable {
         catch is CancellationError { throw ConversationHistoryFailure("cancelled") }
         catch let error as URLError where error.code == .cancelled { throw ConversationHistoryFailure("cancelled") }
         catch let error as URLError where error.code == .timedOut { throw ConversationHistoryFailure("deadline") }
+        catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw ConversationHistoryFailure("too_large") }
         catch { throw ConversationHistoryFailure("network") }
         guard data.count <= Self.maximumResponseBytes else { throw ConversationHistoryFailure("too_large") }
         guard response.statusCode == 200 else {

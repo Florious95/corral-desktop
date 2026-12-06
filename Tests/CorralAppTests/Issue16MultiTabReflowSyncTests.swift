@@ -50,7 +50,9 @@ final class Issue16MultiTabReflowSyncTests: XCTestCase {
         let window = try XCTUnwrap(coordinator.windowController.window)
         defer { window.close() }
         var initialWindowFrame = window.frame
-        initialWindowFrame.size = NSSize(width: 1_001, height: 720)
+        // Inside the card gutters and padding, pane A's grid is 352pt wide here and pane 2's 353pt, so the
+        // one-point resize below crosses a column boundary for pane A only.
+        initialWindowFrame.size = NSSize(width: 1_043, height: 720)
         window.setFrame(initialWindowFrame, display: true, animate: false)
         window.orderBack(nil)
         window.displayIfNeeded()
@@ -154,7 +156,7 @@ final class Issue16MultiTabReflowSyncTests: XCTestCase {
         XCTAssertEqual(coordinator.workspaceState.visibleSessionID, sessionIDs[1])
         let stageWidthBeforeResize = coordinator.workspaceView.stageContainer.bounds.width
         var resizedWindowFrame = window.frame
-        resizedWindowFrame.size.width = 1_002
+        resizedWindowFrame.size.width = 1_044
         window.setFrame(resizedWindowFrame, display: true, animate: false)
         window.displayIfNeeded()
         let tabAResized = await waitUntil {

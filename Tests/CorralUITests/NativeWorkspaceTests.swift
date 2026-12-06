@@ -26,7 +26,7 @@ final class NativeWorkspaceTests: XCTestCase {
         let sidebar = CorralSidebarView(frame: CGRect(x: 0, y: 0, width: 280, height: 700))
         let space = CorralSidebarSpace(name: "Project")
         var agents = (0..<50).map {
-            CorralSidebarAgent(name: "Session \($0)", provider: "codex", spaceID: space.id,
+            CorralSidebarAgent(name: "Session \($0)", provider: "codex", deviceName: "Mac", spaceID: space.id,
                                sessionID: SessionID("session-\($0)"))
         }
         sidebar.setSpaces([space])
@@ -79,6 +79,19 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertEqual(sidebar.selectedSpaceID, CorralSidebarSpace.allSpacesID)
         XCTAssertEqual(selectedSpace, CorralSidebarSpace.allSpacesID, "fallback must update the coordinator's selection too")
         XCTAssertEqual(sidebar.agents.count, 50)
+
+        let second = CorralSidebarDevice(name: "Second")
+        sidebar.setDeviceMetadata([device, second])
+        let retained = try XCTUnwrap(agents[0].sessionID)
+        XCTAssertTrue(sidebar.selectSession(id: retained))
+        let index = table.selectedRow
+        for devices in [[device], [device, second]] {
+            sidebar.setDeviceMetadata(devices)
+            XCTAssertEqual(table.selectedRow, index, "refreshing host badges must not clear the surviving session")
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: index, makeIfNecessary: true))
+            let badge = try XCTUnwrap(descendants(of: cell).compactMap { $0 as? CorralDeviceBadgeView }.first)
+            XCTAssertEqual(badge.isHidden, devices.count == 1)
+        }
     }
 
     func testCatalogRefreshPreservesTabControlsAndAnUncommittedRename() throws {
@@ -111,11 +124,11 @@ final class NativeWorkspaceTests: XCTestCase {
             window.contentView?.layoutSubtreeIfNeeded()
             XCTAssertEqual(window.frame.width, width)
             XCTAssertEqual(workspace.bounds.width, width)
-            XCTAssertGreaterThanOrEqual(workspace.sidebar.frame.width, 180)
+            XCTAssertGreaterThanOrEqual(workspace.sidebarCard.frame.maxX, 180, "the sidebar column keeps its 180pt floor")
             XCTAssertGreaterThanOrEqual(workspace.stageContainer.bounds.width, 246)
-            XCTAssertLessThanOrEqual(workspace.stageContainer.frame.maxX, width)
+            XCTAssertLessThanOrEqual(workspace.stageContainer.frame.maxX, width - CorralCardMetrics.gutter)
             let collapse = workspace.titleBar.collapseButton.convert(workspace.titleBar.collapseButton.bounds, to: workspace.titleBar)
-            XCTAssertLessThanOrEqual(collapse.maxX, workspace.sidebar.frame.width)
+            XCTAssertLessThanOrEqual(collapse.maxX, workspace.sidebarCard.frame.maxX)
             XCTAssertLessThanOrEqual(workspace.sidebar.devicesButton.frame.maxX, workspace.sidebar.settingsButton.frame.minX - 4)
             XCTAssertEqual(workspace.sidebar.devicesButton.superview?.frame.width, workspace.sidebar.frame.width)
             XCTAssertGreaterThanOrEqual(workspace.sidebar.agentsTable.enclosingScrollView?.frame.height ?? 0, 2 * CorralSidebarView.agentRowHeight)
@@ -201,8 +214,8 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertEqual(settingsButton.layer?.borderWidth, 0)
         XCTAssertEqual(settingsButton.layer?.cornerRadius, 6)
         XCTAssertEqual(settingsButton.layer?.backgroundColor?.alpha, 0)
-        XCTAssertEqual(workspace.titleBar.layer?.backgroundColor, CorralAestheticTokens.surface0.cgColor)
-        XCTAssertEqual(workspace.sidebar.layer?.backgroundColor, CorralAestheticTokens.surface0.cgColor)
+        XCTAssertEqual(workspace.titleBar.layer?.backgroundColor, CorralAestheticTokens.canvas.cgColor)
+        XCTAssertNil(workspace.sidebar.layer?.backgroundColor, "the sidebar card's glass shows through its content")
 
         CorralAestheticTokens.themeMode = .light
         XCTAssertEqual(rgb(CorralAestheticTokens.surface0), 0xF5F3EF)
@@ -228,14 +241,20 @@ final class NativeWorkspaceTests: XCTestCase {
         let tab = CorralTab(title: "Terminal", contentView: NSView())
         let workspace = CorralWorkspaceView(tabs: [tab])
         workspace.setTheme(.light)
-        XCTAssertEqual(rgb(workspace.sidebar.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) ?? .clear), 0xF5F3EF)
-        XCTAssertEqual(rgb(workspace.tabBar.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) ?? .clear), 0xF5F3EF)
-        XCTAssertEqual(rgb(workspace.stageContainer.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) ?? .clear), 0xFBFAF8)
-        XCTAssertEqual(rgb(workspace.sidebar.agentsTable.backgroundColor), 0xF5F3EF)
+        XCTAssertNil(workspace.sidebar.layer?.backgroundColor)
+        XCTAssertEqual(workspace.sidebar.agentsTable.backgroundColor.alphaComponent, 0, "tables stay clear after a theme change")
+        XCTAssertEqual(rgb(workspace.tabBar.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) ?? .clear), 0xECEAE5)
+        XCTAssertEqual(rgb(workspace.titleBar.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) ?? .clear), 0xECEAE5)
+        XCTAssertEqual(rgb(workspace.stageContainer.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) ?? .clear), 0xECEAE5)
+        XCTAssertEqual(workspace.sidebarCard.tint.layer?.backgroundColor, (workspace.sidebarCard.material.isHidden
+            ? CorralAestheticTokens.sidebarOpaque : CorralAestheticTokens.sidebarGlassTint).cgColor)
         XCTAssertEqual(workspace.sidebar.settingsButton.layer?.backgroundColor?.alpha, 0)
         XCTAssertEqual(rgb(workspace.sidebar.settingsButton.contentTintColor ?? .clear), 0x8A867E)
         workspace.setTheme(.dark)
-        XCTAssertEqual(rgb(workspace.sidebar.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) ?? .clear), 0x171B22)
+        XCTAssertEqual(rgb(workspace.tabBar.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) ?? .clear), 0x181B21)
+        XCTAssertEqual(workspace.sidebarCard.material.appearance?.name, .darkAqua, "the material follows the workspace theme")
+        XCTAssertEqual(workspace.sidebarCard.tint.layer?.backgroundColor, (workspace.sidebarCard.material.isHidden
+            ? CorralAestheticTokens.sidebarOpaque : CorralAestheticTokens.sidebarGlassTint).cgColor)
     }
 
     func testWorkspaceHasLegacyLeftSidebarAndIndependentHeaders() {
@@ -249,10 +268,11 @@ final class NativeWorkspaceTests: XCTestCase {
             XCTAssertEqual(workspace.tabBar.frame.height, 38, accuracy: 0.1)
             XCTAssertEqual(workspace.titleBar.frame.width, 280, accuracy: 0.1)
             XCTAssertEqual(workspace.titleBar.convert(.zero, to: workspace).x, 0, accuracy: 0.1)
-            XCTAssertEqual(workspace.sidebar.frame.width, 280, accuracy: 0.1)
-            XCTAssertEqual(workspace.tabBar.convert(.zero, to: workspace).x, 280, accuracy: 0.1, "TabBar must begin at the right edge of the 280pt sidebar")
+            XCTAssertEqual(workspace.sidebarCard.frame, NSRect(x: 6, y: 6, width: 274, height: size.height - 38 - 6), "a floating card inset by one gutter")
+            XCTAssertEqual(workspace.sidebar.frame.size, workspace.sidebarCard.bounds.size)
+            XCTAssertEqual(workspace.tabBar.convert(.zero, to: workspace).x, 280, accuracy: 0.1, "TabBar must begin at the right edge of the 280pt sidebar column")
             XCTAssertEqual(workspace.tabBar.frame.width, size.width - 280, accuracy: 0.1)
-            XCTAssertEqual(workspace.stageContainer.frame.height, size.height - 38, accuracy: 0.1)
+            XCTAssertEqual(workspace.stageContainer.frame, NSRect(x: 286, y: 6, width: size.width - 292, height: size.height - 38 - 6), "one gutter around the stage")
         }
         workspace.sidebar.isHidden = true
         workspace.titleBar.isHidden = true
@@ -260,16 +280,18 @@ final class NativeWorkspaceTests: XCTestCase {
         workspace.layoutSubtreeIfNeeded()
         XCTAssertFalse(workspace.sidebar.isHidden)
         XCTAssertFalse(workspace.titleBar.isHidden)
-        XCTAssertEqual(workspace.sidebar.frame.width, 280, accuracy: 0.1)
+        XCTAssertFalse(workspace.sidebarCard.isHidden)
+        XCTAssertEqual(workspace.sidebarCard.frame.maxX, 280, accuracy: 0.1)
         XCTAssertEqual(workspace.tabBar.convert(.zero, to: workspace).x, 280, accuracy: 0.1)
 
         workspace.setSidebarCollapsed(true)
         workspace.layoutSubtreeIfNeeded()
-        XCTAssertEqual(workspace.sidebar.frame.width, 0, accuracy: 0.1)
+        XCTAssertTrue(workspace.sidebarCard.isHidden)
+        XCTAssertEqual(workspace.sidebarCard.frame.width, 0, accuracy: 0.1)
         XCTAssertEqual(workspace.tabBar.convert(.zero, to: workspace).x, 0, accuracy: 0.1)
         XCTAssertEqual(workspace.tabBar.frame.width, 1920, accuracy: 0.1)
         XCTAssertEqual(workspace.tabBar.frame.height, 38, accuracy: 0.1)
-        XCTAssertEqual(workspace.stageContainer.frame.height, 1080 - 38, accuracy: 0.1)
+        XCTAssertEqual(workspace.stageContainer.frame, NSRect(x: 6, y: 6, width: 1920 - 12, height: 1080 - 38 - 6), "a collapsed column leaves only the gutter")
     }
 
     func testHeaderActionSetMatchesLegacyChrome() throws {
@@ -344,7 +366,8 @@ final class NativeWorkspaceTests: XCTestCase {
         window.setFrame(minimumFrame, display: false)
         window.layoutIfNeeded()
         XCTAssertEqual(window.frame, minimumFrame)
-        XCTAssertEqual(workspace.sidebar.frame.width, 180, accuracy: 0.1)
+        XCTAssertEqual(workspace.sidebarCard.frame.maxX, 180, accuracy: 0.1, "the minimum window keeps the 180pt sidebar column")
+        XCTAssertEqual(workspace.stageContainer.frame.width, 480 - 180 - 12, accuracy: 0.1, "two 120pt panes and their gap still fit")
         let undersizedController = CorralWindowController(
             workspaceView: CorralWorkspaceView(),
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 300)
@@ -401,7 +424,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertEqual(settingsCount, 0)
         XCTAssertEqual(window.frame, frame)
         XCTAssertEqual(window.contentView?.bounds, contentBounds)
-        XCTAssertEqual(workspace.stageContainer.frame.size, NSSize(width: 820, height: 662))
+        XCTAssertEqual(workspace.stageContainer.frame.size, NSSize(width: 808, height: 656))
         XCTAssertEqual(tab.contentView.frame.size, workspace.stageContainer.bounds.size)
 
         let refusedResize = controller.windowWillResize(window, to: NSSize(width: 900, height: 500))
@@ -441,23 +464,26 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertEqual(spacesScroll.frame.minY, headers[1].frame.maxY, accuracy: 0.1)
         XCTAssertEqual(sidebar.spacesTable.rect(ofRow: 0).height, 32)
         XCTAssertEqual(sidebar.agentsTable.rect(ofRow: 0).height, 34)
-        // Footer: 44px, settings is a 34px square 8px from the trailing edge.
+        // Footer: 44px inside the 274pt card; the devices pill and the 32px settings square sit 8px from the edges.
         let footer = try XCTUnwrap(sidebar.settingsButton.superview)
         XCTAssertEqual(footer.frame.height, 44, accuracy: 0.1)
         XCTAssertEqual(footer.frame.minY, 0, accuracy: 0.1)
-        XCTAssertEqual(sidebar.settingsButton.frame.size, NSSize(width: 34, height: 35))
-        XCTAssertEqual(sidebar.settingsButton.frame.minX, 238, accuracy: 0.1)
-        XCTAssertEqual(sidebar.settingsButton.frame.maxX, 272, accuracy: 0.1)
+        XCTAssertEqual(sidebar.frame.width, 274, accuracy: 0.1)
+        XCTAssertEqual(sidebar.settingsButton.frame.size, NSSize(width: 32, height: 32))
+        XCTAssertEqual(sidebar.settingsButton.frame.minX, 234, accuracy: 0.1)
+        XCTAssertEqual(sidebar.settingsButton.frame.maxX, 266, accuracy: 0.1)
         XCTAssertEqual(sidebar.settingsButton.frame.midY, sidebar.devicesButton.frame.midY, accuracy: 0.1)
         XCTAssertEqual(sidebar.devicesButton.title, "查看所有主机")
-        XCTAssertEqual(sidebar.devicesButton.frame.minX, 12, accuracy: 0.1)
-        XCTAssertEqual(sidebar.devicesButton.frame.size, NSSize(width: 222, height: 35))
-        XCTAssertEqual(sidebar.devicesButton.layer?.cornerRadius, 8)
+        XCTAssertEqual(sidebar.devicesButton.frame.minX, 8, accuracy: 0.1)
+        XCTAssertEqual(sidebar.devicesButton.frame.size, NSSize(width: 222, height: 32))
+        XCTAssertEqual(sidebar.devicesButton.layer?.cornerRadius, 7)
         XCTAssertEqual(sidebar.devicesButton.layer?.borderWidth, 1)
-        // The selected Space row paints the legacy selection background.
+        // The selected Space row paints the translucent selection fill, inset 8pt with the inner radius.
         let selectedRow = try XCTUnwrap(sidebar.spacesTable.rowView(atRow: 0, makeIfNecessary: true) as? CorralSidebarRowView)
         XCTAssertTrue(selectedRow.isSelected)
-        XCTAssertEqual(selectedRow.fillColor, CorralAestheticTokens.selectionBackground)
+        XCTAssertEqual(selectedRow.fillColor, CorralAestheticTokens.sidebarRowSelected)
+        XCTAssertEqual(selectedRow.backgroundRect, selectedRow.bounds.insetBy(dx: 8, dy: 0))
+        XCTAssertEqual(selectedRow.backgroundRadius, 7)
         XCTAssertNil((sidebar.spacesTable.rowView(atRow: 1, makeIfNecessary: true) as? CorralSidebarRowView)?.fillColor)
     }
 
@@ -483,14 +509,15 @@ final class NativeWorkspaceTests: XCTestCase {
         let controller = CorralWindowController(workspaceView: workspace)
         let window = try XCTUnwrap(controller.window)
         window.layoutIfNeeded()
-        XCTAssertEqual(content.frame.width, 1400 - 280, accuracy: 0.1)
+        XCTAssertEqual(content.frame.width, 1400 - 280 - 12, accuracy: 0.1)
         workspace.setSidebarCollapsed(true)
         window.layoutIfNeeded()
-        XCTAssertEqual(workspace.stageContainer.frame, NSRect(x: 0, y: 0, width: 1400, height: 860 - 38))
-        XCTAssertEqual(content.convert(content.bounds, to: nil), NSRect(x: 0, y: 0, width: 1400, height: 860 - 38))
+        XCTAssertTrue(workspace.sidebarCard.isHidden, "a collapsed sidebar leaves no card and no padded column")
+        XCTAssertEqual(workspace.stageContainer.frame, NSRect(x: 6, y: 6, width: 1400 - 12, height: 860 - 38 - 6))
+        XCTAssertEqual(content.convert(content.bounds, to: nil), NSRect(x: 6, y: 6, width: 1400 - 12, height: 860 - 38 - 6))
         workspace.setSidebarCollapsed(false)
         window.layoutIfNeeded()
-        XCTAssertEqual(content.frame.width, 1400 - 280, accuracy: 0.1)
+        XCTAssertEqual(content.frame.width, 1400 - 280 - 12, accuracy: 0.1)
     }
 
     func testChromeExposesStableAccessibilityIdentifiersAndActions() throws {
@@ -564,7 +591,8 @@ final class NativeWorkspaceTests: XCTestCase {
             XCTAssertEqual(frame.midY, 19, accuracy: 0.1, "Pills share the 38px header centerline with the sidebar toggle")
             XCTAssertEqual(item.layer?.cornerRadius, 6)
         }
-        XCTAssertEqual(bar.convert(items[0].bounds, from: items[0]).minX, 9, accuracy: 0.1)
+        XCTAssertEqual(bar.convert(items[0].bounds, from: items[0]).minX, CorralCardMetrics.gutter, accuracy: 0.1,
+                       "the first capsule starts on the stage card's leading edge")
         let capsule = try XCTUnwrap(bar.activeCapsuleFrame)
         XCTAssertGreaterThanOrEqual(capsule.size.width, 44 - 0.5)
         XCTAssertLessThanOrEqual(capsule.size.width, 160 + 0.5)
@@ -679,9 +707,9 @@ final class NativeWorkspaceTests: XCTestCase {
             XCTAssertEqual(workspace.frame, window.contentView?.bounds)
             XCTAssertEqual(workspace.titleBar.frame.maxY, workspace.bounds.maxY, accuracy: 0.1)
             XCTAssertEqual(workspace.tabBar.frame.maxY, workspace.bounds.maxY, accuracy: 0.1)
-            XCTAssertEqual(workspace.sidebar.frame.minY, 0, accuracy: 0.1)
-            XCTAssertEqual(workspace.sidebar.frame.maxY, workspace.bounds.maxY - CorralWorkspaceView.headerHeight, accuracy: 0.1)
-            XCTAssertEqual(workspace.stageContainer.frame.minY, 0, accuracy: 0.1)
+            XCTAssertEqual(workspace.sidebarCard.frame.minY, CorralCardMetrics.gutter, accuracy: 0.1)
+            XCTAssertEqual(workspace.sidebarCard.frame.maxY, workspace.bounds.maxY - CorralWorkspaceView.headerHeight, accuracy: 0.1)
+            XCTAssertEqual(workspace.stageContainer.frame.minY, CorralCardMetrics.gutter, accuracy: 0.1)
             XCTAssertEqual(workspace.stageContainer.frame.maxY, workspace.bounds.maxY - CorralWorkspaceView.headerHeight, accuracy: 0.1)
         }
     }
@@ -821,7 +849,14 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(previewBanner.isHidden)
         workspace.synchronizeWorkspaceTabs([pinned, regular], selectedTabID: pinned.id, previewSessionID: previewID)
         workspace.layoutSubtreeIfNeeded(); workspace.tabBar.layoutSubtreeIfNeeded()
-        XCTAssertFalse(previewBanner.isHidden)
+        XCTAssertTrue(previewBanner.isHidden, "a terminal preview carries no preview chrome")
+        XCTAssertEqual(workspace.previewSessionID, previewID)
+        workspace.showsPreviewBanner = true
+        workspace.layoutSubtreeIfNeeded()
+        XCTAssertFalse(previewBanner.isHidden, "a GUI preview keeps its exit control")
+        let stageTop = workspace.convert(workspace.stageContainer.bounds, from: workspace.stageContainer).maxY
+        let bannerTop = workspace.convert(previewBanner.bounds, from: previewBanner).maxY
+        XCTAssertGreaterThanOrEqual(stageTop - bannerTop, CorralViewportHeaderView.height, "the banner stays clear of the GUI pane's header controls")
         XCTAssertEqual(workspace.previewExitButton.accessibilityLabel(), "退出预览")
         XCTAssertFalse(pinned.isPreview)
         XCTAssertFalse(regular.isPreview, "preview state belongs to the Store, not its host Tab")
@@ -837,6 +872,10 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertEqual(closedTabs, [regular.id], "a regular Tab x always closes that Tab")
         XCTAssertFalse(closedPreview, "Tab close never exits preview")
         XCTAssertFalse(previewBanner.isHidden, "closing another Tab does not change Store-owned preview state")
+        workspace.showsPreviewBanner = false
+        XCTAssertTrue(previewBanner.isHidden, "returning to the terminal removes the preview chrome")
+        XCTAssertEqual(workspace.previewSessionID, previewID, "hiding the chrome never ends the preview")
+        workspace.showsPreviewBanner = true
 
         workspace.previewExitButton.performClick(nil)
         XCTAssertTrue(closedPreview, "the independent preview control emits onClosePreview")
@@ -903,7 +942,7 @@ final class NativeWorkspaceTests: XCTestCase {
         XCTAssertTrue(dialog.presentedWindow === window)
         XCTAssertEqual(window.frame, initialFrame)
         XCTAssertEqual(window.contentView?.bounds, initialBounds)
-        XCTAssertEqual(workspace.stageContainer.frame.size, NSSize(width: 820, height: 662))
+        XCTAssertEqual(workspace.stageContainer.frame.size, NSSize(width: 808, height: 656))
         let activeTabContent = try XCTUnwrap(workspace.activeTabID.flatMap(workspace.view(forTab:)))
         XCTAssertTrue(workspace.stageContainer.subviews.contains { $0 === activeTabContent })
 
@@ -914,7 +953,7 @@ final class NativeWorkspaceTests: XCTestCase {
 
     func testWindowUsesTransparentFullSizeNativeTitlebar() {
         let window = CorralWindow(title: "Test")
-        XCTAssertTrue(window.backgroundColor.isEqual(CorralAestheticTokens.surface0))
+        XCTAssertTrue(window.backgroundColor.isEqual(CorralAestheticTokens.canvas))
         XCTAssertTrue(window.styleMask.contains(.titled))
         XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
         XCTAssertTrue(window.titlebarAppearsTransparent)

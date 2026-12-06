@@ -11,6 +11,18 @@ final class CorralNativeTerminalView: TerminalView, NSTextContent {
     static let defaultBackgroundColor = NSColor(srgbRed: 16.0 / 255, green: 17.0 / 255, blue: 21.0 / 255, alpha: 1)
     static let lightForegroundColor = NSColor(srgbRed: 58.0 / 255, green: 56.0 / 255, blue: 53.0 / 255, alpha: 1)
     static let lightBackgroundColor = NSColor(srgbRed: 251.0 / 255, green: 250.0 / 255, blue: 248.0 / 255, alpha: 1)
+    /// The light card CLIs paint behind dispatched messages, drawn dark on the dark stage only.
+    static let darkCardBackgrounds: [Attribute.Color: Attribute.Color] = [
+        .trueColor(red: 244, green: 244, blue: 240): .trueColor(red: 40, green: 47, blue: 57)
+    ]
+    /// Pi's cc-dark message and tool cards, drawn as their cc-light pairs on the light stage only.
+    /// cc-dark paints user messages and successful tools the same #1E1E2E, so both take the user-message pair.
+    static let lightCardBackgrounds: [Attribute.Color: Attribute.Color] = [
+        .trueColor(red: 30, green: 30, blue: 46): .trueColor(red: 240, green: 238, blue: 244),
+        .trueColor(red: 27, green: 25, blue: 36): .trueColor(red: 241, green: 243, blue: 249),
+        .trueColor(red: 42, green: 27, blue: 34): .trueColor(red: 252, green: 239, blue: 241),
+        .trueColor(red: 33, green: 28, blue: 48): .trueColor(red: 244, green: 239, blue: 250)
+    ]
 
     /// U+F418 (Pi's footer branch icon), registered for this process only; its outline is centred on monospace digits.
     private static let symbolFontDescriptor: NSFontDescriptor? = {
@@ -30,7 +42,6 @@ final class CorralNativeTerminalView: TerminalView, NSTextContent {
     }
 
     private let pasteboard: NSPasteboard
-    private var displayFilter = CorralTerminalFilter()
     nonisolated var contentType: NSTextContentType? {
         get { nil }
         set {}
@@ -123,9 +134,38 @@ final class CorralNativeTerminalView: TerminalView, NSTextContent {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    private var hasDeferredOutput = false
+
+    private var canDisplayOutput: Bool {
+        guard !isHiddenOrHasHiddenAncestor else { return false }
+        guard let window else { return true } // Detached views also support offscreen rendering.
+        return !window.isMiniaturized && window.occlusionState.contains(.visible)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        super.viewWillMove(toWindow: newWindow)
+        if let newWindow {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowOcclusionChanged(_:)),
+                                                  name: NSWindow.didChangeOcclusionStateNotification, object: newWindow)
+        }
+    }
+
     override func viewDidUnhide() {
         super.viewDidUnhide()
-        // Reconcile search, cursor and display state after engine-only background feeds.
+        refreshDeferredOutput()
+    }
+
+    @objc private func windowOcclusionChanged(_ notification: Notification) {
+        refreshDeferredOutput()
+    }
+
+    private func refreshDeferredOutput() {
+        guard hasDeferredOutput, canDisplayOutput else { return }
+        hasDeferredOutput = false
+        // Reconcile search, cursor and pending paint once on reveal, even without a new PTY byte.
         getTerminal().updateFullScreen()
         feed(byteArray: [])
         needsDisplay = true
@@ -229,6 +269,12 @@ final class CorralNativeTerminalView: TerminalView, NSTextContent {
 
     func applyTerminalTheme(isDark: Bool) {
         getTerminal().ansi256PaletteStrategy = .xterm
+        // Dark-themed CLIs keep painting text white (Claude Code: 38;5;231) on the light stage;
+        // raise only such foregrounds, never their backgrounds or the light palette itself.
+        minimumContrastRatio = isDark ? 1 : 4.5
+        // Applied while drawing, so cards already on screen follow a theme switch in either direction;
+        // their text is then raised against the card actually drawn.
+        backgroundColorMap = isDark ? Self.darkCardBackgrounds : Self.lightCardBackgrounds
         installColors(isDark ? CorralTerminalPalette.darkANSI16 : CorralTerminalPalette.lightANSI16)
         setTerminalColors(
             foreground: isDark ? Self.defaultForegroundColor : Self.lightForegroundColor,
@@ -244,30 +290,19 @@ final class CorralNativeTerminalView: TerminalView, NSTextContent {
 
     func replaceSnapshot(_ bytes: Data) {
         getTerminal().resetToInitialState()
-        displayFilter.reset()
-        let normalized = Data(Self.normalizeSnapshotLineEndings(bytes))
-        let mapped = CorralTerminalFilter.remapTrueColorBackground(normalized)
-        feedMappedANSI(mapped)
+        feedRemoteANSI(Self.normalizeSnapshotLineEndings(bytes)[...])
     }
 
     func feedRemoteANSI(_ bytes: ArraySlice<UInt8>) {
-        let mapped = displayFilter.process(Data(bytes))
-        guard !mapped.isEmpty else { return }
-        feedMappedANSI(mapped)
-    }
-
-    func finishRemoteANSI() {
-        let remaining = displayFilter.finish()
-        guard !remaining.isEmpty else { return }
-        feedMappedANSI(remaining)
-    }
-
-    private func feedMappedANSI(_ bytes: Data) {
         // Hidden permanent Tabs still parse every byte in order. TerminalView.feed
         // also schedules per-view blink scans/paints; that work belongs only to
         // visible panes and can otherwise starve the shared event consumer.
-        if isHiddenOrHasHiddenAncestor { getTerminal().feed(buffer: Array(bytes)[...]) }
-        else { feed(byteArray: Array(bytes)[...]) }
+        if canDisplayOutput { feed(byteArray: bytes) }
+        else {
+            hasDeferredOutput = true
+            getTerminal().feed(buffer: bytes)
+        }
+        getTerminal().collectUnusedCellResources(afterFeeding: bytes.count)
     }
 
     private static func normalizeSnapshotLineEndings(_ data: Data) -> [UInt8] {
@@ -292,6 +327,7 @@ final class CorralNativeTerminalView: TerminalView, NSTextContent {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        refreshDeferredOutput()
         updateBackingScale()
         if let window = window as? CorralWindow {
             window.onTerminalKeyDown = { [weak window] event in
@@ -372,26 +408,13 @@ final class CorralNativeTerminalView: TerminalView, NSTextContent {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        let selectAllItem = NSMenuItem(title: "全选", action: #selector(selectAll(_:)), keyEquivalent: "")
-        selectAllItem.target = self
-        return CorralTerminalContextMenu(
-            onCopy: { [weak self] in guard let self else { return }; self.copy(self) },
-            onPaste: { [weak self] in guard let self else { return }; self.paste(self) },
-            onClear: { [weak self] in guard let self else { return }; self.clearTerminalBuffer(self) },
-            selectAllMenuItem: selectAllItem,
-            workspaceActions: workspaceContextMenuActions?()
-        )
+        workspaceContextMenuActions?().map(CorralTerminalContextMenu.init)
     }
 
-    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(clearTerminalBuffer(_:)) { return true }
-        return super.validateUserInterfaceItem(item)
-    }
-
-    @objc private func clearTerminalBuffer(_ sender: Any?) {
-        selection.selectNone()
-        getTerminal().buffer.clear()
-        needsDisplay = true
+    /// Shown as a plain pop-up: macOS appends AutoFill and other system items only to context menus.
+    override func rightMouseDown(with event: NSEvent) {
+        guard let menu = menu(for: event) else { return super.rightMouseDown(with: event) }
+        menu.popUp(positioning: nil, at: convert(event.locationInWindow, from: nil), in: self)
     }
 
     private(set) var isSendingEngineReport = false

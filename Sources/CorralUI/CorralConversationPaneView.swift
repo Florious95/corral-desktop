@@ -191,7 +191,10 @@ public final class CorralConversationPaneView: NSView {
         let history = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - composerHeight))
         transcript.frame = history
         overlay.frame = history
-        composer.frame = CGRect(x: 0, y: history.maxY, width: bounds.width, height: composerHeight)
+        // The input card, not the composer's transparent margin, lines up with the transcript's reading column.
+        let column = CorralConversationTranscriptView.readingColumn(width: bounds.width)
+        let x = max(0, column.x - CorralConversationComposer.cardInset)
+        composer.frame = CGRect(x: x, y: history.maxY, width: min(bounds.width - x, column.width + CorralConversationComposer.cardInset * 2), height: composerHeight)
     }
 
     public override func mouseDown(with event: NSEvent) { onFocus?() }
@@ -239,8 +242,8 @@ public struct CorralViewportHeaderState: Equatable, Sendable {
     }
 }
 
-/// 40pt viewport header for managed agent panes in either presentation: provider, native session title,
-/// model, authoritative run state or a switch notice, and the GUI/terminal segmented switcher.
+/// 40pt viewport header of a GUI-presented agent pane: provider, native session title, model,
+/// authoritative run state or a switch notice, and the GUI/terminal segmented switcher. Terminal panes have none.
 @MainActor
 public final class CorralViewportHeaderView: NSView, NSTextFieldDelegate {
     public static let height: CGFloat = 40
@@ -350,6 +353,8 @@ public final class CorralViewportHeaderView: NSView, NSTextFieldDelegate {
     @objc private func showActions(_ sender: NSButton) {
         onFocus?()
         guard let menu = makeActionMenu?() else { return }
+        // The menu follows the window's theme, not whatever appearance the pane's stage carries.
+        menu.appearance = window?.effectiveAppearance
         menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.maxX, y: sender.bounds.maxY + 4), in: sender)
     }
 
@@ -439,6 +444,7 @@ public final class CorralViewportHeaderView: NSView, NSTextFieldDelegate {
         iconView?.refreshTheme()
         modeControl.refreshTheme()
         moreButton.image = CorralLegacyIcon.image(.more, size: 18)
+        moreButton.contentTintColor = CorralAestheticTokens.textSecondary
         applyStatus()
     }
 

@@ -5,7 +5,8 @@ import Foundation
 public enum ConversationCapability {
     public static let conversation = "conversation_v1"
     public static let window = "conversation_window_v1"
-    /// Offered in `auth`; GUI frames are only sent after `auth_ack` echoes both.
+    /// Offered in `auth`. GUI frames need `auth_ack` to echo `conversation`; without `window` the host only streams
+    /// native records (the Android-compatible protocol) and the client projects them itself.
     public static let offered = [conversation, window]
 }
 
@@ -158,11 +159,14 @@ public struct ConversationEvent: Equatable, Sendable {
     public let viewID: String?
     public let sourceEpoch: String?
     public let event: Data
-    public init(reference: SessionReference, viewID: String?, sourceEpoch: String?, event: Data) {
+    /// A plain stream's record number; 0 for windowed frames and for server-synthesized, non-replayable records.
+    public let seq: UInt64
+    public init(reference: SessionReference, viewID: String?, sourceEpoch: String?, event: Data, seq: UInt64 = 0) {
         self.reference = reference
         self.viewID = viewID
         self.sourceEpoch = sourceEpoch
         self.event = event
+        self.seq = seq
     }
 }
 

@@ -12,6 +12,8 @@ import Foundation
 ///   each acknowledged only after adoption. HTTP failures stay local to this pane.
 /// - Control lane: a non-windowed stream whose replay is ignored; it proves a TUI-mode pane's native mode and
 ///   carries `switch_mode` back to RPC, because a Pi TUI has no windowed source.
+/// - Plain stream (hosts without `conversation_window_v1`, as Android uses them): the control lane is the whole view.
+///   Its native records are projected locally and it is resumed after the last applied seq.
 /// The presented mode follows the native mode Core confirms, never the local switch intent.
 @MainActor
 final class ConversationSessionController {
@@ -34,7 +36,6 @@ final class ConversationSessionController {
         var force: Bool
         var awaitingConsent = false
         var commandID: String?
-        let automatic: Bool
         var started = Date()
     }
 
@@ -44,6 +45,7 @@ final class ConversationSessionController {
         var modelID: String?
         var modelProvider: String?
         var thinkingLevel: String?
+        var sessionID: String?
     }
 
     struct Draft: Equatable {
@@ -81,13 +83,15 @@ final class ConversationSessionController {
     private(set) lazy var controls = makeControls()
     private func makeControls() -> ConversationControlsController {
         let value = ConversationControlsController(reference: key.reference) { [weak self] in
-            guard let self, self.controlReady, let ready = self.ready else { return nil }
+            guard let self, self.controlReady else { return nil }
+            // A plain stream has no view identity; its stream id scopes catalog answers instead.
+            guard let ready = self.ready else { return self.windowed ? nil : .init(epoch: self.connectionEpoch, viewID: "", sourceEpoch: self.projection.stream ?? "", sessionID: "") }
             return .init(epoch: self.connectionEpoch, viewID: ready.viewID, sourceEpoch: ready.sourceEpoch, sessionID: ready.sessionID)
         }
         value.send = { [weak self] command in guard let self else { throw SessionLinkFailure.disconnected }; try await self.send(command) }
         value.canChangeSettings = { [weak self] in self?.inputReady == true && self?.pendingPrompt == nil && self?.pendingAbort == nil }
         value.onChange = { [weak self] in self?.refreshControlsPresentation(); self?.updateSuggestions(); self?.publish() }
-        value.onSettingsChanged = { [weak self] in self?.requestNativeState() }
+        value.onSettingsChanged = { [weak self] in self?.requestNativeState(); self?.settingsStateID = self?.stateCommandID }
         return value
     }
 
@@ -96,7 +100,12 @@ final class ConversationSessionController {
     let pane = CorralConversationPaneView()
     let header = CorralViewportHeaderView()
     private(set) var lane: Lane = .windowed
+    /// The host offers windowed history. Without it the plain stream is the structured view, projected here.
+    var windowed = true
+    private(set) var projection = ConversationStreamProjection()
     private(set) var nativeMode: NativeMode = .unknown
+    // Host state alone never authorizes replacing the terminal viewport.
+    private var guiSelected = false
     /// Core proved this pane is a managed structured agent (a windowed or control ready arrived).
     private(set) var managed = false
     /// Neither lane can attach: the pane is not (or no longer) a managed agent; plain terminal.
@@ -105,8 +114,6 @@ final class ConversationSessionController {
     private var controlProbeAttempted = false
     private var controlRecoveries: [Date] = []
     private var notice: (text: String, tone: CorralViewportHeaderState.Tone, until: Date)?
-    /// The user's default open mode, applied once after an explicit open when the pane is idle.
-    private var preferredOnOpen: CorralViewportHeaderState.Mode?
     private var switchTimeout: Task<Void, Never>?
     private static let switchTimeoutSeconds: Double = 45
     private(set) var phase: Phase = .subscribing
@@ -123,6 +130,12 @@ final class ConversationSessionController {
     var onPresentationChange: () -> Void = {}
     /// Busy native work needs explicit consent before a forced switch; nil answer means cancelled.
     var onConsentNeeded: (CorralViewportHeaderState.Mode) -> Void = { _ in }
+    /// The host's live activity for this session (the sidebar's Working state). A terminal pane's control
+    /// lane keeps no run state of its own; only a plain stream also projects one.
+    var hostWorking: () -> Bool = { false }
+    private var working: Bool { hostWorking() || (!windowed && liveState?.running == true) }
+    /// A GUI switch awaiting busy consent is only an intent: no event may select the GUI for it.
+    private var guiSwitchApproved: Bool { modeSwitch?.target == .gui && modeSwitch?.awaitingConsent == false }
 
     private var buffered: [ConversationUpdate] = []
     private var olderState: CorralConversationPaneState.Older = .complete
@@ -131,7 +144,10 @@ final class ConversationSessionController {
     private var bodyInFlight: String?
     private var bodyFailures: [String: (revision: UInt64, code: String)] = [:]
     private var requestSerial = 0
+    private let requestTag = String(UUID().uuidString.prefix(8)).lowercased()
     private var stateCommandID: String?
+    /// The state read a confirmed model/thinking change asked for; the picker stays pending until it lands.
+    private var settingsStateID: String?
     private var usageCommandID: String?
     private var usageTimeout: Task<Void, Never>?
     private(set) var usageDashboard: CorralUsageDashboardController?
@@ -147,7 +163,7 @@ final class ConversationSessionController {
                 return .init(epoch: ConnectionEpoch(0), sessionID: "", viewID: "", ready: false, running: nil, queued: 0,
                              inputPending: false, markedText: false, title: "")
             }
-            return .init(epoch: connectionEpoch, sessionID: ready?.sessionID ?? "", viewID: transcript?.viewID ?? "", ready: structuredReady,
+            return .init(epoch: connectionEpoch, sessionID: sessionID ?? "", viewID: transcript?.viewID ?? "", ready: structuredReady,
                   running: liveState?.running, queued: liveState?.queued ?? 0, inputPending: pendingPrompt != nil || pendingAbort != nil,
                   markedText: pane.composer.editor.hasMarkedText() || (header.renameField.currentEditor() as? NSTextView)?.hasMarkedText() == true,
                   title: nativeState.sessionName ?? title)
@@ -167,10 +183,11 @@ final class ConversationSessionController {
         operations.onNotice = { [weak self] in self?.showNotice($0, tone: .warning) }
         operations.onNeedFreshView = { [weak self] in self?.refreshMutationView() }
         operations.onTransition = { [weak self] sid, text in
-            guard let self, self.ready?.sessionID == sid else { return }
+            guard let self, self.sessionID == sid else { return }
             if let text { self.restoreDraft(Draft(text: text, sessionID: sid)); self.onDraftChange(self.draft) }
             self.requestNativeState()
         }
+        operations.nativeReceipts = !windowed
         return operations
     }
     private var recoveries: [Date] = []
@@ -193,10 +210,9 @@ final class ConversationSessionController {
         header.onSelectMode = { [weak self] mode in self?.requestSwitch(to: mode) }
         header.makeActionMenu = { [weak self] in self?.actionMenu() }
         header.onChooseModel = { [weak self] in self?.openModelPicker() }
-        pane.composer.onSlash = { [weak self] in self?.showCompletions(shortcuts: false) }
-        pane.composer.onShortcuts = { [weak self] in self?.showCompletions(shortcuts: true) }
         pane.composer.onManageTemplates = { [weak self] in self?.openPromptLibrary() }
         pane.composer.onAttach = { [weak self] in self?.chooseFiles() }
+        Self.warmAttachmentPanel()
         pane.composer.onRemoveAttachment = { [weak self] in self?.removeAttachment($0) }
         pane.composer.onChooseSuggestion = { [weak self] in self?.chooseSuggestion($0) }
         pane.composer.onDismissSuggestions = { [weak self] in self?.dismissSuggestions() }
@@ -208,29 +224,37 @@ final class ConversationSessionController {
     }
 
     /// Whether this pane should currently show the structured view instead of the terminal.
-    var presentsConversation: Bool { !unavailable && nativeMode != .tui }
-    /// Managed panes (and panes still being identified) carry the viewport header in either presentation.
-    var presentsHeader: Bool { !unavailable }
+    var presentsConversation: Bool { guiSelected && !unavailable && nativeMode == .rpc }
+    /// The native session this pane shows: the windowed ready's, or Pi's own `get_state` on a plain stream.
+    var sessionID: String? { ready?.sessionID ?? (windowed ? nil : nativeState.sessionID) }
 
     func start() {
         inputRetired = false
         mutationRefreshPending = false
         retiredViewID = nil
         phase = .subscribing
-        lane = .windowed
+        lane = windowed && guiSelected ? .windowed : .control
+        operations.nativeReceipts = !windowed
         publish()
-        subscribe(.windowed)
+        subscribe(lane)
     }
 
     private func subscribe(_ target: Lane) {
-        lane = target
-        let reference = key.reference
-        let command: ClientCommand = target == .windowed ? .conversationSubscribe(reference: reference) : .conversationSubscribeControl(reference: reference)
+        lane = windowed ? target : .control
+        let command = subscription(lane)
         Task { @MainActor [weak self] in
             guard let self else { return }
             do { try await self.send(command) }
             catch { self.phase = .recovering("network"); self.publish() }
         }
+    }
+
+    /// Without windowed history every subscription is the plain stream, resumed where its applied records stop.
+    private func subscription(_ target: Lane) -> ClientCommand {
+        let reference = key.reference
+        if windowed { return target == .windowed ? .conversationSubscribe(reference: reference) : .conversationSubscribeControl(reference: reference) }
+        guard let stream = projection.stream else { return .conversationSubscribeControl(reference: reference) }
+        return .conversationSubscribeControl(reference: reference, stream: stream, afterSeq: projection.lastSeq)
     }
 
     /// A reconnect invalidates every view; the pane keeps its rows while the new view's history loads.
@@ -274,9 +298,6 @@ final class ConversationSessionController {
         operations.stop()
         invalidateInput()
         closeUsage()
-        let reference = key.reference
-        let send = self.send
-        Task { @MainActor in try? await send(.conversationUnsubscribe(reference: reference)) }
     }
 
     // MARK: Wire events
@@ -290,10 +311,7 @@ final class ConversationSessionController {
         invalidateInput()
         if draft.sessionID != value.sessionID {
             nativeState = NativeState()
-            if draft.sessionID != nil { onDraftChange(draft) }
-            var restored = onLoadDraft(value.sessionID) ?? (draft.sessionID == nil ? draft : Draft())
-            restored.sessionID = value.sessionID
-            restoreDraft(restored); onDraftChange(draft)
+            adoptDraft(for: value.sessionID)
         }
         if transcript?.initialAdopted == true { staleRows = rows() }
         lane = .windowed
@@ -301,7 +319,11 @@ final class ConversationSessionController {
         unavailable = false
         controlProbeAttempted = false
         nativeMode = value.mode == "tui" ? .tui : .rpc
-        if modeSwitch?.target == .gui { finishSwitch(notice: nil) }
+        if nativeMode == .tui { guiSelected = false }
+        if guiSwitchApproved {
+            guiSelected = nativeMode == .rpc
+            finishSwitch(notice: nil)
+        }
         ready = value
         transcript = ConversationTranscript(ready: value)
         buffered.removeAll()
@@ -316,11 +338,19 @@ final class ConversationSessionController {
         onPresentationChange()
         loadInitial()
         requestNativeState()
-        applyPreferredModeIfIdle()
+    }
+
+    /// Drafts belong to a native session: leaving one saves its draft, entering one restores its own.
+    private func adoptDraft(for sessionID: String) {
+        if draft.sessionID != nil { onDraftChange(draft) }
+        var restored = onLoadDraft(sessionID) ?? (draft.sessionID == nil ? draft : Draft())
+        restored.sessionID = sessionID
+        restoreDraft(restored); onDraftChange(draft)
     }
 
     /// A control lane's ready is the worker's own statement of the pane's mode.
-    func handleControlReady(mode: String, running: Bool) {
+    func handleControlReady(mode: String, running: Bool, stream: String = "", reset: Bool = false, truncated: Bool = false) {
+        guard windowed else { adoptStream(mode: mode, running: running, stream: stream, reset: reset, truncated: truncated); return }
         lane = .control
         managed = true
         unavailable = false
@@ -331,11 +361,6 @@ final class ConversationSessionController {
             if var pending = modeSwitch, pending.target == .tui, pending.commandID != nil {
                 // Core refuses an unforced switch while Pi works, and that refusal went to the retired view.
                 if running, !pending.force {
-                    if pending.automatic {
-                        finishSwitch(notice: "Pi 正在运行任务，已保持 GUI", tone: .warning)
-                        subscribe(.windowed)
-                        return
-                    }
                     pending.awaitingConsent = true
                     pending.commandID = nil
                     modeSwitch = pending
@@ -349,18 +374,54 @@ final class ConversationSessionController {
                 publish()
                 return
             }
-            // Not a TUI after all: the structured view belongs on the windowed lane.
+            if guiSwitchApproved { guiSelected = true }
+            // An RPC worker does not imply that this client selected its GUI.
+            if guiSelected { subscribe(.windowed) }
+            publish()
             onPresentationChange()
-            subscribe(.windowed)
             return
         }
+        guiSelected = false
         if let pending = modeSwitch {
             if pending.target == .tui { finishSwitch(notice: nil) }
-            else if pending.commandID == nil { sendSwitch() }
+            else if pending.commandID == nil, !pending.awaitingConsent { sendSwitch() }
         }
         publish()
         onPresentationChange()
-        applyPreferredModeIfIdle()
+    }
+
+    /// A plain stream's ready: the stream is this pane's structured view, in whichever mode the worker reports.
+    private func adoptStream(mode: String, running: Bool, stream: String, reset: Bool, truncated: Bool) {
+        if reset || projection.stream != stream {
+            // A different stream replays from its start; a resumed one only continues after the last applied seq.
+            if projection.stream != nil { invalidateInput() }
+            projection.reset(stream: stream, truncated: truncated)
+        }
+        projection.adopt(running: running)
+        lane = .control
+        managed = true
+        unavailable = false
+        mutationRefreshPending = false
+        let confirmed: NativeMode = mode == "tui" ? .tui : .rpc
+        nativeMode = confirmed
+        if confirmed == .tui { guiSelected = false }
+        else if guiSwitchApproved { guiSelected = true }
+        phase = .ready
+        liveState = ConversationLiveState(running: running, queued: projection.queued, mode: mode)
+        if let target = modeSwitch?.target, modeSwitch?.awaitingConsent == false, (target == .tui) == (confirmed == .tui) { finishSwitch(notice: nil) }
+        publish()
+        onPresentationChange()
+        requestNativeState()
+    }
+
+    /// One native record of a plain stream: projected into rows, and its run state adopted as authoritative.
+    private func project(_ object: [String: Any], seq: UInt64) {
+        projection.apply(seq: seq, event: object)
+        if projection.running != liveState?.running || projection.queued != liveState?.queued {
+            adoptLiveState(ConversationLiveState(running: projection.running, queued: projection.queued, mode: nativeMode == .tui ? "tui" : "rpc"))
+        }
+        if ConversationStreamProjection.isConfirmedNewSession(object) || object["type"] as? String == "session_reset" { requestNativeState() }
+        publish()
     }
 
     func handleUpdate(_ update: ConversationUpdate) {
@@ -387,13 +448,12 @@ final class ConversationSessionController {
 
     func handleEvent(_ event: ConversationEvent) {
         guard event.reference == key.reference else { return }
-        if let object = try? JSONSerialization.jsonObject(with: event.event) as? [String: Any] {
-            if operations.handle(event, object: object) || controls.handle(event, object: object) { return }
-        }
+        let object = try? JSONSerialization.jsonObject(with: event.event) as? [String: Any]
+        if !windowed, lane == .control, let object { project(object, seq: event.seq) }
+        if let object, operations.handle(event, object: object) || controls.handle(event, object: object) { return }
         // A control lane replays retained native records; only our response and mode changes matter.
-        if lane == .control, !Self.mentions(event.event, ["worker_mode", modeSwitch?.commandID].compactMap { $0 }) { return }
-        guard event.viewID == nil || event.viewID == transcript?.viewID,
-              let object = try? JSONSerialization.jsonObject(with: event.event) as? [String: Any] else { return }
+        if windowed, lane == .control, !Self.mentions(event.event, ["worker_mode", modeSwitch?.commandID].compactMap { $0 }) { return }
+        guard event.viewID == nil || event.viewID == transcript?.viewID, let object else { return }
         if object["type"] as? String == "worker_mode", let mode = object["mode"] as? String {
             handleWorkerMode(mode)
             return
@@ -416,8 +476,10 @@ final class ConversationSessionController {
         guard id == stateCommandID else { return }
         stateCommandID = nil
         guard object["success"] as? Bool == true, let data = object["data"] as? [String: Any],
-              data["sessionId"] == nil || data["sessionId"] as? String == ready?.sessionID else { return }
+              !windowed || data["sessionId"] == nil || data["sessionId"] as? String == ready?.sessionID else { return }
         var state = NativeState()
+        state.sessionID = (data["sessionId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if !windowed, let sid = state.sessionID, sid != draft.sessionID { adoptDraft(for: sid) }
         state.sessionName = (data["sessionName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if let model = data["model"] as? [String: Any] {
             state.model = (model["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? model["id"] as? String
@@ -472,7 +534,11 @@ final class ConversationSessionController {
                 return
             }
         case .control:
-            if reason == .lost, recoverControl() { return }
+            if reason == .lost, recoverControl() {
+                // The plain stream is the view: input waits for its resumed ready.
+                if !windowed { phase = .recovering("lost"); publish() }
+                return
+            }
         }
         phase = .closed(reason)
         managed = false
@@ -498,35 +564,60 @@ final class ConversationSessionController {
 
     // MARK: Mode switching
 
-    /// The viewport switcher and the default-mode preference share this one serial native operation.
-    func requestSwitch(to target: CorralViewportHeaderState.Mode, automatic: Bool = false) {
+    /// Only the user's viewport switcher or action menu changes a pane's mode; selecting a session never does.
+    func requestSwitch(to target: CorralViewportHeaderState.Mode) {
         guard modeSwitch == nil, managed, !unavailable else { return }
         guard !pane.composer.editor.hasMarkedText(), (header.renameField.currentEditor() as? NSTextView)?.hasMarkedText() != true else {
-            if !automatic { showNotice("请先完成输入法组字，再切换模式", tone: .warning) }
+            showNotice("请先完成输入法组字，再切换模式", tone: .warning)
             return
         }
         guard pendingPrompt == nil, pendingAbort == nil, !operations.isBusy, !controls.settingsPending else {
-            if !automatic { showNotice("请等待发送或停止确认，再切换模式", tone: .warning) }
+            showNotice("请等待发送或停止确认，再切换模式", tone: .warning)
             return
         }
-        let current: CorralViewportHeaderState.Mode = nativeMode == .tui ? .tui : .gui
+        let current: CorralViewportHeaderState.Mode = presentsConversation ? .gui : .tui
         guard target != current else { return }
-        // Each direction needs its own attached lane; otherwise nothing is written.
-        let attached = target == .tui ? (lane == .windowed && transcript != nil) : (lane == .control && phase == .ready)
-        guard attached else {
-            if !automatic { showNotice("会话尚未就绪，请稍后再切换", tone: .warning) }
+        // An RPC worker already feeds the GUI: selecting it changes only this pane's view and restarts nothing.
+        let viewOnly = target == .gui && nativeMode == .rpc
+        if !viewOnly {
+            // Each direction needs its own attached lane; otherwise nothing is written. A plain stream serves both.
+            let attached = !windowed || target == .gui ? (lane == .control && phase == .ready) : (lane == .windowed && transcript != nil)
+            guard attached else {
+                showNotice("会话尚未就绪，请稍后再切换", tone: .warning)
+                return
+            }
+            operations.close()
+            closeUsage()
+            notice = nil
+        }
+        // Busy work never leaves the terminal for the GUI before the user explicitly agrees; the host's own
+        // busy refusal of an unforced switch stays the second barrier.
+        if target == .gui, working {
+            modeSwitch = ModeSwitch(target: target, force: false, awaitingConsent: true)
+            publish()
+            onConsentNeeded(target)
             return
         }
-        operations.close()
-        closeUsage()
-        notice = nil
-        modeSwitch = ModeSwitch(target: target, force: false, automatic: automatic)
+        if viewOnly { return selectGUI() }
+        modeSwitch = ModeSwitch(target: target, force: false)
         sendSwitch()
     }
 
-    /// Busy consent: the user explicitly agreed to stop the running native task for this switch.
+    private func selectGUI() {
+        guiSelected = true
+        if windowed, lane == .control { subscribe(.windowed) }
+        publish()
+        onPresentationChange()
+    }
+
+    /// Busy consent: the user explicitly agreed to this switch. An RPC worker's GUI is only selected;
+    /// any other switch is forced, stopping the running native task.
     func confirmSwitch() {
         guard var pending = modeSwitch, pending.awaitingConsent else { return }
+        if pending.target == .gui, nativeMode == .rpc {
+            finishSwitch(notice: nil)
+            return selectGUI()
+        }
         pending.awaitingConsent = false
         pending.force = true
         pending.commandID = nil
@@ -539,7 +630,7 @@ final class ConversationSessionController {
         guard modeSwitch?.awaitingConsent == true else { return }
         finishSwitch(notice: nil)
         // The refusal left only the control lane attached to a still-running RPC Pi; resume the live view.
-        if lane == .control, nativeMode == .rpc { subscribe(.windowed) }
+        if guiSelected, windowed, lane == .control, nativeMode == .rpc { subscribe(.windowed) }
     }
 
     private func sendSwitch() {
@@ -567,6 +658,16 @@ final class ConversationSessionController {
 
     private func handleSwitchResponse(success: Bool, data: [String: Any]?, error: String?) {
         guard let pending = modeSwitch else { return }
+        if success, !windowed {
+            // The plain stream carries on in either mode; the worker's confirmation is the new mode.
+            let confirmed: NativeMode = (data?["mode"] as? String ?? (pending.target == .tui ? "tui" : "rpc")) == "tui" ? .tui : .rpc
+            if confirmed != nativeMode { invalidateControls(); closeUsage(); invalidateInput(); operations.invalidate("显示模式已改变，操作结果未确认") }
+            nativeMode = confirmed
+            guiSelected = confirmed == .rpc && pending.target == .gui
+            finishSwitch(notice: nil)
+            onPresentationChange()
+            return
+        }
         if success {
             let mode = data?["mode"] as? String
             if pending.target == .tui || mode == "tui" {
@@ -574,16 +675,13 @@ final class ConversationSessionController {
                 subscribe(.control)
             } else {
                 nativeMode = .rpc
+                guiSelected = true
                 // worker_mode usually arrives first and already moved to the windowed lane.
                 if lane == .control { subscribe(.windowed) }
             }
             return
         }
         if data?["busy"] as? Bool == true, !pending.force {
-            if pending.automatic {
-                finishSwitch(notice: pending.target == .tui ? "Pi 正在运行任务，已保持 GUI" : "Pi 正在运行任务，已保持终端", tone: .warning)
-                return
-            }
             var waiting = pending
             waiting.awaitingConsent = true
             waiting.commandID = nil
@@ -601,10 +699,14 @@ final class ConversationSessionController {
         guard confirmed != nativeMode || modeSwitch != nil else { return }
         if confirmed != nativeMode { invalidateControls(); closeUsage(); invalidateInput(); operations.invalidate("显示模式已改变，操作结果未确认") }
         nativeMode = confirmed
-        if confirmed == .rpc, lane == .control {
-            // Another client (or our own control-lane switch) brought the pane back to RPC.
+        if confirmed == .tui { guiSelected = false }
+        else if guiSwitchApproved { guiSelected = true }
+        if guiSelected, confirmed == .rpc, lane == .control, windowed {
+            // Only an explicit local GUI choice may attach the structured view.
             subscribe(.windowed)
         } else if confirmed == .tui, modeSwitch?.target == .tui {
+            finishSwitch(notice: nil)
+        } else if !windowed, confirmed == .rpc, guiSwitchApproved {
             finishSwitch(notice: nil)
         }
         publish()
@@ -633,28 +735,6 @@ final class ConversationSessionController {
         }
     }
 
-    /// Records the default open mode for one explicit open; applied as soon as the pane's mode is known.
-    func noteExplicitOpen(preferred: CorralViewportHeaderState.Mode) {
-        preferredOnOpen = preferred
-        applyPreferredModeIfIdle()
-    }
-
-    private func applyPreferredModeIfIdle() {
-        guard let preferred = preferredOnOpen, managed, modeSwitch == nil, nativeMode != .unknown else { return }
-        let current: CorralViewportHeaderState.Mode = nativeMode == .tui ? .tui : .gui
-        if preferred == current { preferredOnOpen = nil; return }
-        if preferred == .tui {
-            // Only a confirmed idle RPC pane is switched; a busy one keeps its mode, visibly.
-            guard transcript != nil, let running = liveState?.running else { return }
-            preferredOnOpen = nil
-            if running { showNotice("Pi 正在运行任务，已保持 GUI", tone: .warning); return }
-        } else {
-            guard lane == .control, phase == .ready else { return }
-            preferredOnOpen = nil
-        }
-        requestSwitch(to: preferred, automatic: true)
-    }
-
     private static func mentions(_ data: Data, _ needles: [String]) -> Bool {
         needles.contains { needle in data.range(of: Data(needle.utf8)) != nil }
     }
@@ -663,7 +743,8 @@ final class ConversationSessionController {
 
     private func nextRequestID(_ prefix: String) -> String {
         requestSerial += 1
-        return "\(prefix)-\(requestSerial)"
+        // A plain stream replays earlier responses; a per-controller tag keeps them from matching new requests.
+        return "\(prefix)-\(requestTag)-\(requestSerial)"
     }
 
     private func loadInitial() {
@@ -867,7 +948,8 @@ final class ConversationSessionController {
         modelPicker?.apply(models: controls.models, levels: controls.levels, currentProvider: nativeState.modelProvider,
                            currentModel: nativeState.modelID, currentLevel: nativeState.thinkingLevel,
                            enabled: inputReady && pendingPrompt == nil && pendingAbort == nil,
-                           pending: controls.settingsPending, status: controls.modelStatus)
+                           pending: controls.settingsPending || (settingsStateID != nil && settingsStateID == stateCommandID),
+                           status: controls.modelStatus, modelsLoading: controls.modelsLoading, levelsLoading: controls.levelsLoading)
     }
 
     private func invalidateControls() {
@@ -944,16 +1026,34 @@ final class ConversationSessionController {
 
     // MARK: User-selected attachments
 
+    /// A process's first file panel connects to AppKit's panel service on the main thread, which used to hold the
+    /// attach click for a second or more. One panel is built ahead, once the user pauses typing, and then reused.
+    private static var spareAttachmentPanel: NSOpenPanel?
+    private static var attachmentPanelWarming = false
+    private static func warmAttachmentPanel() {
+        guard !attachmentPanelWarming, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        attachmentPanelWarming = true
+        Task { @MainActor in
+            repeat { try? await Task.sleep(for: .seconds(1.5)) }
+            while CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 2
+            if spareAttachmentPanel == nil { spareAttachmentPanel = NSOpenPanel() }
+        }
+    }
+
     func chooseFiles() {
         guard attachmentPanel == nil, let window = header.window, !pane.composer.editor.hasMarkedText() else { return }
-        let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
+        // Show the press before any panel work can hold this thread.
+        pane.composer.attachButton.isActive = true; pane.composer.attachButton.displayIfNeeded(); CATransaction.flush()
+        let panel = Self.spareAttachmentPanel ?? NSOpenPanel(); Self.spareAttachmentPanel = nil
+        panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
         panel.prompt = "添加到草稿"; panel.message = "图片作为图片输入，其他文件以主机路径引用。最多5个、每个20MiB；主机另校验图片总量。点击发送才上传。"
         let sid = draft.sessionID, epoch = connectionEpoch
         attachmentPanel = panel
         panel.beginSheetModal(for: window) { [weak self, weak panel] response in
             let urls = panel?.urls
+            if let panel, Self.spareAttachmentPanel == nil { Self.spareAttachmentPanel = panel }
             guard let self else { return }
-            self.attachmentPanel = nil
+            self.attachmentPanel = nil; self.pane.composer.attachButton.isActive = false
             guard response == .OK, self.connectionEpoch == epoch, self.draft.sessionID == sid, let urls else { return }
             self.addAttachments(urls)
         }
@@ -1024,6 +1124,10 @@ final class ConversationSessionController {
 
     /// Ready owns a native command lane; the HTTP reading plane does not own user input.
     var controlReady: Bool {
+        if !windowed {
+            return !inputRetired && managed && !unavailable && lane == .control && nativeMode == .rpc && phase == .ready &&
+                modeSwitch == nil && !mutationRefreshPending
+        }
         guard !inputRetired, managed, !unavailable, lane == .windowed, nativeMode == .rpc,
               let ready, transcript?.viewID == ready.viewID, retiredViewID == nil, modeSwitch == nil else { return false }
         switch phase {
@@ -1033,8 +1137,9 @@ final class ConversationSessionController {
     }
 
     private var structuredReady: Bool {
-        !inputRetired && managed && !unavailable && lane == .windowed && nativeMode == .rpc && phase == .ready &&
-        transcript?.initialAdopted == true && modeSwitch == nil
+        guard windowed else { return controlReady }
+        return !inputRetired && managed && !unavailable && lane == .windowed && nativeMode == .rpc && phase == .ready &&
+            transcript?.initialAdopted == true && modeSwitch == nil
     }
 
     private func publishComposer() {
@@ -1174,7 +1279,7 @@ final class ConversationSessionController {
 
     private func actionContext() -> CorralActionContext {
         CorralActionContext(ready: managed && !unavailable && phase == .ready,
-                            mode: nativeMode == .tui ? .tui : .gui, running: liveState?.running,
+                            mode: presentsConversation ? .gui : .tui, running: liveState?.running,
                             switching: modeSwitch != nil, implemented: Set(actions.map { $0.spec.presentation }),
                             operationPending: operations.isBusy || pendingPrompt != nil || pendingAbort != nil || controls.settingsPending)
     }
@@ -1195,7 +1300,7 @@ final class ConversationSessionController {
         return action.perform(in: actionContext()) { presentation in
             switch presentation {
             case .metricsPanel: openUsage()
-            case .modeSwitch: requestSwitch(to: nativeMode == .tui ? .gui : .tui)
+            case .modeSwitch: requestSwitch(to: presentsConversation ? .tui : .gui)
             default: operations.open(id)
             }
         }
@@ -1290,11 +1395,10 @@ final class ConversationSessionController {
         recoveries.append(now)
         phase = .recovering(reason)
         publish()
-        let reference = key.reference
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(reason == "lost" ? 800 : 150))
             guard let self, case .recovering = self.phase else { return }
-            do { try await self.send(.conversationSubscribe(reference: reference)) }
+            do { try await self.send(self.subscription(.windowed)) }
             catch { self.phase = .historyFailed("network"); self.publish() }
         }
     }
@@ -1302,7 +1406,7 @@ final class ConversationSessionController {
     func retry() {
         switch phase {
         case .historyFailed:
-            if transcript?.initialAdopted == true || transcript == nil { recoveries.removeAll(); recover("retry") }
+            if transcript?.initialAdopted == true || transcript == nil || !windowed { recoveries.removeAll(); recover("retry") }
             else { loadInitial() }
         case .closed:
             recoveries.removeAll()
@@ -1342,7 +1446,7 @@ final class ConversationSessionController {
         let ready = managed && (lane == .control ? phase == .ready : transcript != nil)
         return CorralViewportHeaderState(
             title: pane.title, provider: provider, modelLabel: pane.modelLabel, phase: pane.phase, running: pane.running, queued: pane.queued,
-            mode: nativeMode == .tui ? .tui : .gui, pendingMode: modeSwitch.flatMap { $0.awaitingConsent ? nil : $0.target },
+            mode: presentsConversation ? .gui : .tui, pendingMode: modeSwitch.flatMap { $0.awaitingConsent ? nil : $0.target },
             canSwitch: managed ? ready && modeSwitch?.awaitingConsent != true : nil,
             switchHint: ready ? nil : "会话尚未就绪",
             notice: notice?.text, noticeTone: notice?.tone ?? .info, hasActions: managed && !unavailable)
@@ -1366,12 +1470,13 @@ final class ConversationSessionController {
             phase: phase,
             running: liveState?.running,
             queued: liveState?.queued ?? 0,
-            older: olderInFlight ? .loading : olderState,
+            older: !windowed ? (projection.historyTruncated ? .partial : .complete) : olderInFlight ? .loading : olderState,
             rows: rows()
         )
     }
 
     private func rows() -> [CorralConversationRow] {
+        guard windowed else { return projection.rows }
         guard let transcript, transcript.initialAdopted else { return staleRows }
         return transcript.items.map { item in
             let body = transcript.body(for: item.id)

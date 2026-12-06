@@ -67,6 +67,46 @@ final class Issue8SidebarSectionToggleTests: XCTestCase {
         XCTAssertEqual(window.frame.width, originalWindowWidth, accuracy: 1)
     }
 
+    func testSpacesDisclosureKeepsHeaderGlyphsInPlaceAndFollowedSelectionKeepsFold() throws {
+        _ = NSApplication.shared
+        let workspace = CorralWorkspaceView(tabs: [CorralTab(title: "Workspace", contentView: NSView())])
+        let controller = CorralWindowController(workspaceView: workspace, contentRect: NSRect(x: 0, y: 0, width: 1400, height: 860))
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        window.orderBack(nil)
+
+        let sidebar = workspace.sidebar
+        let spaces = (0..<6).map { CorralSidebarSpace(name: "Project \($0)") }
+        sidebar.setSpaces(spaces)
+        sidebar.setAgents((0..<8).map { index in
+            CorralSidebarAgent(name: "Session \(index)", spaceID: spaces[index % spaces.count].id,
+                               sessionID: SessionID("session-\(index)"))
+        })
+        func settle() {
+            window.contentView?.layoutSubtreeIfNeeded()
+            sidebar.layoutSubtreeIfNeeded()
+        }
+        settle()
+        let spacesHeader = try XCTUnwrap(descendants(of: sidebar).compactMap { $0 as? CorralSidebarSectionHeader }.first { $0.title == "Spaces" })
+        let chevron = try XCTUnwrap(spacesHeader.subviews.compactMap { $0 as? NSImageView }.first)
+        let title = try XCTUnwrap(spacesHeader.subviews.compactMap { $0 as? NSTextField }.first)
+        // Visible rectangles, including any rotation the glyph carries.
+        func glyphs() -> [NSRect] { [chevron.convert(chevron.bounds, to: sidebar), title.convert(title.bounds, to: sidebar)] }
+        let expanded = glyphs()
+        for round in 0..<3 {
+            try click(spacesHeader, in: window); settle()
+            XCTAssertFalse(sidebar.spacesExpanded)
+            XCTAssertEqual(glyphs(), expanded, "collapsing Spaces moved its disclosure glyph or title (round \(round))")
+            try click(spacesHeader, in: window); settle()
+            XCTAssertTrue(sidebar.spacesExpanded)
+            XCTAssertEqual(glyphs(), expanded, "expanding Spaces moved its disclosure glyph or title (round \(round))")
+        }
+
+        try click(spacesHeader, in: window); settle()
+        XCTAssertTrue(sidebar.selectSession(id: SessionID("session-3")))
+        XCTAssertFalse(sidebar.spacesExpanded, "following the active session must not reopen a Spaces section the user folded")
+    }
+
     private func click(_ header: CorralSidebarSectionHeader, in window: NSWindow) throws {
         let point = header.convert(NSPoint(x: header.bounds.maxX - 4, y: header.bounds.midY), to: nil)
         let content = try XCTUnwrap(window.contentView)

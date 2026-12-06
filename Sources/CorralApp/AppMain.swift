@@ -184,14 +184,6 @@ final class CorralAppDelegate: NSObject, NSApplicationDelegate {
             }
             let hasExplicitEndpoint = explicitEndpoint != nil
             var runtimeToken: String?
-            var runtimeConfiguration: BundledRuntime.Configuration?
-            if hasRuntime, !hasExplicitEndpoint, let resources {
-                let home = URL(fileURLWithPath: environment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path).resolvingSymlinksInPath()
-                let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent(DeviceRepository.namespace, isDirectory: true)
-                runtimeConfiguration = BundledRuntime.Configuration(resources: resources, home: home, support: support,
-                    port: 9900, label: "com.corral.native.dev.agentmirrord")
-            }
 #if DEBUG
             if environment["CORRAL_NATIVE_BOOTSTRAP_RUNTIME"] == "1" {
                 guard let acceptanceDirectory, let supportDirectory, hasRuntime, let resources,
@@ -200,23 +192,22 @@ final class CorralAppDelegate: NSObject, NSApplicationDelegate {
                       endpoint.host == "127.0.0.1", endpoint.scheme == "ws" else { throw CorralAcceptanceDriver.Failure.unsafeConfiguration }
                 let home = acceptanceDirectory.appendingPathComponent("home", isDirectory: true)
                 guard home.resolvingSymlinksInPath().path.hasPrefix(acceptanceDirectory.path + "/") else { throw CorralAcceptanceDriver.Failure.unsafeConfiguration }
-                runtimeConfiguration = BundledRuntime.Configuration(resources: resources, home: home,
+                let runtimeConfiguration = BundledRuntime.Configuration(resources: resources, home: home,
                     support: supportDirectory.appendingPathComponent(DeviceRepository.namespace, isDirectory: true),
                     port: endpoint.port, label: "com.corral.native.test." + String(BundledRuntime.hash(Data(acceptanceDirectory.path.utf8)).prefix(12)),
                     listenScope: .loopback,
                     discoveryDirectory: acceptanceDirectory.appendingPathComponent("tmux-\(getuid())", isDirectory: true),
                     activityDirectory: acceptanceDirectory.appendingPathComponent("pi-activity", isDirectory: true))
+                runtimeToken = try await BundledRuntime.shared.prepare(runtimeConfiguration).token
             }
 #endif
-            if let runtimeConfiguration {
-                let ready = try await BundledRuntime.shared.prepare(runtimeConfiguration)
-                runtimeToken = ready.token
-            }
-            let startupDevices = try await repository.listDevices()
-            let startupUsesLocalHost = startupDevices.first?.id == LocalDaemonTokenDiscovery.deviceID || startupDevices.isEmpty
-            if runtimeConfiguration == nil, !hasExplicitEndpoint, startupUsesLocalHost {
-                let token = await LocalDaemonTokenDiscovery.token(environment: environment, credentialVault: credentials)
-                await LocalDaemonSupervisor.ensureLocalDaemonRunning(token: token, environment: environment)
+            // Every dial to the local daemon's port first adopts it, or starts a verified runtime when it is
+            // down. An explicit endpoint and acceptance's private storage never touch port 9900.
+            if !hasExplicitEndpoint, supportDirectory == nil {
+                let home = URL(fileURLWithPath: environment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path).resolvingSymlinksInPath()
+                let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent(DeviceRepository.namespace, isDirectory: true)
+                coordinator.localServiceAssurance = LocalServiceAssurance(bundledRuntime: hasRuntime ? resources : nil, home: home, support: support)
             }
             await coordinator.start(bootstrapToken: runtimeToken)
 #if DEBUG

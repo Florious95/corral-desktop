@@ -157,15 +157,16 @@ final class CorralAcceptanceDriver {
             let items = descendants(workspace.tabBar).filter { $0.accessibilityIdentifier() == "corral.tab" }
             guard items.indices.contains(index), let button = descendants(items[index]).first(where: { $0.accessibilityIdentifier() == "corral.tab.close" }) as? NSButton else { throw Failure.missingView }
             button.performClick(nil)
-        case "adapt":
-            // The real "适应当前窗口" item from the menu a right-click on this Pane opens.
+        case "adapt", "terminal-gui":
+            // The real "适应当前窗口" / "切换为 GUI 模式" item from the menu a right-click on this Pane opens.
+            let title = command["op"] as? String == "adapt" ? "适应当前窗口" : "切换为 GUI 模式"
             let view = try terminal(command)
             guard let window = view.window,
                   let event = NSEvent.mouseEvent(with: .rightMouseDown, location: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil),
                                                  modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
                   let menu = view.menu(for: event), // items only weakly reference their menu target
-                  let item = menu.items.first(where: { $0.title == "适应当前窗口" }), let action = item.action,
+                  let item = menu.items.first(where: { $0.title == title }), let action = item.action,
                   NSApp.sendAction(action, to: item.target, from: item) else { throw Failure.missingView }
             withExtendedLifetime(menu) {}
         case "terminal-click":
@@ -341,15 +342,12 @@ final class CorralAcceptanceDriver {
             if command["op"] as? String == "conversation-model-picker" { try click(controller.header.modelButton) }
             else {
                 guard let picker = controller.modelPicker, let value = command["value"] as? String else { throw Failure.missingView }
-                let button: NSPopUpButton
-                let index: Int?
-                if command["op"] as? String == "conversation-model-select" {
-                    button = picker.modelButton
-                    index = controller.controls.models.firstIndex { $0.id == value && $0.provider == command["provider"] as? String }
-                } else { button = picker.thinkingButton; index = controller.controls.levels.firstIndex(of: value) }
-                guard button.isEnabled, let index, let action = button.action else { throw Failure.missingView }
-                button.selectItem(at: index + 1)
-                guard NSApp.sendAction(action, to: button.target, from: button) else { throw Failure.invalidCommand }
+                // Clicks the chip or segment through the popover window, like a pointer.
+                let button: NSButton? = command["op"] as? String == "conversation-model-select"
+                    ? picker.chips.first { $0.choice.id == value && $0.choice.provider == command["provider"] as? String }
+                    : picker.thinkingControl?.buttons.first { $0.identifier?.rawValue == value }
+                guard let button, button.isEnabled else { throw Failure.missingView }
+                try click(button)
             }
         case "composer-attachment-fixture":
             // Explicit post-picker callback fixture, NOT a claim of OS OpenPanel file selection.
@@ -517,11 +515,14 @@ final class CorralAcceptanceDriver {
                     ] as [String: Any]
                 } ?? [:],
                 "modelPicker": ["visible": controller.modelPicker.map { $0.isViewLoaded && $0.view.window?.isVisible == true } ?? false,
+                    "size": controller.modelPicker.map { [$0.preferredContentSize.width, $0.preferredContentSize.height] } ?? [],
+                    "selected": controller.modelPicker?.chips.first(where: \.isSelected).map { $0.choice.provider + "/" + $0.choice.id } ?? NSNull(),
+                    "level": controller.modelPicker?.thinkingControl?.selectedID ?? NSNull(),
                     "models": controller.controls.models.map { ["id": $0.id, "provider": $0.provider, "name": $0.name] },
                     "levels": controller.controls.levels, "pending": controller.controls.settingsPending,
                     "status": controller.controls.modelStatus] as [String: Any],
                 "renaming": controller.header.isRenaming,
-                "nativeSessionID": controller.ready?.sessionID ?? "",
+                "nativeSessionID": controller.sessionID ?? "",
                 "composer": [
                     "text": pane.composer.draft, "marked": pane.composer.editor.hasMarkedText(),
                     "ready": pane.composer.state.ready, "sending": pane.composer.state.sending, "stopping": pane.composer.state.stopping,
@@ -546,6 +547,7 @@ final class CorralAcceptanceDriver {
                 "managed": controller.managed, "unavailable": controller.unavailable,
                 "phase": String(describing: controller.phase), "viewID": controller.transcript?.viewID ?? "",
                 "liveSeq": controller.transcript?.liveSeq ?? 0, "snapshotSeq": controller.ready?.snapshotSeq ?? 0,
+                "windowed": controller.windowed, "stream": controller.projection.stream ?? NSNull(), "streamSeq": controller.projection.lastSeq,
                 "title": state.title, "model": state.modelLabel ?? "", "running": state.running.map { $0 as Any } ?? NSNull(),
                 "older": String(describing: state.older), "rows": rows, "rowCount": rows.count,
                 "focused": (window.firstResponder as? NSView)?.isDescendant(of: pane) == true,
@@ -597,7 +599,7 @@ final class CorralAcceptanceDriver {
         return [
             "pid": ProcessInfo.processInfo.processIdentifier, "windowID": window.windowNumber,
             "windowFrame": rect(window.frame), "backingScale": window.backingScaleFactor,
-            "workspaceFrame": rect(workspace.frame), "sidebarFrame": rect(workspace.sidebar.frame),
+            "workspaceFrame": rect(workspace.frame), "sidebarFrame": rect(workspace.sidebarCard.frame),
             "stageFrame": rect(workspace.stageContainer.frame),
             "connected": coordinator.connected, "lastError": coordinator.lastConnectionError ?? "",
             "lastKeyDispatchTime": lastKeyDispatchTime,
@@ -608,6 +610,7 @@ final class CorralAcceptanceDriver {
             "workspace": try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)),
             "subscribed": coordinator.subscribedSessionIDs, "panes": panes, "conversations": conversationSnapshot(window: window),
             "previewUID": state.previewUID?.rawValue ?? "",
+            "previewBannerVisible": descendants(workspace).contains { $0.identifier?.rawValue == "corral.preview.banner" && !$0.isHiddenOrHasHiddenAncestor },
             "visibleSessionID": state.visibleSessionID?.rawValue ?? "",
             "agents": workspace.sidebar.agents.map { ["name": $0.name, "id": $0.sessionID?.rawValue ?? ""] },
             "stageSize": [workspace.stageContainer.bounds.width, workspace.stageContainer.bounds.height],

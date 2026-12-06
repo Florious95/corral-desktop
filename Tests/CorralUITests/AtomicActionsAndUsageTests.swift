@@ -56,6 +56,19 @@ final class AtomicActionsAndUsageTests: XCTestCase {
         XCTAssertTrue(header.moreButton.isHidden)
     }
 
+    /// The ⋯ glyph is tinted from the theme, so a dark appearance around a light header cannot turn it white.
+    func testActionsButtonIsTintedFromTheTheme() {
+        let previous = CorralAestheticTokens.themeMode
+        defer { CorralAestheticTokens.themeMode = previous }
+        for theme in [CorralThemeMode.light, .dark] {
+            CorralAestheticTokens.themeMode = theme
+            let header = CorralViewportHeaderView(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
+            header.appearance = NSAppearance(named: theme == .light ? .darkAqua : .aqua)
+            header.apply(.init(title: "Session", phase: .ready, hasActions: true))
+            XCTAssertEqual(header.moreButton.contentTintColor, CorralAestheticTokens.textSecondary)
+        }
+    }
+
     private func decode(_ context: String = #"{"tokens":2500,"contextWindow":10000,"percent":25}"#, cost: String = "0.1234") throws -> CorralSessionUsage {
         try JSONDecoder().decode(CorralSessionUsage.self, from: Data("""
         {"tokens":{"input":1200,"output":300,"cacheRead":4000,"cacheWrite":500,"total":6000},"cost":\(cost),"contextUsage":\(context)}

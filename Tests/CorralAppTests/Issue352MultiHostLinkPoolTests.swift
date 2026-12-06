@@ -34,6 +34,9 @@ final class Issue352MultiHostLinkPoolTests: XCTestCase {
         let alphaListed = await waitUntil { sidebar.agents.contains { $0.name == "alpha-agent" } }
         XCTAssertTrue(alphaListed)
 
+        let alphaSelection = try XCTUnwrap(coordinator.workspaceState.visibleSessionID)
+        let alphaRow = try XCTUnwrap(sidebar.agents.firstIndex { $0.sessionID == alphaSelection })
+        XCTAssertEqual(sidebar.agentsTable.selectedRow, alphaRow)
         // The card opens with every host checked; that selection must dial the second host.
         sidebar.devicesButton.performClick(nil)
         let popover = try await devicesPopover(in: coordinator)
@@ -53,6 +56,16 @@ final class Issue352MultiHostLinkPoolTests: XCTestCase {
         // The auto-opened Alpha session scopes the agent list to Alpha's directory; All Spaces lists every host.
         let betaSpaceListed = await waitUntil { sidebar.spaces.contains { $0.name == "beta" } }
         XCTAssertTrue(betaSpaceListed)
+        // The primary session is still visible; a second listing in the same Space
+        // must not clear its native/AX selection or move it to another host's row.
+        try await betaLink.emit(.control(.listing(listing(sequence: 2, reference: reference, name: "beta-agent", directory: "/hosts/alpha"))))
+        let sameSpace = await waitUntil { sidebar.agents.contains { $0.name == "beta-agent" } }
+        XCTAssertTrue(sameSpace)
+        let retainedRow = try XCTUnwrap(sidebar.agents.firstIndex { $0.sessionID == alphaSelection })
+        XCTAssertEqual(sidebar.agentsTable.selectedRow, retainedRow)
+        try await betaLink.emit(.control(.listing(listing(sequence: 3, reference: reference, name: "beta-agent", directory: "/hosts/beta"))))
+        let restoredSpace = await waitUntil { sidebar.spaces.contains { $0.name == "beta" } }
+        XCTAssertTrue(restoredSpace)
         sidebar.selectSpace(id: CorralSidebarSpace.allSpacesID)
         let merged = await waitUntil {
             sidebar.agents.contains { $0.name == "alpha-agent" } && sidebar.agents.contains { $0.name == "beta-agent" }
@@ -100,6 +113,34 @@ final class Issue352MultiHostLinkPoolTests: XCTestCase {
         XCTAssertTrue(sidebar.agents.contains { $0.name == "alpha-agent" })
         XCTAssertEqual(popover.readyDeviceIDs, [alpha.id])
         XCTAssertTrue(coordinator.connected)
+        await coordinator.stop()
+    }
+
+    func testRetiredStreamCannotRemoveReselectedHostAfterDisconnectReturns() async throws {
+        let harness = try await Harness(devices: [alpha, beta], explicitEndpoint: alpha)
+        defer { harness.close() }
+        let coordinator = harness.coordinator
+        await coordinator.start()
+        coordinator.workspaceView.sidebar.devicesButton.performClick(nil)
+        let card = try await devicesPopover(in: coordinator)
+        let ready = await waitUntil { card.readyDeviceIDs == [self.alpha.id, self.beta.id] }
+        XCTAssertTrue(ready)
+        await harness.seed.failStreamAndHoldDisconnect()
+        let retiring = await waitUntil { await harness.seed.disconnectIsHeld }
+        XCTAssertTrue(retiring)
+        card.onSelectionChanged?([beta.id])
+        let removed = await waitUntil { card.readyDeviceIDs == [self.beta.id] }
+        XCTAssertTrue(removed)
+        card.onSelectionChanged?([alpha.id, beta.id])
+        let connected = await waitUntil { harness.madeLinks.count == 2 && card.readyDeviceIDs.count == 2 }
+        XCTAssertTrue(connected)
+        let replacement = try XCTUnwrap(harness.madeLinks.last)
+        await harness.seed.releaseDisconnect()
+        let ref = try SessionReference("%7")
+        try await replacement.emit(.control(.listing(listing(sequence: 1, reference: ref, name: "replacement", directory: "/fixture"))))
+        let listed = await waitUntil { coordinator.workspaceView.sidebar.agents.contains { $0.name == "replacement" } }
+        XCTAssertTrue(listed, "the replacement still consumes its catalog after old cleanup")
+        XCTAssertEqual(card.readyDeviceIDs, [alpha.id, beta.id])
         await coordinator.stop()
     }
 
@@ -254,9 +295,21 @@ private actor PoolLink: SessionLinkProtocol {
         return CommandSendReceipt(requestID: requestID, socketWritten: true)
     }
 
+    private var holdDisconnect = false
+    private var disconnectGate: CheckedContinuation<Void, Never>?
+    var disconnectIsHeld: Bool { disconnectGate != nil }
+    func failStreamAndHoldDisconnect() async {
+        holdDisconnect = true
+        await stream.fail()
+    }
+    func releaseDisconnect() { disconnectGate?.resume(); disconnectGate = nil }
     func disconnect() async {
         authenticated = nil
         disconnects += 1
+        if holdDisconnect {
+            holdDisconnect = false
+            await withCheckedContinuation { disconnectGate = $0 }
+        }
     }
 
     func emit(_ event: SessionEvent) async throws {
@@ -271,7 +324,8 @@ private actor PoolLink: SessionLinkProtocol {
 /// Like the real link's mailbox, the stream outlives a disconnect.
 private actor PoolEventStream: SessionEventStream {
     private var queued: [SessionEventEnvelope] = []
-    private var waiter: CheckedContinuation<SessionEventEnvelope?, Never>?
+    private var waiter: CheckedContinuation<SessionEventEnvelope?, Error>?
+    private var failed = false
 
     var budget: SessionEventStreamBudget {
         SessionEventStreamBudget(maximumBufferedBytes: 1_000_000, maximumBufferedEvents: 128, maximumBufferedControls: 32)
@@ -279,7 +333,13 @@ private actor PoolEventStream: SessionEventStream {
 
     func next() async throws -> SessionEventEnvelope? {
         if !queued.isEmpty { return queued.removeFirst() }
-        return await withCheckedContinuation { waiter = $0 }
+        if failed { throw SessionLinkFailure.disconnected }
+        return try await withCheckedThrowingContinuation { waiter = $0 }
+    }
+
+    func fail() {
+        failed = true
+        waiter?.resume(throwing: SessionLinkFailure.disconnected); waiter = nil
     }
 
     func yield(_ envelope: SessionEventEnvelope) {

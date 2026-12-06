@@ -95,8 +95,8 @@ public struct JSONV1Codec: V1ControlCodecProtocol {
             return try encodeEnvelope(type: "close_session", payload: CloseSessionPayload(request: request))
         case let .conversationSubscribe(reference):
             return try encodeEnvelope(type: "conversation_subscribe", payload: ConversationSubscribePayload(ref: reference.rawValue))
-        case let .conversationSubscribeControl(reference):
-            return try encodeEnvelope(type: "conversation_subscribe", payload: ReferencePayload(ref: reference.rawValue))
+        case let .conversationSubscribeControl(reference, stream, afterSeq):
+            return try encodeEnvelope(type: "conversation_subscribe", payload: ConversationStreamSubscribePayload(ref: reference.rawValue, stream: stream, afterSeq: afterSeq))
         case let .conversationCreate(request):
             guard request.requestID > 0, !request.workspace.isEmpty, !request.provider.isEmpty,
                   let anchor = request.anchorReference, !request.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -248,9 +248,10 @@ public struct JSONV1Codec: V1ControlCodecProtocol {
         case "conversation_ready":
             let value = try decodePayload(ConversationReadyPayload.self, from: payload)
             let reference = try SessionReference(value.ref)
-            // A non-windowed ready opens a control lane: only its native mode is used, never its replay.
+            // A non-windowed ready opens a plain stream; the session decides whether its replay is the view.
             guard value.historyMode == "windowed" else {
-                return .conversationControlReady(reference: reference, mode: (value.mode ?? "").isEmpty ? "rpc" : value.mode!, running: value.running ?? false)
+                return .conversationControlReady(reference: reference, mode: (value.mode ?? "").isEmpty ? "rpc" : value.mode!, running: value.running ?? false,
+                                                 stream: value.stream ?? "", reset: value.reset ?? false, truncated: value.historyTruncated ?? false)
             }
             guard let sessionID = value.sessionID, !sessionID.isEmpty, let viewID = value.viewID, !viewID.isEmpty,
                   let sourceEpoch = value.sourceEpoch, !sourceEpoch.isEmpty, let snapshot = value.snapshotSeq,
@@ -273,7 +274,7 @@ public struct JSONV1Codec: V1ControlCodecProtocol {
             let value = try decodePayload(ConversationEventPayload.self, from: payload)
             guard case .object = value.event else { throw V1ControlCodecError.invalidField("conversation_event.event") }
             return .conversationEvent(ConversationEvent(reference: try SessionReference(value.ref), viewID: value.viewID,
-                sourceEpoch: value.sourceEpoch, event: try JSONEncoder().encode(value.event)))
+                sourceEpoch: value.sourceEpoch, event: try JSONEncoder().encode(value.event), seq: value.seq ?? 0))
         case "conversation_resync":
             let value = try decodePayload(ConversationResyncPayload.self, from: payload)
             guard !value.viewID.isEmpty, !value.sourceEpoch.isEmpty else { throw V1ControlCodecError.invalidField("conversation_resync") }
@@ -442,6 +443,18 @@ private struct ConversationSubscribePayload: Encodable {
     let historyMode = "windowed"
     enum CodingKeys: String, CodingKey { case ref, historyMode = "history_mode" }
 }
+private struct ConversationStreamSubscribePayload: Encodable {
+    let ref: String
+    let stream: String?
+    let afterSeq: UInt64?
+    enum CodingKeys: String, CodingKey { case ref, stream, afterSeq = "after_seq" }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(ref, forKey: .ref)
+        try values.encodeIfPresent(stream, forKey: .stream)
+        try values.encodeIfPresent(afterSeq, forKey: .afterSeq)
+    }
+}
 private struct ConversationCommandPayload: Encodable {
     let ref: String
     let id: String
@@ -466,8 +479,12 @@ private struct ConversationReadyPayload: Decodable {
     let windowToken: String?
     let historySupport: String?
     let sourceOmitted: Bool?
+    let stream: String?
+    let reset: Bool?
+    let historyTruncated: Bool?
     enum CodingKeys: String, CodingKey {
-        case ref, running, mode
+        case ref, running, mode, stream, reset
+        case historyTruncated = "history_truncated"
         case historyMode = "history_mode", sessionID = "session_id", viewID = "view_id", sourceEpoch = "source_epoch"
         case snapshotSeq = "snapshot_seq", windowToken = "window_token", historySupport = "history_support", sourceOmitted = "source_omitted"
     }
@@ -491,7 +508,8 @@ private struct ConversationEventPayload: Decodable {
     let viewID: String?
     let sourceEpoch: String?
     let event: JSONValue
-    enum CodingKeys: String, CodingKey { case ref, event, viewID = "view_id", sourceEpoch = "source_epoch" }
+    let seq: UInt64?
+    enum CodingKeys: String, CodingKey { case ref, event, seq, viewID = "view_id", sourceEpoch = "source_epoch" }
 }
 private struct ConversationResyncPayload: Decodable {
     let ref: String

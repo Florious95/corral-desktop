@@ -2,18 +2,30 @@ import AppKit
 import CorralContracts
 import CorralServices
 
-/// Pane chrome drawn over the shared Metal stage (legacy `terminal.css` §6.1): 6pt gaps, 8pt multi-pane cards,
-/// the focused pane outline, hover close buttons, and draggable dividers. Frames come only from
-/// `SplitLayout.project`, the same projection that places the Metal viewports, and the view has no constraints,
-/// so panes can never size the window. Clicks inside the focused pane fall through to its terminal input.
+/// Pane chrome over the shared stage: floating session cards (rings here, shadows and fills in `backdrop`),
+/// hover close buttons and draggable dividers. Frames come only from `SplitLayout.project`, the same projection
+/// that places the terminal viewports, and the view has no constraints, so panes can never size the window.
+/// Clicks inside a pane fall through to its terminal input.
 @MainActor
 public final class SplitWorkspaceView: NSView {
     public private(set) var root: WorkspaceLayoutNode?
     public private(set) var focusedSessionID: SessionID?
     public private(set) var projection = SplitLayout.Projection()
     public private(set) var closeButtons: [SessionID: NSButton] = [:]
-    /// The hovered or dragged divider, highlighted with the accent line.
+    /// The hovered or dragged divider; it shows the divider handle.
     public private(set) var activeDividerPath: String?
+    /// Card shadows and fills; the stage keeps it beneath the Tab content.
+    public let backdrop = CorralCardBackdropView()
+    /// One 1-device-pixel ring per card, in projection order; an empty stage is a single resting card.
+    public private(set) var ringLayers: [CALayer] = []
+    public enum DividerHandleState: Equatable { case hidden, hover, drag }
+    /// The gap paints nothing at rest, a hairline and grip on hover, and a longer accent grip while dragged.
+    /// The hit target stays the whole gap whatever the paint.
+    public private(set) var dividerHandleState = DividerHandleState.hidden
+    public let dividerHandle = CALayer()
+    public let dividerHairline = CALayer()
+    public let dividerGrip = CALayer()
+    private var handleDivider: SplitLayout.Divider?
     public var splitterCount: Int { projection.dividers.count }
     /// Live layout while a divider is dragged; nil ends the preview without a change.
     public var onLayoutPreview: ((WorkspaceLayoutNode?) -> Void)?
@@ -33,10 +45,23 @@ public final class SplitWorkspaceView: NSView {
     private var previewRoot: WorkspaceLayoutNode?
     private var hoveredPane: SessionID?
     private var dividerElements: [SplitDividerAccessibilityElement] = []
+    private struct Geometry: Equatable {
+        let root: WorkspaceLayoutNode?
+        let bounds: CGRect
+        let pixel: CGFloat
+    }
+    private var renderedGeometry: Geometry?
+    private var renderedFocus: SessionID?
 
     public init(root: WorkspaceLayoutNode? = nil) {
         self.root = root
         super.init(frame: .zero)
+        wantsLayer = true
+        dividerHandle.opacity = 0
+        dividerGrip.cornerRadius = 1
+        dividerHandle.addSublayer(dividerHairline)
+        dividerHandle.addSublayer(dividerGrip)
+        layer?.addSublayer(dividerHandle)
         setAccessibilityRole(.splitGroup)
         setAccessibilityIdentifier("corral.split")
     }
@@ -59,20 +84,159 @@ public final class SplitWorkspaceView: NSView {
         refresh()
     }
 
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        refresh()
+    }
+
     private func refresh() {
-        projection = SplitLayout.project(previewRoot ?? root, in: bounds)
+        let geometry = Geometry(root: previewRoot ?? root, bounds: bounds, pixel: devicePixel)
+        if geometry == renderedGeometry {
+            if focusedSessionID != renderedFocus {
+                renderedFocus = focusedSessionID
+                layoutCards()
+            }
+            return
+        }
+        renderedGeometry = geometry
+        renderedFocus = focusedSessionID
+        projection = SplitLayout.project(geometry.root, in: bounds)
         let closable = projection.panes.count > 1 ? projection.panes : []
         for id in closeButtons.keys where !closable.contains(where: { $0.sessionID == id }) {
             closeButtons.removeValue(forKey: id)?.removeFromSuperview()
         }
         for pane in closable {
             let button = closeButtons[pane.sessionID] ?? makeCloseButton(for: pane.sessionID)
-            button.frame = CGRect(x: pane.frame.maxX - 28, y: pane.frame.minY + 6, width: 22, height: 22)
+            button.frame = CGRect(x: pane.frame.maxX - 30, y: pane.frame.minY + 8, width: 22, height: 22)
             button.alphaValue = pane.sessionID == hoveredPane ? 1 : 0
         }
         dividerElements = projection.dividers.map { SplitDividerAccessibilityElement(divider: $0, owner: self) }
+        layoutCards()
+        layoutDividerHandle()
         window?.invalidateCursorRects(for: self)
-        needsDisplay = true
+    }
+
+    /// Cards follow the projection (live while dragging); a lone pane is always the focused, lifted card.
+    private var cards: [CorralCardBackdropView.Card] {
+        guard !projection.panes.isEmpty else { return bounds.isEmpty ? [] : [.init(frame: bounds, isFocused: false)] }
+        return projection.panes.map { .init(frame: $0.frame, isFocused: projection.panes.count == 1 || $0.sessionID == focusedSessionID) }
+    }
+
+    private func layoutCards() {
+        let cards = self.cards
+        backdrop.update(cards: cards)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        while ringLayers.count > cards.count { ringLayers.removeLast().removeFromSuperlayer() }
+        while ringLayers.count < cards.count {
+            let ring = CALayer()
+            ring.cornerRadius = CorralCardMetrics.radius
+            ring.borderColor = ringColor(cards[ringLayers.count]).cgColor
+            layer?.insertSublayer(ring, below: dividerHandle)
+            ringLayers.append(ring)
+        }
+        for (ring, card) in zip(ringLayers, cards) {
+            ring.frame = card.frame
+            ring.borderWidth = devicePixel
+        }
+        CATransaction.commit()
+        // Focus moves by color alone: the old ring dims as the new one sharpens.
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.2)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1))
+        for (ring, card) in zip(ringLayers, cards) where ring.borderColor != ringColor(card).cgColor {
+            ring.borderColor = ringColor(card).cgColor
+        }
+        CATransaction.commit()
+    }
+
+    private func ringColor(_ card: CorralCardBackdropView.Card) -> NSColor {
+        card.isFocused ? CorralAestheticTokens.cardRingActive : CorralAestheticTokens.cardRing
+    }
+
+    /// Theme switches are instant.
+    public func refreshTheme() {
+        backdrop.refreshTheme()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (ring, card) in zip(ringLayers, cards) { ring.borderColor = ringColor(card).cgColor }
+        styleDividerHandle()
+        CATransaction.commit()
+    }
+
+    private func gripSize(for divider: SplitLayout.Divider) -> CGSize {
+        // A fading grip keeps the length it is leaving with.
+        let resting = max(dividerGrip.bounds.width, dividerGrip.bounds.height)
+        let length: CGFloat = switch dividerHandleState {
+        case .drag: 48
+        case .hover: 32
+        case .hidden: resting > 0 ? resting : 32
+        }
+        return divider.direction == .horizontal ? CGSize(width: 2, height: length) : CGSize(width: length, height: 2)
+    }
+
+    /// The hairline runs only along the cards' straight edges; the grip sits on the gap's centre. Both snap
+    /// to device pixels and track the live divider with no lag.
+    private func layoutDividerHandle() {
+        if let path = activeDividerPath { handleDivider = projection.dividers.first { $0.path == path } }
+        if let path = handleDivider?.path, !projection.dividers.contains(where: { $0.path == path }) { handleDivider = nil }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let divider = handleDivider else { dividerHandle.opacity = 0; return }
+        let pixel = devicePixel
+        func snap(_ value: CGFloat) -> CGFloat { (value / pixel).rounded(.down) * pixel }
+        let frame = divider.frame, inset = CorralCardMetrics.radius
+        dividerHandle.frame = bounds
+        if divider.direction == .horizontal {
+            dividerHairline.frame = CGRect(x: snap(frame.midX), y: frame.minY + inset, width: pixel, height: max(0, frame.height - 2 * inset))
+        } else {
+            dividerHairline.frame = CGRect(x: frame.minX + inset, y: snap(frame.midY), width: max(0, frame.width - 2 * inset), height: pixel)
+        }
+        dividerGrip.bounds = CGRect(origin: .zero, size: gripSize(for: divider))
+        dividerGrip.position = CGPoint(x: snap(frame.midX + pixel / 2), y: snap(frame.midY + pixel / 2))
+    }
+
+    private func styleDividerHandle() {
+        dividerHandle.opacity = dividerHandleState == .hidden ? 0 : 1
+        // A fading handle keeps the colors it is leaving with.
+        guard dividerHandleState != .hidden else { return }
+        let dragging = dividerHandleState == .drag
+        dividerHairline.backgroundColor = (dragging ? CorralAestheticTokens.dividerHairlineDrag : CorralAestheticTokens.dividerHairline).cgColor
+        dividerGrip.backgroundColor = (dragging ? CorralAestheticTokens.dividerGripDrag : CorralAestheticTokens.dividerGrip).cgColor
+        var glow = CorralAestheticTokens.dividerGlowDrag
+        if !dragging { glow.opacity = 0 }
+        dividerGrip.apply(glow)
+    }
+
+    private func updateDividerHandle() {
+        let state: DividerHandleState = drag != nil ? .drag : activeDividerPath != nil ? .hover : .hidden
+        let previous = dividerHandleState
+        let previousGrip = dividerGrip.presentation()?.bounds ?? dividerGrip.bounds
+        dividerHandleState = state
+        layoutDividerHandle()
+        guard state != previous else { return }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let (duration, timing): (CFTimeInterval, CAMediaTimingFunction) = switch (previous, state) {
+        case _ where reduceMotion: (0.15, CAMediaTimingFunction(name: .linear))
+        case (_, .drag): (0.22, CAMediaTimingFunction(controlPoints: 0.18, 0.89, 0.32, 1.12))
+        case (.drag, _): (0.2, CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1))
+        default: (0.15, CAMediaTimingFunction(name: .easeOut))
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(duration)
+        CATransaction.setAnimationTimingFunction(timing)
+        styleDividerHandle()
+        // Geometry snaps; only the grip's length grows or shrinks between hover and drag.
+        if !reduceMotion, previous != .hidden, state != .hidden, previousGrip.size != dividerGrip.bounds.size {
+            let grow = CABasicAnimation(keyPath: "bounds")
+            grow.fromValue = NSValue(rect: previousGrip)
+            grow.toValue = NSValue(rect: dividerGrip.bounds)
+            grow.duration = duration
+            grow.timingFunction = timing
+            dividerGrip.add(grow, forKey: "length")
+        }
+        CATransaction.commit()
     }
 
     private func makeCloseButton(for sessionID: SessionID) -> NSButton {
@@ -82,7 +246,7 @@ public final class SplitWorkspaceView: NSView {
         button.imagePosition = .imageOnly
         button.contentTintColor = CorralAestheticTokens.textMuted
         button.wantsLayer = true
-        button.layer?.cornerRadius = 6
+        button.layer?.cornerRadius = 11
         button.toolTip = "关闭窗格"
         button.setAccessibilityLabel("关闭窗格")
         button.setAccessibilityIdentifier("corral.pane.close")
@@ -94,27 +258,6 @@ public final class SplitWorkspaceView: NSView {
     @objc private func closePane(_ sender: NSButton) {
         guard let id = closeButtons.first(where: { $0.value === sender })?.key else { return }
         onClosePane?(id)
-    }
-
-    public override func draw(_ dirtyRect: NSRect) {
-        guard projection.panes.count > 1 else { return }
-        CorralAestheticTokens.background.setFill()
-        projection.dividers.forEach { $0.frame.fill() }
-        for pane in projection.panes {
-            let corners = NSBezierPath(rect: pane.frame)
-            corners.append(NSBezierPath(roundedRect: pane.frame, xRadius: 8, yRadius: 8))
-            corners.windingRule = .evenOdd
-            CorralAestheticTokens.background.setFill()
-            corners.fill()
-            let outline = NSBezierPath(roundedRect: pane.frame.insetBy(dx: 0.5, dy: 0.5), xRadius: 7.5, yRadius: 7.5)
-            (pane.sessionID == focusedSessionID ? CorralAestheticTokens.paneActiveBorder : CorralAestheticTokens.borderSubtle).setStroke()
-            outline.stroke()
-        }
-        // `.split-resizer::after`: a 2pt accent line centred in the 6pt gap on hover or drag.
-        if let divider = projection.dividers.first(where: { $0.path == activeDividerPath }) {
-            CorralAestheticTokens.accent.setFill()
-            (divider.direction == .horizontal ? divider.frame.insetBy(dx: 2, dy: 0) : divider.frame.insetBy(dx: 0, dy: 2)).fill()
-        }
     }
 
     public override func hitTest(_ point: NSPoint) -> NSView? {
@@ -130,7 +273,7 @@ public final class SplitWorkspaceView: NSView {
         if let divider = divider(at: point) {
             drag = DividerDrag(divider: divider, origin: point, bounds: bounds)
             activeDividerPath = divider.path
-            needsDisplay = true
+            updateDividerHandle()
         } else if let pane = pane(at: point), pane.sessionID != focusedSessionID {
             onFocusPane?(pane.sessionID)
         }
@@ -140,8 +283,9 @@ public final class SplitWorkspaceView: NSView {
 
     public override func mouseUp(with event: NSEvent) {
         guard drag != nil else { return }
-        dragDivider(to: convert(event.locationInWindow, from: nil))
-        endDrag(committing: true)
+        let point = convert(event.locationInWindow, from: nil)
+        dragDivider(to: point)
+        endDrag(committing: true, pointer: point)
     }
 
     private func dragDivider(to point: CGPoint) {
@@ -156,7 +300,8 @@ public final class SplitWorkspaceView: NSView {
         onLayoutPreview?(preview)
     }
 
-    private func endDrag(committing: Bool) {
+    /// A release that stays in the gap returns the handle to hover; any other end fades it out.
+    private func endDrag(committing: Bool, pointer: CGPoint? = nil) {
         guard let drag else { return }
         self.drag = nil
         activeDividerPath = nil
@@ -171,6 +316,8 @@ public final class SplitWorkspaceView: NSView {
             refresh()
             if hadPreview { onLayoutPreview?(nil) }
         }
+        activeDividerPath = pointer.flatMap { divider(at: $0)?.path }
+        updateDividerHandle()
     }
 
     /// Accessibility splitter value: the first child's extent in points.
@@ -205,11 +352,9 @@ public final class SplitWorkspaceView: NSView {
             button.layer?.backgroundColor = underPointer ? CorralAestheticTokens.hover.cgColor : nil
             button.contentTintColor = underPointer ? CorralAestheticTokens.text : CorralAestheticTokens.textMuted
         }
-        let dividerPath = point.flatMap { divider(at: $0)?.path }
-        if drag == nil, dividerPath != activeDividerPath {
-            activeDividerPath = dividerPath
-            needsDisplay = true
-        }
+        guard drag == nil else { return }
+        activeDividerPath = point.flatMap { divider(at: $0)?.path }
+        updateDividerHandle()
     }
 
     public override func accessibilityChildren() -> [Any]? { (super.accessibilityChildren() ?? []) + dividerElements }

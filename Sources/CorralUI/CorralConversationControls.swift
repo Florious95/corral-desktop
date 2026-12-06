@@ -2,7 +2,11 @@ import AppKit
 
 public struct CorralModelChoice: Equatable, Sendable {
     public let id, provider, name: String
-    public init(id: String, provider: String, name: String) { self.id = id; self.provider = provider; self.name = name }
+    /// The native catalog marks reasoning models; shown as a spark, never used to route.
+    public let reasoning: Bool
+    public init(id: String, provider: String, name: String, reasoning: Bool = false) {
+        self.id = id; self.provider = provider; self.name = name; self.reasoning = reasoning
+    }
 }
 public struct CorralCommandChoice: Equatable, Sendable {
     public let name, detail, source: String
@@ -24,82 +28,299 @@ public struct CorralComposerAttachment: Equatable, Sendable {
     }
 }
 
-/// A native popover whose controls are backed exclusively by the current model's native catalogs.
+/// Model and thinking strength exactly as the current native session reports them: provider-grouped model chips over
+/// a thinking segmented control, in a popover that hugs its content. A choice moves only once the native state
+/// confirms it; until then the requested chip or segment carries a spinner.
 @MainActor
 public final class CorralModelPickerController: NSViewController {
-    public let modelButton = NSPopUpButton()
-    public let thinkingButton = NSPopUpButton()
+    public static let width: CGFloat = 392
+    static let inset: CGFloat = 16
+    static let chipHeight: CGFloat = 34
+    static let chipGap: CGFloat = 8
+    /// About seven rows of chips; a longer catalog scrolls inside the popover instead of growing it.
+    static let maximumModelsHeight: CGFloat = 290
+    /// The thinking slot is always a regular `CorralSegmentedControl` tall, whether it holds the bar or a note,
+    /// so levels arriving after the models never resize the popover.
+    static let thinkingHeight: CGFloat = 38
+
     public let statusLabel = NSTextField(wrappingLabelWithString: "")
+    /// The catalog's chips, in provider-group order.
+    public private(set) var chips: [CorralModelChip] = []
+    /// nil while the current model offers fewer than two thinking levels.
+    public private(set) var thinkingControl: CorralSegmentedControl?
     public var onModel: ((CorralModelChoice) -> Void)?
     public var onLevel: ((String) -> Void)?
     public var onRefresh: (() -> Void)?
-    private var models: [CorralModelChoice] = []
-    private var levels: [String] = []
     private var popover: NSPopover?
     private struct Snapshot: Equatable {
         let models: [CorralModelChoice]; let levels: [String]
         let provider, model, level: String?
-        let enabled, pending: Bool
+        let enabled, pending, modelsLoading, levelsLoading: Bool
         let status: String
     }
     private var snapshot: Snapshot?
-    private let refresh = NSButton(title: "刷新", target: nil, action: nil)
+    private var shown: (models: [CorralModelChoice], levels: [String]) = ([], [])
+    /// The model the shown levels belong to.
+    private var shownLevelsOwner: String?
+    private var requestedModel: CorralModelChoice?
+    private var requestedLevel: String?
+    private var groups: [(provider: String, label: NSTextField?, chips: [CorralModelChip])] = []
+    private let heading = NSTextField(labelWithString: "模型与思考")
+    private let refresh = CorralGlyphButton(glyph: .refresh, size: 13, label: "重新读取模型与思考选项")
+    private let modelsHeading = NSTextField(labelWithString: "模型")
+    private let levelsHeading = NSTextField(labelWithString: "思考强度")
+    private let modelsScroll = NSScrollView()
+    private let modelsDocument = CorralFlippedView()
+    private let modelsNote = NSTextField(wrappingLabelWithString: "")
+    private let levelsTrack = NSView()
+    private let levelsNote = NSTextField(labelWithString: "")
+    private let divider = NSView()
+
     public override func loadView() {
-        view = NSView(frame: NSRect(x: 0, y: 0, width: 370, height: 264))
-        let heading = NSTextField(labelWithString: "模型与思考")
-        heading.font = .systemFont(ofSize: 16, weight: .semibold)
-        let modelLabel = NSTextField(labelWithString: "模型 · Provider")
-        let levelLabel = NSTextField(labelWithString: "思考强度 · 仅显示当前模型支持项")
-        for label in [modelLabel, levelLabel] { label.font = .systemFont(ofSize: 11); label.textColor = CorralAestheticTokens.textMuted }
-        modelButton.target = self; modelButton.action = #selector(selectModel)
-        thinkingButton.target = self; thinkingButton.action = #selector(selectLevel)
+        view = CorralFlippedView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 160))
+        view.setAccessibilityIdentifier("corral.model.picker")
         refresh.target = self; refresh.action = #selector(reload)
-        modelButton.setAccessibilityIdentifier("corral.model.choices")
-        thinkingButton.setAccessibilityIdentifier("corral.thinking.choices")
         refresh.setAccessibilityIdentifier("corral.model.refresh")
+        modelsDocument.setAccessibilityElement(true); modelsDocument.setAccessibilityRole(.group)
+        modelsDocument.setAccessibilityLabel("模型"); modelsDocument.setAccessibilityIdentifier("corral.model.choices")
+        modelsScroll.documentView = modelsDocument; modelsScroll.drawsBackground = false; modelsScroll.borderType = .noBorder
+        modelsScroll.hasVerticalScroller = true; modelsScroll.autohidesScrollers = true; modelsScroll.scrollerStyle = .overlay
         statusLabel.setAccessibilityIdentifier("corral.model.status")
-        statusLabel.font = .systemFont(ofSize: 11); statusLabel.textColor = CorralAestheticTokens.textMuted
-        statusLabel.maximumNumberOfLines = 3
-        let stack = NSStackView(views: [heading, modelLabel, modelButton, levelLabel, thinkingButton, statusLabel, refresh])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(stack)
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16), stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16), stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 14), stack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -12)])
-        for child in [modelButton, thinkingButton, statusLabel] as [NSView] { child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-        preferredContentSize = view.frame.size
+        statusLabel.maximumNumberOfLines = 3; modelsNote.maximumNumberOfLines = 3
+        levelsNote.alignment = .center; levelsNote.lineBreakMode = .byTruncatingTail
+        divider.wantsLayer = true
+        levelsTrack.wantsLayer = true; levelsTrack.layer?.cornerRadius = 8; levelsTrack.layer?.borderWidth = 1; levelsTrack.addSubview(levelsNote)
+        for child in [heading, refresh, modelsHeading, modelsScroll, modelsNote, divider, levelsHeading, levelsTrack, statusLabel] as [NSView] { view.addSubview(child) }
+        restyle(); relayout()
     }
+
     public func present(relativeTo source: NSView) {
         guard source.window != nil else { return }
-        loadViewIfNeeded()
+        loadViewIfNeeded(); restyle(); relayout()
         let panel = NSPopover(); panel.behavior = .transient; panel.contentViewController = self
+        panel.appearance = source.window?.effectiveAppearance
         panel.contentSize = preferredContentSize; popover = panel
         panel.show(relativeTo: source.bounds, of: source, preferredEdge: .maxY)
     }
     public func close() { popover?.close(); popover = nil }
-    public func apply(models: [CorralModelChoice], levels: [String], currentProvider: String?, currentModel: String?, currentLevel: String?, enabled: Bool, pending: Bool, status: String) {
+
+    /// `modelsLoading` / `levelsLoading` say a catalog read is in flight; `pending` covers a change until the native
+    /// state confirms it.
+    public func apply(models: [CorralModelChoice], levels: [String], currentProvider: String?, currentModel: String?, currentLevel: String?,
+                      enabled: Bool, pending: Bool, status: String, modelsLoading: Bool = false, levelsLoading: Bool = false) {
         loadViewIfNeeded()
-        let next = Snapshot(models: models, levels: levels, provider: currentProvider, model: currentModel, level: currentLevel, enabled: enabled, pending: pending, status: status)
+        let next = Snapshot(models: models, levels: levels, provider: currentProvider, model: currentModel, level: currentLevel, enabled: enabled,
+                            pending: pending, modelsLoading: modelsLoading, levelsLoading: levelsLoading, status: status)
         guard snapshot != next else { return }; snapshot = next
-        self.models = models; self.levels = levels
-        // NSPopUpButton.addItem(withTitle:) removes an existing equal title. Native models may share names.
-        func append(_ button: NSPopUpButton, _ title: String) { button.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: "")) }
-        modelButton.menu = NSMenu(); modelButton.menu?.autoenablesItems = false
-        append(modelButton, currentModel ?? "请选择模型"); modelButton.lastItem?.isEnabled = false
-        for model in models { append(modelButton, "\(model.name) · \(model.provider)"); modelButton.lastItem?.toolTip = model.id }
-        modelButton.selectItem(at: models.firstIndex(where: { $0.id == currentModel && $0.provider == currentProvider }).map { $0 + 1 } ?? 0)
-        thinkingButton.menu = NSMenu(); thinkingButton.menu?.autoenablesItems = false
-        append(thinkingButton, currentLevel.map { "当前：" + Self.levelTitle($0) } ?? "等待原生选项"); thinkingButton.lastItem?.isEnabled = false
-        for level in levels { append(thinkingButton, Self.levelTitle(level)) }
-        thinkingButton.selectItem(at: levels.firstIndex(of: currentLevel ?? "").map { $0 + 1 } ?? 0)
-        modelButton.isEnabled = enabled && !pending && !models.isEmpty
-        thinkingButton.isEnabled = enabled && !pending && !levels.isEmpty
-        refresh.isEnabled = enabled && !pending; statusLabel.stringValue = status
+        if !pending { requestedModel = nil; requestedLevel = nil }
+        // Re-reading the same session's catalogs keeps the last ones on screen until fresh ones arrive, so opening
+        // never collapses and regrows. Levels are kept only while they still belong to the current model.
+        let owner = currentProvider.flatMap { provider in currentModel.map { provider + "\u{1F}" + $0 } }
+        let visible: (models: [CorralModelChoice], levels: [String]) = (models.isEmpty && modelsLoading ? shown.models : models,
+                                                                         levels.isEmpty && levelsLoading && owner == shownLevelsOwner ? shown.levels : levels)
+        if visible.models != shown.models { rebuildChips(visible.models) }
+        if visible.levels != shown.levels { rebuildThinking(visible.levels) }
+        shown = visible; shownLevelsOwner = visible.levels.isEmpty ? nil : owner
+        for chip in chips {
+            chip.isSelected = chip.choice.id == currentModel && chip.choice.provider == currentProvider
+            chip.isPending = pending && chip.choice == requestedModel
+            chip.isEnabled = enabled && !pending
+        }
+        thinkingControl?.selectedID = currentLevel
+        thinkingControl?.pendingID = pending ? requestedLevel : nil
+        thinkingControl?.isEnabled = enabled && !pending
+        modelsNote.stringValue = modelsLoading ? "正在读取可用模型…" : status
+        levelsNote.stringValue = visible.levels.count == 1 ? "当前模型不支持调节思考强度" : levelsLoading ? "正在读取…" : "暂无可调整的思考选项"
+        statusLabel.stringValue = status
+        refresh.isEnabled = enabled && !pending
+        relayout()
     }
+
     public static func levelTitle(_ value: String) -> String {
-        switch value { case "off": "关"; case "minimal": "最少"; case "low": "低"; case "medium": "中"; case "high": "高"; case "xhigh": "超高"; case "max": "最高"; default: value }
+        switch value { case "off": "关闭"; case "minimal": "最少"; case "low": "低"; case "medium": "中"; case "high": "高"; case "xhigh": "超高"; case "max": "最高"; default: value }
     }
-    @objc private func selectModel() { let i = modelButton.indexOfSelectedItem - 1; if models.indices.contains(i) { onModel?(models[i]) } }
-    @objc private func selectLevel() { let i = thinkingButton.indexOfSelectedItem - 1; if levels.indices.contains(i) { onLevel?(levels[i]) } }
+
+    private func rebuildChips(_ models: [CorralModelChoice]) {
+        modelsDocument.subviews.forEach { $0.removeFromSuperview() }
+        var order: [String] = [], grouped: [String: [CorralModelChoice]] = [:]
+        for model in models {
+            if grouped[model.provider] == nil { order.append(model.provider) }
+            grouped[model.provider, default: []].append(model)
+        }
+        groups = order.map { provider in
+            // A single provider needs no group title.
+            let label = order.count > 1 ? NSTextField(labelWithString: "") : nil
+            let chips = (grouped[provider] ?? []).map { CorralModelChip(choice: $0, target: self, action: #selector(chooseModel(_:))) }
+            if let label { modelsDocument.addSubview(label) }
+            chips.forEach(modelsDocument.addSubview)
+            return (provider, label, chips)
+        }
+        chips = groups.flatMap(\.chips)
+        restyle()
+    }
+
+    private func rebuildThinking(_ levels: [String]) {
+        thinkingControl?.removeFromSuperview(); thinkingControl = nil
+        guard levels.count > 1 else { return }
+        let control = CorralSegmentedControl(segments: levels.map { .init(id: $0, title: Self.levelTitle($0)) }, identifier: "corral.thinking.choices")
+        control.setAccessibilityLabel("思考强度"); control.tintsSelection = true
+        control.onSelect = { [weak self] in self?.chooseLevel($0) }
+        view.addSubview(control); thinkingControl = control
+    }
+
+    private func restyle() {
+        heading.font = .systemFont(ofSize: 14, weight: .semibold); heading.textColor = CorralAestheticTokens.text
+        for label in [modelsHeading, levelsHeading] { label.font = .systemFont(ofSize: 11.5, weight: .semibold); label.textColor = CorralAestheticTokens.textSecondary }
+        for group in groups {
+            group.label?.attributedStringValue = NSAttributedString(string: group.provider.uppercased(), attributes: [
+                .font: NSFont.systemFont(ofSize: 10, weight: .medium), .kern: 0.6, .foregroundColor: CorralAestheticTokens.textMuted.withAlphaComponent(0.8)])
+            group.label?.lineBreakMode = .byTruncatingTail
+        }
+        for note in [modelsNote, levelsNote] { note.font = .systemFont(ofSize: 12); note.textColor = CorralAestheticTokens.textMuted }
+        levelsTrack.layer?.backgroundColor = CorralAestheticTokens.surface0.cgColor; levelsTrack.layer?.borderColor = CorralAestheticTokens.borderSubtle.cgColor
+        statusLabel.font = .systemFont(ofSize: 11); statusLabel.textColor = CorralAestheticTokens.textMuted
+        divider.layer?.backgroundColor = CorralAestheticTokens.borderSubtle.cgColor
+        chips.forEach { $0.needsDisplay = true }
+        thinkingControl?.refreshTheme(); refresh.refreshTheme()
+    }
+
+    /// Frames everything top-down and makes the popover exactly as tall as the result.
+    private func relayout() {
+        let inset = Self.inset, inner = Self.width - inset * 2
+        var y: CGFloat = 14
+        heading.frame = CGRect(x: inset, y: y + 1, width: inner - 32, height: 18)
+        refresh.frame = CGRect(x: Self.width - inset - 20, y: y - 2, width: 24, height: 24)
+        y += 20 + 12
+        modelsHeading.frame = CGRect(x: inset, y: y, width: inner, height: 15); y += 15 + 8
+        modelsScroll.isHidden = chips.isEmpty; modelsNote.isHidden = !chips.isEmpty
+        if chips.isEmpty {
+            let height = Self.height(of: modelsNote, width: inner)
+            modelsNote.frame = CGRect(x: inset, y: y, width: inner, height: height); y += height
+        } else {
+            let content = layoutChips(width: inner), visible = min(content, Self.maximumModelsHeight)
+            modelsScroll.frame = CGRect(x: inset, y: y, width: inner, height: visible)
+            modelsDocument.frame = CGRect(x: 0, y: 0, width: inner, height: content)
+            y += visible
+        }
+        y += 14; divider.frame = CGRect(x: inset, y: y, width: inner, height: 1); y += 1 + 14
+        levelsHeading.frame = CGRect(x: inset, y: y, width: inner, height: 15); y += 15 + 8
+        let slot = CGRect(x: inset, y: y, width: inner, height: Self.thinkingHeight); y += slot.height
+        levelsTrack.isHidden = thinkingControl != nil
+        if let control = thinkingControl { control.frame = slot; control.needsLayout = true }
+        else {
+            levelsTrack.frame = slot
+            let height = ceil(levelsNote.intrinsicContentSize.height)
+            levelsNote.frame = CGRect(x: 12, y: floor((slot.height - height) / 2), width: slot.width - 24, height: height)
+        }
+        // Without chips the catalog note already carries the status.
+        statusLabel.isHidden = chips.isEmpty || statusLabel.stringValue.isEmpty
+        if !statusLabel.isHidden {
+            y += 12; let height = Self.height(of: statusLabel, width: inner)
+            statusLabel.frame = CGRect(x: inset, y: y, width: inner, height: height); y += height
+        }
+        let size = NSSize(width: Self.width, height: ceil(y + inset))
+        guard preferredContentSize != size else { return }
+        preferredContentSize = size
+        if let popover, popover.isShown { popover.contentSize = size } else { view.setFrameSize(size) }
+    }
+
+    private func layoutChips(width: CGFloat) -> CGFloat {
+        let column = floor((width - Self.chipGap) / 2)
+        var y: CGFloat = 0
+        for (index, group) in groups.enumerated() {
+            if index > 0 { y += 12 }
+            if let label = group.label { label.frame = CGRect(x: 0, y: y, width: width, height: 14); y += 14 + 6 }
+            for (offset, chip) in group.chips.enumerated() {
+                chip.frame = CGRect(x: offset % 2 == 0 ? 0 : width - column, y: y + CGFloat(offset / 2) * (Self.chipHeight + Self.chipGap), width: column, height: Self.chipHeight)
+            }
+            let rows = CGFloat((group.chips.count + 1) / 2)
+            y += rows * Self.chipHeight + max(0, rows - 1) * Self.chipGap
+        }
+        return y
+    }
+
+    private static func height(of label: NSTextField, width: CGFloat) -> CGFloat {
+        guard !label.stringValue.isEmpty else { return 0 }
+        label.preferredMaxLayoutWidth = width
+        return ceil(label.intrinsicContentSize.height)
+    }
+
+    @objc private func chooseModel(_ sender: CorralModelChip) {
+        sender.syncState()
+        guard sender.isEnabled, !sender.isSelected else { return }
+        requestedModel = sender.choice; requestedLevel = nil
+        onModel?(sender.choice)
+    }
+    private func chooseLevel(_ level: String) { requestedLevel = level; requestedModel = nil; onLevel?(level) }
     @objc private func reload() { onRefresh?() }
+}
+
+/// One native model in the picker grid: Corral tile chrome (hover, pressed, accent selection ring), a check on the
+/// confirmed model, a spinner on the requested one and a spark on reasoning models.
+@MainActor
+public final class CorralModelChip: NSButton {
+    public let choice: CorralModelChoice
+    public var isSelected = false { didSet { if oldValue != isSelected { syncState() } } }
+    public var isPending = false { didSet { if oldValue != isPending { syncState() } } }
+    private var hovering = false { didSet { needsDisplay = true } }
+    private let spinner = NSProgressIndicator()
+
+    init(choice: CorralModelChoice, target: AnyObject, action: Selector) {
+        self.choice = choice
+        super.init(frame: .zero)
+        title = choice.name; self.target = target; self.action = action
+        isBordered = false; setButtonType(.onOff)
+        toolTip = choice.name == choice.id ? "\(choice.provider) · \(choice.id)" : "\(choice.name)\n\(choice.provider) · \(choice.id)"
+        setAccessibilityRole(.radioButton); setAccessibilityLabel("\(choice.name)，\(choice.provider)")
+        setAccessibilityIdentifier("corral.model.choice.\(choice.provider)/\(choice.id)")
+        spinner.style = .spinning; spinner.controlSize = .small; spinner.isDisplayedWhenStopped = false
+        addSubview(spinner)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+        syncState()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    public override var isFlipped: Bool { true }
+    public override var isEnabled: Bool { didSet { if !isEnabled { hovering = false }; syncState() } }
+    public override func mouseEntered(with event: NSEvent) { hovering = isEnabled }
+    public override func mouseExited(with event: NSEvent) { hovering = false }
+    public override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill() }
+    public override var focusRingMaskBounds: NSRect { bounds }
+    public override func layout() { super.layout(); spinner.frame = CGRect(x: 10, y: (bounds.height - 16) / 2, width: 16, height: 16) }
+
+    /// The confirmed selection owns `state`, never the click itself.
+    func syncState() {
+        state = isSelected ? .on : .off
+        setAccessibilitySelected(isSelected)
+        alphaValue = isEnabled || isPending ? 1 : 0.55
+        if isPending { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        needsDisplay = true
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        let accent = CorralAestheticTokens.accent, marked = isSelected || isPending
+        let ring: CGFloat = isSelected ? 1.5 : 1
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: ring / 2, dy: ring / 2), xRadius: 8, yRadius: 8)
+        let fill: NSColor = marked ? accent.withAlphaComponent(CorralAestheticTokens.isDark ? 0.18 : 0.10)
+            : isHighlighted && isEnabled ? CorralAestheticTokens.hover : hovering ? CorralAestheticTokens.hoverTile : CorralAestheticTokens.hoverSubtle
+        fill.setFill(); shape.fill()
+        shape.lineWidth = ring
+        (isSelected ? accent : isPending ? accent.withAlphaComponent(0.5) : CorralAestheticTokens.ringTile).setStroke(); shape.stroke()
+        if isSelected { glyph(.check, x: 12, tint: accent) }
+        let x: CGFloat = marked ? 30 : 12, spark: CGFloat = choice.reasoning ? 20 : 0
+        let font = NSFont.systemFont(ofSize: 12.5, weight: isSelected ? .semibold : .medium)
+        let line = ceil(font.ascender - font.descender + font.leading)
+        let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingTail
+        (title as NSString).draw(with: NSRect(x: x, y: (bounds.height - line) / 2, width: max(0, bounds.width - x - 12 - spark), height: line),
+                                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                 attributes: [.font: font, .foregroundColor: CorralAestheticTokens.text, .paragraphStyle: style])
+        if choice.reasoning { glyph(.sparkles, x: bounds.width - 24, tint: marked ? accent : CorralAestheticTokens.textMuted) }
+    }
+
+    private func glyph(_ icon: CorralLegacyIcon, x: CGFloat, tint: NSColor) {
+        CorralLegacyIcon.image(icon, size: 12, tint: tint)?.draw(in: NSRect(x: x, y: (bounds.height - 12) / 2, width: 12, height: 12),
+                                                                from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
 }
 
 /// Local prompt CRUD; applying a template is always a separate explicit action, never a model send.

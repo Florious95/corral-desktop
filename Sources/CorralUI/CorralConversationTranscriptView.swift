@@ -147,12 +147,17 @@ public final class CorralConversationTranscriptView: NSView {
         return compact(previous) && compact(current) ? Self.groupedSpacing : Self.rowSpacing
     }
 
+    /// The centered reading column for a transcript `width` wide. The composer's input card sits on the same column.
+    static func readingColumn(width: CGFloat) -> (x: CGFloat, width: CGFloat) {
+        let side: CGFloat = width < 560 ? 16 : 28
+        let column = max(120, min(maximumColumn, width - side * 2))
+        return (floor((width - column) / 2), column)
+    }
+
     private func relayout(anchor: (String, CGFloat)?) {
         let width = scrollView.contentSize.width
         guard width > 0 else { return }
-        let side: CGFloat = width < 560 ? 16 : 28
-        columnWidth = max(120, min(Self.maximumColumn, width - side * 2))
-        columnX = floor((width - columnWidth) / 2)
+        (columnX, columnWidth) = Self.readingColumn(width: width)
         var y = Self.topInset
         let statusVisible = !rows.isEmpty && topStatus.isMeaningful
         topStatus.isHidden = !statusVisible
@@ -445,20 +450,21 @@ final class CorralTranscriptTextView: NSTextView {
 /// Rendered Markdown is cached per row revision and theme; streaming re-renders only the changed row.
 @MainActor
 enum CorralTranscriptRender {
-    private static var cache: [String: [CorralMarkdown.Segment]] = [:]
+    private static var cache: [String: (signature: (UInt64, Int, Int), segments: [CorralMarkdown.Segment])] = [:]
     private static var order: [String] = []
 
     static func segments(for row: CorralConversationRow, style: CorralMarkdown.Style, variant: String) -> [CorralMarkdown.Segment] {
-        let key = "\(variant)\u{1F}\(row.id)\u{1F}\(row.revision)\u{1F}\(row.text.utf8.count)\u{1F}\(row.text.hashValue)"
-        if let hit = cache[key] { return hit }
+        let key = "\(variant)\u{1F}\(row.id)"
+        let signature = (row.revision, row.text.utf8.count, row.text.hashValue)
+        if let hit = cache[key], hit.signature == signature { return hit.segments }
         // Display bound only (the native body is untouched); matches Core's 200000-unit display clip.
         let limit = 200_000
         let source = row.text.utf16.count > limit
             ? String(row.text.utf16.prefix(limit)).map { $0 + "\n\n… 内容过长，此处仅显示前 \(limit) 个字符" } ?? row.text
             : row.text
         let rendered = CorralMarkdown.render(source, style: style)
-        cache[key] = rendered
-        order.append(key)
+        // Measuring and drawing share the current render; no reader needs past revisions of this row.
+        if cache.updateValue((signature, rendered), forKey: key) == nil { order.append(key) }
         if order.count > 400 { cache.removeValue(forKey: order.removeFirst()) }
         return rendered
     }
@@ -1217,6 +1223,7 @@ final class ToolHeaderView: NSView {
         case "running": "运行中"
         case "succeeded": "完成"
         case "failed": "失败"
+        case "interrupted": "已中断"
         case let other?: other
         case nil: "状态未知"
         }

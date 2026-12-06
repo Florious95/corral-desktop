@@ -68,7 +68,6 @@ public final class CorralTabBarView: NSView {
     private let tabsLane = NSScrollView()
     private var revealSelectedTab = false
     private var capsuleSelectionAnimationPending = false
-    private let bottomBorder = NSView()
     private let activeCapsule = NSView()
     private let trafficLightsSpacer = NSView()
     private let expandSidebarButton = NSButton(title: "▤", target: nil, action: nil)
@@ -86,7 +85,7 @@ public final class CorralTabBarView: NSView {
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = CorralAestheticTokens.surface0.cgColor
+        layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
         itemsStack.orientation = .horizontal
         itemsStack.alignment = .centerY
         itemsStack.spacing = 2
@@ -112,14 +111,10 @@ public final class CorralTabBarView: NSView {
         tabsLane.hasHorizontalScroller = false
         tabsLane.horizontalScrollElasticity = .allowed
         tabsLane.documentView = itemsStack
-        bottomBorder.wantsLayer = true
-        bottomBorder.layer?.backgroundColor = CorralAestheticTokens.borderSubtle.cgColor
-        bottomBorder.translatesAutoresizingMaskIntoConstraints = false
         addSubview(trafficLightsSpacer)
         addSubview(expandSidebarButton)
         addSubview(tabsLane)
         addSubview(createButton)
-        addSubview(bottomBorder)
 
         trafficLightsSpacer.translatesAutoresizingMaskIntoConstraints = false
         expandSidebarButton.translatesAutoresizingMaskIntoConstraints = false
@@ -154,14 +149,14 @@ public final class CorralTabBarView: NSView {
             expandSidebarButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 88), expandSidebarButton.centerYAnchor.constraint(equalTo: centerYAnchor), expandSidebarButton.widthAnchor.constraint(equalToConstant: 28), expandSidebarButton.heightAnchor.constraint(equalToConstant: 26),
             itemsLeadingConstraint, tabsLane.centerYAnchor.constraint(equalTo: centerYAnchor), tabsLane.heightAnchor.constraint(equalToConstant: 28), laneHugsTabs,
             createButton.leadingAnchor.constraint(equalTo: tabsLane.trailingAnchor, constant: 8), createButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            createButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8 - Self.minimumWindowDragWidth),
-            bottomBorder.leadingAnchor.constraint(equalTo: leadingAnchor), bottomBorder.trailingAnchor.constraint(equalTo: trailingAnchor), bottomBorder.bottomAnchor.constraint(equalTo: bottomAnchor), bottomBorder.heightAnchor.constraint(equalToConstant: 1)
+            createButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8 - Self.minimumWindowDragWidth)
         ])
     }
 
     public required init?(coder: NSCoder) { fatalError("CorralTabBarView is created programmatically") }
-    /// `.tb-session-header` padding-left 8px + `.tb-tabs-scroll` padding 1px; collapsed adds the 80px lights lane and 28px toggle.
-    static let expandedTabsLeading: CGFloat = 8
+    /// With the 1px `.tb-tabs-scroll` padding the first capsule starts on the stage card's leading edge (column + gutter);
+    /// collapsed adds the 80px lights lane and 28px toggle.
+    static let expandedTabsLeading: CGFloat = CorralCardMetrics.gutter - 1
     static let collapsedTabsLeading: CGFloat = 124
     /// Blank chrome right of + stays a roomy window-move handle even when Tabs fill the lane.
     static let minimumWindowDragWidth: CGFloat = 40
@@ -343,10 +338,9 @@ public final class CorralTabBarView: NSView {
         needsLayout = true
     }
     public func refreshTheme() {
-        layer?.backgroundColor = CorralAestheticTokens.surface0.cgColor
+        layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
         activeCapsule.layer?.backgroundColor = CorralAestheticTokens.tabActiveBackground.cgColor
         activeCapsule.layer?.borderColor = CorralAestheticTokens.tabActiveBorder.cgColor
-        bottomBorder.layer?.backgroundColor = CorralAestheticTokens.borderSubtle.cgColor
         expandSidebarButton.contentTintColor = CorralAestheticTokens.icon
         createButton.contentTintColor = CorralAestheticTokens.icon
         renderedItems.removeAll()
@@ -950,7 +944,8 @@ class CorralSidebarCellView: NSTableCellView {
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { CorralAccessibilityMenuActions.actions(for: menuProvider?()) }
 }
 
-/// Draws `.spaces-row` / `.agents-row` backgrounds: list padding 10px, agents add a 2px transparent border.
+/// Draws `.spaces-row` / `.agents-row` backgrounds inside the sidebar card: both lists inset 8pt with a 7pt radius,
+/// agents keep their 2px vertical gap; ink/white alphas read on the glass.
 @MainActor
 final class CorralSidebarRowView: NSTableRowView {
     var isAgentRow = false
@@ -958,12 +953,12 @@ final class CorralSidebarRowView: NSTableRowView {
     var isActive = false
     private var isHovered = false { didSet { needsDisplay = true; revealHoverControls() } }
     override var isSelected: Bool { didSet { revealHoverControls() } }
-    var backgroundRect: NSRect { isAgentRow ? bounds.insetBy(dx: 12, dy: 2) : bounds.insetBy(dx: 10, dy: 0) }
-    var backgroundRadius: CGFloat { isAgentRow ? 6 : 7 }
+    var backgroundRect: NSRect { bounds.insetBy(dx: 8, dy: isAgentRow ? 2 : 0) }
+    var backgroundRadius: CGFloat { 7 }
     var fillColor: NSColor? {
-        if isSelected || isActive { return CorralAestheticTokens.selectionBackground }
-        if isHovered { return isAgentRow ? (isOpen ? CorralAestheticTokens.hover : CorralAestheticTokens.hoverSubtle) : CorralAestheticTokens.hover }
-        return isOpen ? CorralAestheticTokens.fillSubtle : nil
+        if isSelected || isActive { return CorralAestheticTokens.sidebarRowSelected }
+        if isHovered { return CorralAestheticTokens.sidebarRowHover }
+        return isOpen ? CorralAestheticTokens.sidebarRowOpen : nil
     }
     override func drawBackground(in dirtyRect: NSRect) {
         guard let color = fillColor else { return }
@@ -1045,7 +1040,8 @@ final class CorralSidebarSectionHeader: NSView {
     func update(isExpanded: Bool, hasWorking: Bool) {
         self.isExpanded = isExpanded
         workingIndicator.isHidden = isExpanded || !hasWorking
-        chevron.frameCenterRotation = isExpanded ? 0 : 90
+        // Rotating an Auto Layout-owned view shifted it 11pt left on every fold; swapping the glyph moves nothing.
+        chevron.image = CorralLegacyIcon.image(isExpanded ? .chevronDown : .chevronRight, size: 11)
     }
     func refreshTheme() {
         chevron.contentTintColor = CorralAestheticTokens.textMuted
@@ -1275,7 +1271,8 @@ public final class CorralSidebarView: NSView {
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.surface0.cgColor
+        // The sidebar card's material and tint show through the content.
+        wantsLayer = true
         spaceData.sidebar = self; agentData.sidebar = self
         configureTable(spacesTable, data: spaceData); configureTable(agentsTable, data: agentData)
         configureScroll(spacesScroll, table: spacesTable); configureScroll(agentsScroll, table: agentsTable)
@@ -1283,17 +1280,17 @@ public final class CorralSidebarView: NSView {
         agentsHeader.onToggle = { [weak self] in self?.setAgentsExpanded(!(self?.agentsExpanded ?? true)) }
         // The host card shares the footer with the fixed-size settings target.
         let footer = NSView()
-        footerBorder.wantsLayer = true; footerBorder.layer?.backgroundColor = CorralAestheticTokens.border.cgColor; footerBorder.translatesAutoresizingMaskIntoConstraints = false
+        footerBorder.wantsLayer = true; footerBorder.layer?.backgroundColor = CorralAestheticTokens.sidebarFooterSeparator.cgColor; footerBorder.translatesAutoresizingMaskIntoConstraints = false
         devicesButton.title = "查看所有主机"
         devicesButton.target = self; devicesButton.action = #selector(toggleDevices); devicesButton.image = CorralLegacyIcon.image(.layers, size: 15, tint: CorralAestheticTokens.text); devicesButton.imagePosition = .imageLeading; devicesButton.imageHugsTitle = true
-        devicesButton.font = .systemFont(ofSize: 13, weight: .semibold); devicesButton.isBordered = false; devicesButton.contentTintColor = CorralAestheticTokens.text; devicesButton.setAccessibilityLabel("查看所有主机"); devicesButton.setAccessibilityIdentifier("corral.sidebar.devices"); devicesButton.wantsLayer = true; devicesButton.layer?.backgroundColor = CorralAestheticTokens.surface1.cgColor; devicesButton.layer?.cornerRadius = 8; devicesButton.layer?.borderWidth = 1; devicesButton.layer?.borderColor = CorralAestheticTokens.borderSubtle.cgColor; devicesButton.translatesAutoresizingMaskIntoConstraints = false
+        devicesButton.font = .systemFont(ofSize: 13, weight: .semibold); devicesButton.isBordered = false; devicesButton.contentTintColor = CorralAestheticTokens.text; devicesButton.setAccessibilityLabel("查看所有主机"); devicesButton.setAccessibilityIdentifier("corral.sidebar.devices"); devicesButton.wantsLayer = true; devicesButton.layer?.backgroundColor = CorralAestheticTokens.sidebarButtonFill.cgColor; devicesButton.layer?.cornerRadius = 7; devicesButton.layer?.borderWidth = 1; devicesButton.layer?.borderColor = CorralAestheticTokens.sidebarButtonRing.cgColor; devicesButton.translatesAutoresizingMaskIntoConstraints = false
         settingsButton.setAccessibilityIdentifier("corral.sidebar.settings")
         settingsButton.target = self; settingsButton.action = #selector(openSettings); settingsButton.translatesAutoresizingMaskIntoConstraints = false
         for view in [footerBorder, devicesButton, settingsButton] { footer.addSubview(view) }
         NSLayoutConstraint.activate([
-            footerBorder.leadingAnchor.constraint(equalTo: footer.leadingAnchor), footerBorder.trailingAnchor.constraint(equalTo: footer.trailingAnchor), footerBorder.topAnchor.constraint(equalTo: footer.topAnchor), footerBorder.heightAnchor.constraint(equalToConstant: 1),
-            devicesButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 12), devicesButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor), devicesButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -4), devicesButton.heightAnchor.constraint(equalToConstant: 35),
-            settingsButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -8), settingsButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor), settingsButton.widthAnchor.constraint(equalToConstant: 34), settingsButton.heightAnchor.constraint(equalToConstant: 35)
+            footerBorder.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 8), footerBorder.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -8), footerBorder.topAnchor.constraint(equalTo: footer.topAnchor), footerBorder.heightAnchor.constraint(equalToConstant: 1),
+            devicesButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 8), devicesButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor), devicesButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -4), devicesButton.heightAnchor.constraint(equalToConstant: 32),
+            settingsButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -8), settingsButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor), settingsButton.widthAnchor.constraint(equalToConstant: 32), settingsButton.heightAnchor.constraint(equalToConstant: 32)
         ])
         let spacer = NSView()
         let stack = NSStackView(views: [spacesHeader, spacesScroll, agentsHeader, agentsScroll, spacer, footer])
@@ -1403,8 +1400,7 @@ public final class CorralSidebarView: NSView {
     }
     public func setSpacesExpanded(_ expanded: Bool) {
         spacesExpanded = expanded
-        updateScrollHeights()
-        updateSectionHeaders()
+        applySectionExpansion()
     }
     public func selectSpace(id: UUID) {
         guard let space = spaces.first(where: { $0.id == id }) else { return }
@@ -1412,15 +1408,24 @@ public final class CorralSidebarView: NSView {
     }
     public func setAgentsExpanded(_ expanded: Bool) {
         agentsExpanded = expanded
-        updateScrollHeights()
+        applySectionExpansion()
+    }
+    /// The sections below a fold slide into place instead of snapping there; headers keep their geometry.
+    private func applySectionExpansion() {
         updateSectionHeaders()
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { updateScrollHeights(); return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            context.allowsImplicitAnimation = true
+            updateScrollHeights()
+            layoutSubtreeIfNeeded()
+        }
     }
     public func clearSelectedSession() { agentsTable.deselectAll(nil) }
     @discardableResult
     public func selectSession(id: SessionID) -> Bool {
+        // Folding is the user's choice; following the active session selects its row without reopening sections.
         guard let agent = allAgents.first(where: { $0.sessionID == id }) else { return false }
-        setSpacesExpanded(true)
-        setAgentsExpanded(true)
         let spaceID = agent.spaceID.flatMap { id in
             spaces.contains { $0.id == id && $0.kind == .workspace } ? id : nil
         } ?? CorralSidebarSpace.allSpacesID
@@ -1431,13 +1436,13 @@ public final class CorralSidebarView: NSView {
         return true
     }
     public func refreshTheme() {
-        layer?.backgroundColor = CorralAestheticTokens.surface0.cgColor
-        spacesTable.backgroundColor = CorralAestheticTokens.surface0
-        agentsTable.backgroundColor = CorralAestheticTokens.surface0
-        footerBorder.layer?.backgroundColor = CorralAestheticTokens.border.cgColor
+        layer?.backgroundColor = nil
+        spacesTable.backgroundColor = .clear
+        agentsTable.backgroundColor = .clear
+        footerBorder.layer?.backgroundColor = CorralAestheticTokens.sidebarFooterSeparator.cgColor
         devicesButton.image = CorralLegacyIcon.image(.layers, size: 15, tint: CorralAestheticTokens.text)
-        devicesButton.layer?.backgroundColor = CorralAestheticTokens.surface1.cgColor
-        devicesButton.layer?.borderColor = CorralAestheticTokens.borderSubtle.cgColor
+        devicesButton.layer?.backgroundColor = CorralAestheticTokens.sidebarButtonFill.cgColor
+        devicesButton.layer?.borderColor = CorralAestheticTokens.sidebarButtonRing.cgColor
         spacesHeader.refreshTheme(); agentsHeader.refreshTheme()
         settingsButton.refreshTheme()
         spacesTable.reloadData(forRowIndexes: IndexSet(integersIn: 0..<spaces.count), columnIndexes: IndexSet(integer: 0)); agentsTable.reloadData()
@@ -1450,10 +1455,13 @@ public final class CorralSidebarView: NSView {
     }
     /// The coordinator supplies full agent identities separately; device metadata must not replace them.
     public func setDeviceMetadata(_ devices: [CorralSidebarDevice]) {
-        let countChanged = self.devices.count != devices.count
+        let badgeVisibilityChanged = (self.devices.count > 1) != (devices.count > 1)
         self.devices = devices
         deviceBadgeView.configure(deviceName: devices.first?.name ?? "", deviceCount: devices.count)
-        if countChanged { agentsTable.reloadData() }
+        if badgeVisibilityChanged {
+            // Only the cells' badges changed, not the rows or their selection.
+            agentsTable.reloadData(forRowIndexes: IndexSet(agents.indices), columnIndexes: IndexSet(integer: 0))
+        }
     }
     private func refreshVisibleAgents() {
         let selectedKind = spaces.first(where: { $0.id == selectedSpaceID })?.kind ?? .allSpaces
@@ -1468,9 +1476,10 @@ public final class CorralSidebarView: NSView {
         }.map(\.element)
         guard updated != agents else { return }
         let previous = agents
+        let oldRow = agentsTable.selectedRow
+        let selected = previous.indices.contains(oldRow) ? previous[oldRow].sessionID : nil
         agents = updated
         agentData.agents = agents
-        agentsTable.deselectAll(nil)
         let previousIDs = previous.map(\.id)
         let updatedIDs = agents.map(\.id)
         if previousIDs != updatedIDs {
@@ -1491,6 +1500,14 @@ public final class CorralSidebarView: NSView {
                     row.needsDisplay = true
                 }
             }
+        }
+        // Preserve only an explicitly selected, still-visible session across snapshots.
+        // Row numbers can change when another host lists, filters or reorders its agents.
+        let target = selected.flatMap { id in agents.firstIndex { $0.sessionID == id } }
+        if let target, agentsTable.selectedRow != target {
+            agentsTable.selectRowIndexes(IndexSet(integer: target), byExtendingSelection: false)
+        } else if target == nil, agentsTable.selectedRow != -1 {
+            agentsTable.deselectAll(nil)
         }
     }
     private func animateAgentReorder(from previous: [CorralSidebarAgent], to updated: [CorralSidebarAgent], highlighting favoriteIDs: Set<UUID>) {
@@ -1559,7 +1576,7 @@ public final class CorralSidebarView: NSView {
     }
     private func configureTable(_ table: NSTableView, data: SidebarTableData) {
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name")))
-        table.headerView = nil; table.rowSizeStyle = .custom; table.intercellSpacing = .zero; table.backgroundColor = CorralAestheticTokens.surface0; table.style = .plain; table.selectionHighlightStyle = .regular
+        table.headerView = nil; table.rowSizeStyle = .custom; table.intercellSpacing = .zero; table.backgroundColor = .clear; table.style = .plain; table.selectionHighlightStyle = .regular
         table.dataSource = data; table.delegate = data; table.usesAutomaticRowHeights = false
         if data.kind == .agents, let agentTable = table as? CorralAgentTableView {
             table.setDraggingSourceOperationMask(.move, forLocal: true)
@@ -1615,11 +1632,11 @@ public final class CorralWorkspaceStageView: NSView {
     private var emptyActionButton: NSButton?
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect); registerForDraggedTypes([Self.sessionPasteboardType, .string])
-        addSubview(splitView); dropZone.isHidden = true; addSubview(dropZone)
-        wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.background.cgColor
+        addSubview(splitView.backdrop); addSubview(splitView); dropZone.isHidden = true; addSubview(dropZone)
+        wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
     }
     public required init?(coder: NSCoder) { fatalError("CorralWorkspaceStageView is created programmatically") }
-    public override func layout() { super.layout(); splitView.frame = bounds }
+    public override func layout() { super.layout(); splitView.backdrop.frame = bounds; splitView.frame = bounds }
     /// Tab content (and the Metal stage inside it) always sits beneath the pane chrome and drop highlight.
     public func addTabContent(_ view: NSView) { addSubview(view, positioned: .below, relativeTo: splitView) }
     public func showEmptyState(_ show: Bool, action: (() -> Void)?) {
@@ -1684,19 +1701,16 @@ public final class CorralSidebarTitleBarView: NSView {
     public var onToggleSidebar: (() -> Void)?
     private let trafficLightsSpacer = NSView()
     public let collapseButton = NSButton(title: "▤", target: nil, action: nil)
-    private let bottomBorder = NSView()
     public override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect); wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.surface0.cgColor
+        super.init(frame: frameRect); wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
         trafficLightsSpacer.translatesAutoresizingMaskIntoConstraints = false
-        bottomBorder.wantsLayer = true; bottomBorder.layer?.backgroundColor = CorralAestheticTokens.border.cgColor; bottomBorder.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(trafficLightsSpacer); addSubview(collapseButton); addSubview(bottomBorder)
+        addSubview(trafficLightsSpacer); addSubview(collapseButton)
         collapseButton.image = CorralLegacyIcon.image(.sidebar, size: 16)
         collapseButton.title = ""; collapseButton.imagePosition = .imageOnly; collapseButton.imageScaling = .scaleProportionallyDown; collapseButton.isBordered = false; collapseButton.contentTintColor = CorralAestheticTokens.icon; collapseButton.translatesAutoresizingMaskIntoConstraints = false
         collapseButton.target = self; collapseButton.action = #selector(toggle); collapseButton.toolTip = "隐藏侧边栏"; collapseButton.setAccessibilityLabel("隐藏侧边栏"); collapseButton.setAccessibilityIdentifier("corral.sidebar.toggle")
         NSLayoutConstraint.activate([
             trafficLightsSpacer.leadingAnchor.constraint(equalTo: leadingAnchor), trafficLightsSpacer.topAnchor.constraint(equalTo: topAnchor), trafficLightsSpacer.bottomAnchor.constraint(equalTo: bottomAnchor), trafficLightsSpacer.widthAnchor.constraint(equalToConstant: 80),
-            collapseButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9), collapseButton.centerYAnchor.constraint(equalTo: centerYAnchor), collapseButton.widthAnchor.constraint(equalToConstant: 28), collapseButton.heightAnchor.constraint(equalToConstant: 27),
-            bottomBorder.leadingAnchor.constraint(equalTo: leadingAnchor), bottomBorder.trailingAnchor.constraint(equalTo: trailingAnchor), bottomBorder.bottomAnchor.constraint(equalTo: bottomAnchor), bottomBorder.heightAnchor.constraint(equalToConstant: 1)
+            collapseButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9), collapseButton.centerYAnchor.constraint(equalTo: centerYAnchor), collapseButton.widthAnchor.constraint(equalToConstant: 28), collapseButton.heightAnchor.constraint(equalToConstant: 27)
         ])
     }
     public required init?(coder: NSCoder) { fatalError("CorralSidebarTitleBarView is created programmatically") }
@@ -1707,7 +1721,7 @@ public final class CorralSidebarTitleBarView: NSView {
     }
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } // like a native titlebar, an inactive window moves too
     public override func mouseDown(with event: NSEvent) { window?.moveFromTitleChrome(with: event) }
-    public func refreshTheme() { layer?.backgroundColor = CorralAestheticTokens.surface0.cgColor; bottomBorder.layer?.backgroundColor = CorralAestheticTokens.border.cgColor; collapseButton.contentTintColor = CorralAestheticTokens.icon }
+    public func refreshTheme() { layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor; collapseButton.contentTintColor = CorralAestheticTokens.icon }
     @objc private func toggle() { onToggleSidebar?() }
 }
 
@@ -1735,6 +1749,8 @@ public final class TabSwitchTelemetry {
 public final class CorralWorkspaceView: NSView {
     public let tabBar = CorralTabBarView()
     public let sidebar: CorralSidebarView
+    /// The floating card that hosts `sidebar` inside the sidebar column.
+    public let sidebarCard: CorralSidebarCardView
     public let stageContainer = CorralWorkspaceStageView()
     public let tabSwitchTelemetry = TabSwitchTelemetry()
     public private(set) var tabs: [CorralTab] = []
@@ -1755,23 +1771,30 @@ public final class CorralWorkspaceView: NSView {
     public var onTabContextAction: ((UUID, String) -> Void)?
     public var onEffectiveAppearanceChanged: (() -> Void)?
     public private(set) var previewSessionID: UUID?
+    /// The preview control decorates a GUI preview only; a terminal preview stays full-bleed.
+    public var showsPreviewBanner = false { didSet { updatePreviewBanner() } }
     public var isSidebarCollapsed: Bool { !sidebarIsVisible }
+    /// The sidebar column footprint: the card plus its leading gutter. The column's trailing edge is the card's.
     public static let sidebarWidth: CGFloat = 280
     public static let headerHeight: CGFloat = 38
-    private var sidebarColumnWidth: NSLayoutConstraint!
+    private var sidebarCardLeading: NSLayoutConstraint!
+    private var sidebarCardWidth: NSLayoutConstraint!
     private var sidebarIsVisible = true
     private var lastObservedEffectiveAppearance: NSAppearance.Name?
 
     public init(tabs: [CorralTab] = [], sidebar: CorralSidebarView = CorralSidebarView()) {
         self.sidebar = sidebar
+        sidebarCard = CorralSidebarCardView(sidebar: sidebar)
         super.init(frame: .zero)
-        wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.background.cgColor
-        for view in [titleBar, sidebar, tabBar, stageContainer, previewBanner] {
+        wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
+        for view in [titleBar, sidebarCard, tabBar, stageContainer, previewBanner] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
-        sidebarColumnWidth = sidebar.widthAnchor.constraint(equalToConstant: Self.sidebarWidth)
-        sidebarColumnWidth.priority = .required
+        let gutter = CorralCardMetrics.gutter
+        sidebarCardLeading = sidebarCard.leadingAnchor.constraint(equalTo: leadingAnchor, constant: gutter)
+        sidebarCardWidth = sidebarCard.widthAnchor.constraint(equalToConstant: Self.sidebarWidth - gutter)
+        sidebarCardWidth.priority = .required
         previewBanner.wantsLayer = true
         previewBanner.layer?.cornerRadius = 8
         previewBanner.layer?.borderWidth = 1
@@ -1790,13 +1813,15 @@ public final class CorralWorkspaceView: NSView {
         previewExitButton.translatesAutoresizingMaskIntoConstraints = false
         previewBanner.addSubview(previewLabel)
         previewBanner.addSubview(previewExitButton)
+        // One gutter frames the sidebar card and the stage on the canvas; the lanes attach at the column boundary.
+        // Only a GUI preview shows the banner: it sits below that pane's header, clear of its mode and action controls.
         NSLayoutConstraint.activate([
-            sidebarColumnWidth,
-            titleBar.leadingAnchor.constraint(equalTo: leadingAnchor), titleBar.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor), titleBar.topAnchor.constraint(equalTo: topAnchor), titleBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
-            sidebar.leadingAnchor.constraint(equalTo: leadingAnchor), sidebar.topAnchor.constraint(equalTo: titleBar.bottomAnchor), sidebar.bottomAnchor.constraint(equalTo: bottomAnchor),
-            tabBar.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), tabBar.trailingAnchor.constraint(equalTo: trailingAnchor), tabBar.topAnchor.constraint(equalTo: topAnchor), tabBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
-            stageContainer.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), stageContainer.trailingAnchor.constraint(equalTo: trailingAnchor), stageContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor), stageContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
-            previewBanner.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor, constant: -12), previewBanner.topAnchor.constraint(equalTo: stageContainer.topAnchor, constant: 12), previewBanner.widthAnchor.constraint(equalToConstant: 196), previewBanner.heightAnchor.constraint(equalToConstant: 34),
+            sidebarCardLeading, sidebarCardWidth,
+            titleBar.leadingAnchor.constraint(equalTo: leadingAnchor), titleBar.trailingAnchor.constraint(equalTo: sidebarCard.trailingAnchor), titleBar.topAnchor.constraint(equalTo: topAnchor), titleBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+            sidebarCard.topAnchor.constraint(equalTo: titleBar.bottomAnchor), sidebarCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -gutter),
+            tabBar.leadingAnchor.constraint(equalTo: sidebarCard.trailingAnchor), tabBar.trailingAnchor.constraint(equalTo: trailingAnchor), tabBar.topAnchor.constraint(equalTo: topAnchor), tabBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+            stageContainer.leadingAnchor.constraint(equalTo: sidebarCard.trailingAnchor, constant: gutter), stageContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -gutter), stageContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor), stageContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -gutter),
+            previewBanner.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor, constant: -12), previewBanner.topAnchor.constraint(equalTo: stageContainer.topAnchor, constant: CorralViewportHeaderView.height + 12), previewBanner.widthAnchor.constraint(equalToConstant: 196), previewBanner.heightAnchor.constraint(equalToConstant: 34),
             previewLabel.leadingAnchor.constraint(equalTo: previewBanner.leadingAnchor, constant: 10), previewLabel.centerYAnchor.constraint(equalTo: previewBanner.centerYAnchor), previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: previewExitButton.leadingAnchor, constant: -6),
             previewExitButton.trailingAnchor.constraint(equalTo: previewBanner.trailingAnchor, constant: -8), previewExitButton.centerYAnchor.constraint(equalTo: previewBanner.centerYAnchor), previewExitButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 62)
         ])
@@ -1830,9 +1855,15 @@ public final class CorralWorkspaceView: NSView {
     public override func layout() {
         // Keep both the sidebar and two minimum-width terminal panes usable in
         // a one-third-width desktop window. Wide windows retain the full sidebar.
-        let width = sidebarIsVisible ? min(Self.sidebarWidth, max(180, bounds.width - 300)) : 0
-        if sidebarColumnWidth.constant != width { sidebarColumnWidth.constant = width }
+        applySidebarColumn(sidebarIsVisible ? min(Self.sidebarWidth, max(180, bounds.width - 300)) : 0)
         super.layout()
+    }
+    /// A collapsed column has no card and no gutter allocation: the stage then starts one gutter from the edge.
+    private func applySidebarColumn(_ column: CGFloat) {
+        let leading = column > 0 ? CorralCardMetrics.gutter : 0
+        let width = max(0, column - leading)
+        if sidebarCardLeading.constant != leading { sidebarCardLeading.constant = leading }
+        if sidebarCardWidth.constant != width { sidebarCardWidth.constant = width }
     }
     public func addTab(_ tab: CorralTab, select: Bool = true) { guard !tabs.contains(where: { $0.id == tab.id }) else { return }; attach(tab); tabs.append(tab); stageContainer.showEmptyState(false, action: nil); tabBar.setTabs(tabs, selectedTabID: activeTabID); if select || activeTabID == nil { selectTab(id: tab.id) } }
     public func synchronizeWorkspaceTabs(_ tabs: [CorralTab], selectedTabID: UUID, previewSessionID: UUID?) {
@@ -1843,7 +1874,7 @@ public final class CorralWorkspaceView: NSView {
         self.tabs = ordered
         activeTabID = selectedTabID
         self.previewSessionID = previewSessionID
-        previewBanner.isHidden = previewSessionID == nil
+        updatePreviewBanner()
         stageContainer.activeTabID = selectedTabID
         for tab in ordered { tab.contentView.isHidden = tab.id != selectedTabID }
         tabBar.setTabs(ordered, selectedTabID: selectedTabID)
@@ -1851,9 +1882,10 @@ public final class CorralWorkspaceView: NSView {
     public func setSidebarCollapsed(_ collapsed: Bool) {
         let isVisible = !collapsed
         sidebarIsVisible = isVisible
-        sidebarColumnWidth.constant = isVisible ? Self.sidebarWidth : 0
+        applySidebarColumn(isVisible ? Self.sidebarWidth : 0)
         tabBar.setSidebarCollapsed(collapsed)
         titleBar.isHidden = !isVisible
+        sidebarCard.isHidden = !isVisible
         sidebar.isHidden = !isVisible
     }
     public func selectTab(id: UUID) {
@@ -1900,9 +1932,11 @@ public final class CorralWorkspaceView: NSView {
     public func setTheme(_ mode: CorralThemeMode) {
         CorralAestheticTokens.themeMode = mode
         lastObservedEffectiveAppearance = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) ?? .aqua
-        window?.backgroundColor = CorralAestheticTokens.surface0
+        window?.backgroundColor = CorralAestheticTokens.canvas
         titleBar.refreshTheme(); sidebar.refreshTheme(); tabBar.refreshTheme()
         applyTheme(to: self)
+        // Card layers are not view colors, so the recursive remap above cannot reach them.
+        sidebarCard.refreshTheme(); stageContainer.splitView.refreshTheme()
     }
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: event) }
@@ -1919,10 +1953,11 @@ public final class CorralWorkspaceView: NSView {
         NSLayoutConstraint.activate([view.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor), view.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor), view.topAnchor.constraint(equalTo: stageContainer.topAnchor), view.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor)])
     }
     @objc private func exitPreview() { if previewSessionID != nil { onClosePreview?() } }
+    private func updatePreviewBanner() { previewBanner.isHidden = previewSessionID == nil || !showsPreviewBanner }
     private func firstFocusableView(in view: NSView) -> NSView? { if view.acceptsFirstResponder { return view }; for child in view.subviews { if let result = firstFocusableView(in: child) { return result } }; return nil }
     private func applyTheme(to view: NSView) {
-        if view === self || view === sidebar || view === titleBar || view === tabBar { view.layer?.backgroundColor = CorralAestheticTokens.surface0.cgColor }
-        if view === stageContainer { view.layer?.backgroundColor = CorralAestheticTokens.background.cgColor }
+        if view === self || view === titleBar || view === tabBar || view === stageContainer { view.layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor }
+        if view === sidebar { view.layer?.backgroundColor = nil }
         if let background = view.layer?.backgroundColor, let color = NSColor(cgColor: background) { view.layer?.backgroundColor = CorralAestheticTokens.remap(color).cgColor }
         if let border = view.layer?.borderColor, let color = NSColor(cgColor: border) { view.layer?.borderColor = CorralAestheticTokens.remap(color).cgColor }
         if let shadow = view.layer?.shadowColor, let color = NSColor(cgColor: shadow) { view.layer?.shadowColor = CorralAestheticTokens.remap(color).cgColor }
@@ -1931,7 +1966,7 @@ public final class CorralWorkspaceView: NSView {
             if let backgroundColor = field.backgroundColor { field.backgroundColor = CorralAestheticTokens.remap(backgroundColor) }
         }
         if let button = view as? NSButton, let tint = button.contentTintColor { button.contentTintColor = CorralAestheticTokens.remap(tint) }
-        if let table = view as? NSTableView { table.backgroundColor = CorralAestheticTokens.surface0 }
+        if let table = view as? NSTableView { table.backgroundColor = .clear }
         if let badge = view as? CorralDeviceBadgeView { badge.refreshTheme() }
         if let status = view as? CorralStatusIndicatorView { status.refreshTheme() }
         if let provider = view as? CorralProviderIconView { provider.refreshTheme() }
