@@ -72,7 +72,8 @@ public final class CorralTabBarView: NSView {
     private var capsuleSelectionAnimationPending = false
     private let activeCapsule = NSView()
     private let trafficLightsSpacer = NSView()
-    private let expandSidebarButton = NSButton(title: "▤", target: nil, action: nil)
+    /// Clicking it pins the sidebar open; resting on it floats the columns over the stage (see `CorralSidebarHoverController`).
+    let expandSidebarButton = CorralChromeIconButton()
     private var itemsLeadingConstraint: NSLayoutConstraint!
     private var laneHugsTabs: NSLayoutConstraint!
     private var isMouseInsideTabBar = false
@@ -343,7 +344,7 @@ public final class CorralTabBarView: NSView {
         layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
         activeCapsule.layer?.backgroundColor = CorralAestheticTokens.tabActiveBackground.cgColor
         activeCapsule.layer?.borderColor = CorralAestheticTokens.tabActiveBorder.cgColor
-        expandSidebarButton.contentTintColor = CorralAestheticTokens.icon
+        expandSidebarButton.refreshTheme()
         createButton.contentTintColor = CorralAestheticTokens.icon
         renderedItems.removeAll()
         setTabs(tabs, selectedTabID: selectedTabID)
@@ -1099,6 +1100,8 @@ final class CorralAgentTableView: NSTableView {
     private var pressEvent: NSEvent?
     private var didDrag = false
     private var dragging = false
+    /// A press on a row, or the drag it became, is still in progress.
+    var isTrackingPress: Bool { pressEvent != nil }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
@@ -1141,6 +1144,16 @@ final class CorralAgentTableView: NSTableView {
 
     override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         context == .withinApplication ? .move : []
+    }
+
+    /// The drag session consumes the release, so no mouse-up follows; the press ends here.
+    override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        super.draggingSession(session, endedAt: screenPoint, operation: operation)
+        pressedSessionID = nil
+        pressEvent = nil
+        pressedGesture = .singleClick
+        didDrag = false
+        dragging = false
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -1904,7 +1917,7 @@ public final class CorralWorkspaceStageView: NSView {
 public final class CorralSidebarTitleBarView: NSView {
     public var onToggleSidebar: (() -> Void)?
     private let trafficLightsSpacer = NSView()
-    public let collapseButton = NSButton(title: "▤", target: nil, action: nil)
+    public let collapseButton = CorralChromeIconButton()
     public let viewOptionsButton = NSButton(title: "", target: nil, action: nil)
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect); wantsLayer = true; layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor
@@ -1930,7 +1943,7 @@ public final class CorralSidebarTitleBarView: NSView {
     }
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } // like a native titlebar, an inactive window moves too
     public override func mouseDown(with event: NSEvent) { window?.moveFromTitleChrome(with: event) }
-    public func refreshTheme() { layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor; collapseButton.contentTintColor = CorralAestheticTokens.icon; viewOptionsButton.contentTintColor = CorralAestheticTokens.icon }
+    public func refreshTheme() { layer?.backgroundColor = CorralAestheticTokens.canvas.cgColor; collapseButton.refreshTheme(); viewOptionsButton.contentTintColor = CorralAestheticTokens.icon }
     @objc private func toggle() { onToggleSidebar?() }
 }
 
@@ -1989,6 +2002,9 @@ public final class CorralWorkspaceView: NSView {
     /// The preview control decorates a GUI preview only; a terminal preview stays full-bleed.
     public var showsPreviewBanner = false { didSet { updatePreviewBanner() } }
     public var isSidebarCollapsed: Bool { !sidebarIsVisible }
+    /// The collapsed sidebar shown over the stage while the pointer rests on the expand control. It never docks: the
+    /// tab bar, stage and terminals keep their frames, and only the cards' own width, visibility and order change.
+    public private(set) var isSidebarFloating = false
     /// The sidebar column footprint: the card plus its leading gutter. The column's trailing edge is the card's.
     public static let sidebarWidth: CGFloat = 280
     /// Two cards of at least 180pt and a stage of at least 300pt, with the four gutters between them (684pt);
@@ -2002,6 +2018,12 @@ public final class CorralWorkspaceView: NSView {
     private var sessionCardLeading: NSLayoutConstraint!
     private var sessionCardWidth: NSLayoutConstraint!
     private var sidebarIsVisible = true
+    /// The docked columns' footprint, zero while collapsed or floating; the tab bar and stage start after it.
+    private let dockedColumns = NSLayoutGuide()
+    private var dockedColumnsWidth: NSLayoutConstraint!
+    lazy var sidebarHover = CorralSidebarHoverController(workspace: self)
+    /// The responder before the columns floated; it gets the keyboard back if a click in them took it.
+    private weak var responderBeforeFloating: NSView?
     private var lastObservedEffectiveAppearance: NSAppearance.Name?
 
     public init(tabs: [CorralTab] = [], sidebar: CorralSidebarView = CorralSidebarView()) {
@@ -2021,6 +2043,8 @@ public final class CorralWorkspaceView: NSView {
         sidebarCardWidth.priority = .required
         sessionCardLeading = sessionCard.leadingAnchor.constraint(equalTo: sidebarCard.trailingAnchor)
         sessionCardWidth = sessionCard.widthAnchor.constraint(equalToConstant: 0)
+        addLayoutGuide(dockedColumns)
+        dockedColumnsWidth = dockedColumns.widthAnchor.constraint(equalToConstant: Self.sidebarWidth)
         previewBanner.wantsLayer = true
         previewBanner.layer?.cornerRadius = 8
         previewBanner.layer?.borderWidth = 1
@@ -2043,11 +2067,12 @@ public final class CorralWorkspaceView: NSView {
         // Only a GUI preview shows the banner: it sits below that pane's header, clear of its mode and action controls.
         NSLayoutConstraint.activate([
             sidebarCardLeading, sidebarCardWidth, sessionCardLeading, sessionCardWidth,
+            dockedColumns.leadingAnchor.constraint(equalTo: leadingAnchor), dockedColumnsWidth, dockedColumns.topAnchor.constraint(equalTo: topAnchor), dockedColumns.heightAnchor.constraint(equalToConstant: 0),
             titleBar.leadingAnchor.constraint(equalTo: leadingAnchor), titleBar.trailingAnchor.constraint(equalTo: sessionCard.trailingAnchor), titleBar.topAnchor.constraint(equalTo: topAnchor), titleBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
             sidebarCard.topAnchor.constraint(equalTo: titleBar.bottomAnchor), sidebarCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -gutter),
             sessionCard.topAnchor.constraint(equalTo: sidebarCard.topAnchor), sessionCard.bottomAnchor.constraint(equalTo: sidebarCard.bottomAnchor),
-            tabBar.leadingAnchor.constraint(equalTo: sessionCard.trailingAnchor), tabBar.trailingAnchor.constraint(equalTo: trailingAnchor), tabBar.topAnchor.constraint(equalTo: topAnchor), tabBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
-            stageContainer.leadingAnchor.constraint(equalTo: sessionCard.trailingAnchor, constant: gutter), stageContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -gutter), stageContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor), stageContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -gutter),
+            tabBar.leadingAnchor.constraint(equalTo: dockedColumns.trailingAnchor), tabBar.trailingAnchor.constraint(equalTo: trailingAnchor), tabBar.topAnchor.constraint(equalTo: topAnchor), tabBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+            stageContainer.leadingAnchor.constraint(equalTo: dockedColumns.trailingAnchor, constant: gutter), stageContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -gutter), stageContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor), stageContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -gutter),
             previewBanner.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor, constant: -12), previewBanner.topAnchor.constraint(equalTo: stageContainer.topAnchor, constant: CorralViewportHeaderView.height + 12), previewBanner.widthAnchor.constraint(equalToConstant: 196), previewBanner.heightAnchor.constraint(equalToConstant: 34),
             previewLabel.leadingAnchor.constraint(equalTo: previewBanner.leadingAnchor, constant: 10), previewLabel.centerYAnchor.constraint(equalTo: previewBanner.centerYAnchor), previewLabel.trailingAnchor.constraint(lessThanOrEqualTo: previewExitButton.leadingAnchor, constant: -6),
             previewExitButton.trailingAnchor.constraint(equalTo: previewBanner.trailingAnchor, constant: -8), previewExitButton.centerYAnchor.constraint(equalTo: previewBanner.centerYAnchor), previewExitButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 62)
@@ -2056,6 +2081,7 @@ public final class CorralWorkspaceView: NSView {
         previewBanner.layer?.borderColor = CorralAestheticTokens.borderSubtle.cgColor
         titleBar.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
         tabBar.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
+        tabBar.expandSidebarButton.onHoverChanged = { [weak self] in self?.sidebarHover.controlHoverChanged($0) }
         tabBar.bindSidebarToggleButton(titleBar.collapseButton)
         titleBar.viewOptionsButton.target = self; titleBar.viewOptionsButton.action = #selector(showViewOptions(_:))
         tabBar.bindDevicesButton(sidebar.devicesButton)
@@ -2084,6 +2110,7 @@ public final class CorralWorkspaceView: NSView {
     public override func layout() {
         updateSidebarColumns()
         super.layout()
+        sidebarHover.refresh()
     }
     /// A resize settles one or two columns before layout, so the Agents list never changes cards mid-pass.
     public override func setFrameSize(_ newSize: NSSize) {
@@ -2096,11 +2123,15 @@ public final class CorralWorkspaceView: NSView {
         // Two columns split what a 300pt stage and its two gutters leave equally, each card keeping at least 180pt. The
         // cards get the same whole-point width (a half point would round differently at each card's origin on a 1x
         // display); an odd point goes to the stage.
-        let twoColumn = sidebarIsVisible && sidebarLayout == .twoColumn && bounds.width >= Self.twoColumnMinimumWidth
+        // A collapsed sidebar keeps the columns the width allows, so floating it never moves the Agents list between cards.
+        let twoColumn = sidebarLayout == .twoColumn && bounds.width >= Self.twoColumnMinimumWidth
+        let shown = sidebarIsVisible || isSidebarFloating
         sidebar.setTwoColumn(twoColumn)
-        sessionCard.isHidden = !twoColumn
+        sessionCard.isHidden = !(shown && twoColumn)
         let column = twoColumn ? min(Self.sidebarWidth, ((bounds.width - 300) / 2 - 2 * CorralCardMetrics.gutter).rounded(.down) + CorralCardMetrics.gutter) : min(Self.sidebarWidth, max(180, bounds.width - 300))
-        applySidebarColumns(sidebarIsVisible ? column : 0, second: twoColumn ? column : 0)
+        applySidebarColumns(shown ? column : 0, second: shown && twoColumn ? column : 0)
+        let docked = sidebarIsVisible ? (twoColumn ? 2 * column : column) : 0
+        if dockedColumnsWidth.constant != docked { dockedColumnsWidth.constant = docked }
     }
     /// Each column is a card plus its leading gutter. A collapsed or one-column sidebar gives the second column no width
     /// and no gutter, and a collapsed one gives the first none either: the stage then starts one gutter from the edge.
@@ -2131,15 +2162,80 @@ public final class CorralWorkspaceView: NSView {
         for tab in ordered { tab.contentView.isHidden = tab.id != selectedTabID }
         tabBar.setTabs(ordered, selectedTabID: selectedTabID)
     }
+    /// Docking (including a click on the expand control while the columns float) ends a hover preview; the saved
+    /// preference echoing the same collapsed state back does not.
     public func setSidebarCollapsed(_ collapsed: Bool) {
-        let isVisible = !collapsed
-        sidebarIsVisible = isVisible
-        updateSidebarColumns()
-        needsLayout = true
+        let changed = collapsed != isSidebarCollapsed
+        sidebarIsVisible = !collapsed
+        if changed { isSidebarFloating = false }
         tabBar.setSidebarCollapsed(collapsed)
-        titleBar.isHidden = !isVisible
-        sidebarCard.isHidden = !isVisible
-        sidebar.isHidden = !isVisible
+        titleBar.isHidden = collapsed
+        applySidebarPresentation()
+        if changed { sidebarHover.reset() }
+    }
+    /// Floats the collapsed columns over the stage, or puts them away.
+    func setSidebarFloating(_ floating: Bool) {
+        guard floating != isSidebarFloating, !floating || !sidebarIsVisible else { return }
+        let cards = [sidebarCard, sessionCard]
+        if floating {
+            responderBeforeFloating = window?.firstResponder as? NSView
+        } else if let responder = window?.firstResponder as? NSView, cards.contains(where: responder.isDescendant(of:)) {
+            window?.makeFirstResponder(responderBeforeFloating?.window === window ? responderBeforeFloating : nil)
+        }
+        isSidebarFloating = floating
+        applySidebarPresentation()
+        if floating, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            cards.forEach { $0.alphaValue = 0 }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.12
+                cards.forEach { $0.animator().alphaValue = 1 }
+            }
+        }
+    }
+    /// Window-space rectangles that keep floating columns open: the expand control, the bridge from it down to the
+    /// columns, and the columns with the gutter between them.
+    var sidebarHoverRegion: [NSRect] {
+        let control = tabBar.expandSidebarButton.convert(tabBar.expandSidebarButton.bounds, to: nil)
+        var columns = sidebarCard.convert(sidebarCard.bounds, to: nil)
+        if !sessionCard.isHidden { columns = columns.union(sessionCard.convert(sessionCard.bounds, to: nil)) }
+        let minX = min(control.minX, columns.minX), maxX = max(control.maxX, columns.maxX)
+        return [control, NSRect(x: minX, y: columns.maxY, width: maxX - minX, height: max(0, control.minY - columns.maxY)), columns]
+    }
+    /// A menu, modal, text edit or press begun in the floating columns holds them open.
+    var sidebarOverlayIsBusy: Bool {
+        if NSApp.modalWindow != nil || NSEvent.pressedMouseButtons != 0 || (sidebar.agentsTable as? CorralAgentTableView)?.isTrackingPress == true { return true }
+        guard let editor = window?.firstResponder as? NSText else { return false }
+        return [sidebarCard, sessionCard].contains { editor.isDescendant(of: $0) }
+    }
+    private func applySidebarPresentation() {
+        let shown = sidebarIsVisible || isSidebarFloating
+        updateSidebarColumns()
+        sidebarCard.isHidden = !shown
+        sidebar.isHidden = !shown
+        for card in [sidebarCard, sessionCard] {
+            card.isFloating = isSidebarFloating
+            card.alphaValue = 1
+        }
+        tabBar.expandSidebarButton.isLatched = isSidebarFloating
+        orderCards()
+        needsLayout = true
+    }
+    /// Docked cards sit under the stage so their shadows fall on the canvas, never on a pane; floating ones sit over it.
+    /// `sortSubviews` reorders without removing the cards, so their constraints, responders and tracking stay intact.
+    private func orderCards() {
+        let cards: [NSView] = [sidebarCard, sessionCard]
+        var desired = subviews.filter { view in !cards.contains { $0 === view } }
+        let anchor = isSidebarFloating ? previewBanner : titleBar
+        desired.insert(contentsOf: cards, at: (desired.firstIndex { $0 === anchor } ?? desired.count - 1) + 1)
+        guard !zip(subviews, desired).allSatisfy({ $0 === $1 }) else { return }
+        var ranks = Dictionary(uniqueKeysWithValues: desired.enumerated().map { (ObjectIdentifier($1), $0) })
+        withUnsafeMutablePointer(to: &ranks) { pointer in
+            sortSubviews({ lhs, rhs, context in
+                let ranks = context!.assumingMemoryBound(to: [ObjectIdentifier: Int].self).pointee
+                let left = ranks[ObjectIdentifier(lhs)] ?? 0, right = ranks[ObjectIdentifier(rhs)] ?? 0
+                return left < right ? .orderedAscending : left > right ? .orderedDescending : .orderedSame
+            }, context: pointer)
+        }
     }
     public func selectTab(id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }

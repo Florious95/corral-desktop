@@ -9,7 +9,7 @@ public struct CorralShadow: Equatable {
     public var down: CGFloat
 }
 
-public enum CorralElevation: Equatable { case card, sidebar, focused, focusedInInactiveWindow }
+public enum CorralElevation: Equatable { case card, sidebar, floatingSidebar, focused, focusedInInactiveWindow }
 
 /// Shared floating-card geometry. The gutter is the split gap, so window margins, sidebar↔stage and pane↔pane
 /// share one rhythm, and the 10pt radius sits concentric inside the 16pt window corner.
@@ -171,6 +171,8 @@ public final class CorralSidebarCardView: NSView {
     private let ambient = CALayer()
     private let rim = CALayer()
     private let rimFade = CAGradientLayer()
+    /// Over the stage the glass blurs the panes beneath it and lifts on a deeper shadow; docked it shows the desktop.
+    public var isFloating = false { didSet { if isFloating != oldValue { refreshTheme() } } }
 
     public init(content: NSView) {
         super.init(frame: .zero)
@@ -249,13 +251,14 @@ public final class CorralSidebarCardView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         material.isHidden = opaque
+        material.blendingMode = isFloating ? .withinWindow : .behindWindow
         // The material follows the workspace theme, not the system appearance, when the user forces one.
         material.appearance = NSAppearance(named: CorralAestheticTokens.isDark ? .darkAqua : .aqua)
         tint.layer?.backgroundColor = (opaque ? CorralAestheticTokens.sidebarOpaque : CorralAestheticTokens.sidebarGlassTint).cgColor
         clip.layer?.borderColor = CorralAestheticTokens.sidebarRing.cgColor
         rim.borderColor = CorralAestheticTokens.glassRim.cgColor
         rim.isHidden = opaque
-        let shadows = CorralAestheticTokens.elevation(.sidebar)
+        let shadows = CorralAestheticTokens.elevation(isFloating ? .floatingSidebar : .sidebar)
         contact.apply(shadows.contact)
         ambient.apply(shadows.ambient)
         CATransaction.commit()

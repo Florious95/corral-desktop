@@ -932,6 +932,119 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
             assert not any(e.get('type')=='resize' for e in self.wire()), 'inspection must not resize the remote PTY'
         self.write_case_summary()
 
+    def run_sidebar_hover(self):
+        """Collapsed hover-to-float on the packaged app: the stage, panes, PTYs and wire stay still while the columns
+        float, the region keeps them across its gaps, a held press keeps them, a click pins them, and they show exactly
+        what the docked sidebar shows for each Tab. Pointer moves are app-local enter/exit events (see the driver)."""
+        def chrome(state): return state['sidebarChrome']
+        def control(state, ident): return next(c for c in chrome(state)['controls'] if c['id'] == ident)
+        def middle(rect): return [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2]
+        def panes(state): return {p['ref']: (p['frame'], p['cols'], len(p['rows'])) for p in state['panes'] if not p['hidden']}
+        def shown(state):
+            c = chrome(state)
+            return {k: c[k] for k in ('spaces', 'selectedSpace', 'selectedSpaceRow', 'agentOrder', 'selectedAgentRow', 'agentRows', 'twoColumn', 'order')}
+        def ptys(): return self.tmux('list-panes', '-a', '-F', '#{pane_id}\t#{pane_width}\t#{pane_height}')
+        def churn(mark): return [e for e in self.wire()[mark:] if e.get('direction') == 'client-to-daemon' and e.get('type') in ('resize', 'subscribe', 'unsubscribe')]
+        def floating(expected, timeout=3):
+            return wait_for(lambda: (lambda s: s if chrome(s)['floating'] == expected else None)(self.command('state')), timeout)
+        def pointer(*points, dwell=0):
+            return self.command('pointer', path=[[x, y, dwell] for x, y in points])
+        evidence = []
+
+        self.sidebar('A')
+        state = self.sidebar('B', count=2)
+        tabs = state['workspace']['tabs']
+        assert len(tabs) == 2, tabs
+        tab_ids = {suffix: next(t['id'] for t in tabs if t['activeUid'].endswith(self.refs[suffix])) for suffix in 'AB'}
+        for suffix, layout in (('A', 'singleColumn'), ('B', 'twoColumn'), ('A', 'twoColumn'), ('B', 'singleColumn')):
+            label = f'{suffix}/{layout}'
+            self.command('preferences', sidebarLayout=layout)
+            self.command('tab', tab=tab_ids[suffix])
+            state = self.visible(suffix)
+            assert not chrome(state)['collapsed'] and chrome(state)['twoColumn'] == (layout == 'twoColumn'), (label, chrome(state))
+            docked = shown(state)
+            self.command('click-ax', identifier='corral.sidebar.toggle', native=True)
+            state = wait_for(lambda: (lambda s: s if chrome(s)['collapsed'] and s['stageFrame'][0] < 10 else None)(self.command('state')))
+            self.settle_geometry(state)
+            state = self.command('state')
+            stage, frames, sizes, mark = chrome(state)['stageWindowFrame'], panes(state), ptys(), len(self.wire())
+            assert chrome(state)['cards'][0]['hidden'] and not chrome(state)['floating'], (label, chrome(state))
+            expand = control(state, 'corral.sidebar.expand')['frame']
+            away = [stage[0] + stage[2] - 40, stage[1] + stage[3] / 2]
+
+            def still(tag):
+                current = self.command('state')
+                assert chrome(current)['stageWindowFrame'] == stage, (label, tag, 'stage moved', chrome(current)['stageWindowFrame'], stage)
+                assert panes(current) == frames, (label, tag, 'pane frame or grid changed', panes(current), frames)
+                return current
+
+            # Resting on the control floats the columns over a stage that does not move.
+            pointer(away, middle(expand))
+            state = floating(True)
+            c = chrome(state)
+            first, second = c['cards'][0], c['cards'][1]
+            assert not first['hidden'] and first['floating'] and first['withinWindow'] and c['cardsAboveStage'], (label, c)
+            assert abs(first['frame'][0] - 6) < .01 and first['frame'][1] + first['frame'][3] <= expand[1], (label, first)
+            assert (not second['hidden']) == (layout == 'twoColumn'), (label, second)
+            assert control(state, 'corral.sidebar.expand')['plate'], (label, 'the expand control is not lit')
+            assert shown(state) == docked, (label, 'floating sidebar differs from docked', shown(state), docked)
+            still('floated')
+            # The region: the bridge, both columns and the gutter between them, then back to the control.
+            columns = [first['frame']] + ([second['frame']] if layout == 'twoColumn' else [])
+            bridge_y = (expand[1] + first['frame'][1] + first['frame'][3]) / 2
+            stops = [('bridge', [expand[0] + expand[2] / 2, bridge_y]), ('first column', middle(first['frame']))]
+            if layout == 'twoColumn':
+                gap = first['frame'][0] + first['frame'][2] + 3
+                stops += [('gutter', [gap, middle(first['frame'])[1]]), ('second column', middle(second['frame']))]
+            stops.append(('control', middle(expand)))
+            for tag, point in stops:
+                pointer(point, dwell=450)
+                assert chrome(still(tag))['floating'], (label, tag, 'closed inside the region')
+            # A slip past the edge and back within the grace does not flicker.
+            edge = columns[-1]
+            pointer([edge[0] + edge[2] + 30, middle(edge)[1]], middle(edge), dwell=90)
+            time.sleep(.4)
+            assert chrome(still('slip'))['floating'], (label, 'a slip closed the columns')
+            # Leaving the region puts them away after the grace.
+            left = time.monotonic()
+            pointer(away)
+            state = floating(False)
+            elapsed = time.monotonic() - left
+            c = chrome(state)
+            assert c['cards'][0]['hidden'] and not c['cardsAboveStage'] and not control(state, 'corral.sidebar.expand')['plate'], (label, c)
+            still('closed')
+            # A press held on an agent row keeps them open while the pointer is away; the release lets them go.
+            pointer(middle(expand))
+            state = floating(True)
+            agents, visible = chrome(state)['agentOrder'], state['visibleSessionID']
+            assert len(set(agents)) > 1, (label, agents)
+            pointer(middle(columns[-1]))
+            self.command('agent-press', session=agents[0], phase='down')
+            pointer(away)
+            time.sleep(.9)
+            assert chrome(still('held'))['floating'], (label, 'a held press did not keep the columns')
+            self.command('agent-press', session=agents[-1], phase='up')
+            state = floating(False)
+            assert state['visibleSessionID'] == visible, (label, 'a press released on another row opened a session')
+            still('released')
+            # Nothing reached the daemon or the PTYs while the columns came and went.
+            assert churn(mark) == [], (label, 'stage churn on the wire', churn(mark))
+            assert ptys() == sizes, (label, 'PTY geometry changed', ptys(), sizes)
+            # A click on the control while floating pins the sidebar open, showing what it showed docked.
+            pointer(away, middle(expand))
+            floating(True)
+            self.command('click-ax', identifier='corral.sidebar.expand', native=True)
+            state = wait_for(lambda: (lambda s: s if not chrome(s)['collapsed'] else None)(self.command('state')))
+            c = chrome(state)
+            assert not c['floating'] and not c['cards'][0]['hidden'] and not c['cards'][0]['withinWindow'] and not c['cardsAboveStage'], (label, c)
+            assert state['stageFrame'][0] > 100, (label, 'the pinned sidebar did not dock', state['stageFrame'])
+            assert shown(state) == docked, (label, 'pinned sidebar differs from docked', shown(state), docked)
+            evidence.append({'case': label, 'closeSeconds': round(elapsed, 3), 'stage': stage, 'panes': {k: v for k, v in frames.items()},
+                             'ptys': sizes, 'wireFramesChecked': len(self.wire()) - mark})
+            print(f'PASS sidebar-hover {label}: floated over a still stage, region held, press held, click pinned', flush=True)
+        (self.directory / 'sidebar-hover.json').write_text(json.dumps(evidence, indent=2))
+        self.write_case_summary()
+
     def write_case_summary(self):
         (self.directory/'summary.json').write_text(json.dumps({'status':'PASS_APP_LOCAL', 'case':self.case,
             'identity':self.identity, 'commands':len(self.receipts)},ensure_ascii=False,indent=2))
@@ -1003,7 +1116,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--legacy-root', type=Path, required=True)
     parser.add_argument('--smoke', action='store_true')
-    parser.add_argument('--case', choices=['parity','many-sessions','many-sessions-stress','window-resize','session-liveness','mouse-drag-backlog','pi-scrollbar-drag','mobile-shared-anchor','mobile-resize-repro'], default='parity')
+    parser.add_argument('--case', choices=['parity','many-sessions','many-sessions-stress','window-resize','sidebar-hover','session-liveness','mouse-drag-backlog','pi-scrollbar-drag','mobile-shared-anchor','mobile-resize-repro'], default='parity')
     parser.add_argument('--no-resize', action='store_true')
     parser.add_argument('--server-binary', type=Path)
     parser.add_argument('--pi-session', type=Path, help='Pi transcript copied privately for pi-scrollbar-drag')
@@ -1018,6 +1131,7 @@ def main():
         elif args.case == 'session-liveness': run.run_session_liveness()
         elif args.case.startswith('many-sessions'): run.run_many_sessions()
         elif args.case == 'window-resize': run.run_window_resize()
+        elif args.case == 'sidebar-hover': run.run_sidebar_hover()
         elif args.case == 'mouse-drag-backlog': run.run_mouse_drag_backlog()
         elif args.case == 'pi-scrollbar-drag': run.run_pi_scrollbar_drag()
         elif args.case == 'mobile-shared-anchor': run.run_mobile_shared_anchor()

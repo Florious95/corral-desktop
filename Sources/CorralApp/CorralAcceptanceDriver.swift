@@ -18,6 +18,7 @@ final class CorralAcceptanceDriver {
     private var lastMouseDownDispatchUptime: TimeInterval = 0
     private var switchSamples: [[String: Any]] = []
     private var lastDrag: [String: Any] = [:]
+    private var lastPointer: CGPoint?
 
     static func directory(environment: [String: String]) throws -> URL? {
         guard let path = environment["CORRAL_NATIVE_ACCEPTANCE_DIRECTORY"] else { return nil }
@@ -268,6 +269,7 @@ final class CorralAcceptanceDriver {
             if let size = command["size"] as? Int { preferences.fontSize = size }
             if let theme = command["theme"] as? String { preferences.theme = ThemePreference(rawValue: theme) ?? preferences.theme }
             if let mode = command["piOpenMode"] as? String { preferences.piOpenMode = PiOpenMode(rawValue: mode) ?? preferences.piOpenMode }
+            if let layout = command["sidebarLayout"] as? String { preferences.sidebarLayout = SidebarLayout(rawValue: layout) ?? preferences.sidebarLayout }
             try await coordinator.updateUserPreferences(preferences)
         case "new-agent-dialog": coordinator.showNewAgentDialog()
         case "settings": workspace.onSettings?()
@@ -276,7 +278,40 @@ final class CorralAcceptanceDriver {
             guard let identifier = command["identifier"] as? String, let content = window.contentView else { throw Failure.invalidCommand }
             let candidates = descendants(content).reversed().filter { $0.accessibilityIdentifier() == identifier && !$0.isHiddenOrHasHiddenAncestor }
             guard let target = candidates.first else { throw Failure.missingView }
-            if let button = target as? NSButton { button.performClick(nil) } else { try click(target) }
+            if command["native"] as? Bool == true {
+                // A window-routed press and release at the control's centre, as a real click would hit-test it.
+                let center = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil)
+                guard window.contentView?.hitTest(center) === target else { throw HitTestMismatch(description: "\(identifier) is covered at \(center)") }
+                try click(target)
+            } else if let button = target as? NSButton { button.performClick(nil) } else { try click(target) }
+        case "pointer":
+            // Moves an app-local pointer through window points, dwelling `ms` at each: every tracking area on the
+            // workspace and its chrome icon controls whose rectangle a move crosses gets the enter/exit AppKit would
+            // send. Not OS cursor tracking.
+            guard let path = command["path"] as? [[CGFloat]], path.allSatisfy({ $0.count == 3 }) else { throw Failure.invalidCommand }
+            for step in path {
+                let point = CGPoint(x: step[0], y: step[1])
+                let owners: [NSView] = [workspace] + descendants(workspace).filter { $0 is CorralChromeIconButton }
+                for view in owners {
+                    for area in view.trackingAreas {
+                        let rect = view.convert(area.options.contains(.inVisibleRect) ? view.visibleRect : area.rect, to: nil)
+                        let was = lastPointer.map(rect.contains) ?? false, now = rect.contains(point) && !view.isHiddenOrHasHiddenAncestor
+                        guard was != now, let owner = area.owner as? NSResponder,
+                              let event = NSEvent.enterExitEvent(with: now ? .mouseEntered : .mouseExited, location: point, modifierFlags: [],
+                                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                                 context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) else { continue }
+                        if now { owner.mouseEntered(with: event) } else { owner.mouseExited(with: event) }
+                    }
+                }
+                lastPointer = point
+                if step[2] > 0 { try await Task.sleep(for: .milliseconds(Int(step[2]))) }
+            }
+        case "agent-press":
+            // One half of a press on an agent row, so a held press can be observed between the two.
+            guard let session = command["session"] as? String, let phase = command["phase"] as? String,
+                  let row = workspace.sidebar.agents.firstIndex(where: { $0.sessionID?.rawValue == session }) else { throw Failure.invalidCommand }
+            let table = workspace.sidebar.agentsTable, rect = table.rect(ofRow: row)
+            try events(in: table, points: [(phase == "down" ? .leftMouseDown : .leftMouseUp, CGPoint(x: rect.midX, y: rect.midY))])
         case "create-agent":
             // The coordinator path the New Agent dialog submits, anchored at the given session's workspace.
             guard let provider = command["provider"] as? String, let name = command["name"] as? String,
@@ -561,6 +596,29 @@ final class CorralAcceptanceDriver {
     }
 
     private func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+
+    /// The sidebar's presentation and the state it shows, for comparing a floating sidebar with the docked one.
+    private func sidebarChromeSnapshot(_ workspace: CorralWorkspaceView) -> [String: Any] {
+        let sidebar = workspace.sidebar
+        let controls = descendants(workspace).compactMap { $0 as? CorralChromeIconButton }
+        return [
+            "collapsed": workspace.isSidebarCollapsed, "floating": workspace.isSidebarFloating,
+            "tabBarFrame": rect(workspace.tabBar.convert(workspace.tabBar.bounds, to: nil)),
+            "stageWindowFrame": rect(workspace.stageContainer.convert(workspace.stageContainer.bounds, to: nil)),
+            "cardsAboveStage": (workspace.subviews.firstIndex { $0 === workspace.sidebarCard } ?? 0) > (workspace.subviews.firstIndex { $0 === workspace.stageContainer } ?? 0),
+            "cards": [workspace.sidebarCard, workspace.sessionCard].map { card in
+                ["frame": rect(card.convert(card.bounds, to: nil)), "hidden": card.isHiddenOrHasHiddenAncestor, "alpha": card.alphaValue,
+                 "floating": card.isFloating, "withinWindow": card.material.blendingMode == .withinWindow] as [String: Any]
+            },
+            "controls": controls.map { ["id": $0.accessibilityIdentifier(), "frame": rect($0.convert($0.bounds, to: nil)),
+                                         "hidden": $0.isHiddenOrHasHiddenAncestor, "hovered": $0.isHovered, "plate": $0.showsPlate] as [String: Any] },
+            "twoColumn": sidebar.isTwoColumn, "order": sidebar.order.rawValue,
+            "spaces": sidebar.spaces.map { ["id": $0.id.uuidString, "name": $0.name, "pinned": $0.isPinned] as [String: Any] },
+            "selectedSpace": sidebar.selectedSpaceID.uuidString, "selectedSpaceRow": sidebar.spacesTable.selectedRow,
+            "agentOrder": sidebar.agents.map { $0.sessionID?.rawValue ?? "" }, "selectedAgentRow": sidebar.agentsTable.selectedRow,
+            "agentRows": sidebar.agents.map { ["id": $0.sessionID?.rawValue ?? "", "open": $0.isOpen, "active": $0.isActive, "favorite": $0.isFavorite] as [String: Any] }
+        ]
+    }
     private func rect(_ frame: CGRect) -> [CGFloat] { [frame.minX, frame.minY, frame.width, frame.height] }
 
     private func snapshot() throws -> [String: Any] {
@@ -601,6 +659,7 @@ final class CorralAcceptanceDriver {
             "windowFrame": rect(window.frame), "backingScale": window.backingScaleFactor,
             "workspaceFrame": rect(workspace.frame), "sidebarFrame": rect(workspace.sidebarCard.frame),
             "stageFrame": rect(workspace.stageContainer.frame),
+            "sidebarChrome": sidebarChromeSnapshot(workspace),
             "connected": coordinator.connected, "lastError": coordinator.lastConnectionError ?? "",
             "lastKeyDispatchTime": lastKeyDispatchTime,
             "switchSamples": switchSamples,

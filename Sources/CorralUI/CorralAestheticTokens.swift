@@ -96,6 +96,10 @@ public enum CorralAestheticTokens {
         case .sidebar:
             return (CorralShadow(color: ink, opacity: isDark ? 0.40 : 0.05, radius: 1, down: 0.5),
                     CorralShadow(color: ink, opacity: isDark ? 0.30 : 0.07, radius: 10, down: 3))
+        case .floatingSidebar:
+            // Over a pane rather than the canvas, the card needs a deeper lift to read as above it.
+            return (CorralShadow(color: ink, opacity: isDark ? 0.50 : 0.10, radius: 1, down: 0.5),
+                    CorralShadow(color: ink, opacity: isDark ? 0.45 : 0.16, radius: 18, down: 8))
         case .focused, .focusedInInactiveWindow:
             var ambient = focusedAmbient
             if level == .focusedInInactiveWindow { ambient.opacity = isDark ? 0 : focusedAmbient.opacity / 2 }
