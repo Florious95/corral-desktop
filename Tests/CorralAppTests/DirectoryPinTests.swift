@@ -59,6 +59,49 @@ final class DirectoryPinTests: XCTestCase {
         XCTAssertEqual(pinnedRows(in: sidebar), ["gamma"])
     }
 
+    func testPinningKeepsTheFavoritesSpaceSelected() async throws {
+        let fixture = try await makeFixture()
+        defer { cleanup(fixture) }
+        let sidebar = fixture.coordinator.workspaceView.sidebar
+        sidebar.spacesTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false) // the user picks 收藏
+        XCTAssertEqual(sidebar.selectedSpaceID, CorralSidebarSpace.favoritesID)
+
+        try choose("固定", onSpace: "gamma", expecting: ["新建 Agent", "固定"], in: fixture)
+        let pinned = await waitUntil { sidebar.spaces.map(\.name) == ["All Spaces", "收藏", "gamma", "alpha", "beta"] }
+        XCTAssertTrue(pinned)
+        XCTAssertEqual(sidebar.selectedSpaceID, CorralSidebarSpace.favoritesID, "pinning another row keeps 收藏 selected")
+        XCTAssertEqual(sidebar.spacesTable.selectedRow, 1)
+
+        try await fixture.link.emit(.control(.listing(listing(sequence: 2, directories: Array(directories.keys)))))
+        try? await Task.sleep(for: .milliseconds(300)) // a later catalog refresh runs the same sidebar update
+        XCTAssertEqual(sidebar.selectedSpaceID, CorralSidebarSpace.favoritesID, "a catalog refresh keeps 收藏 selected too")
+        XCTAssertEqual(sidebar.spacesTable.selectedRow, 1)
+    }
+
+    func testAMenuLeftOpenAcrossAChangeSetsItsOwnStateInsteadOfToggling() async throws {
+        let fixture = try await makeFixture()
+        defer { cleanup(fixture) }
+        let sidebar = fixture.coordinator.workspaceView.sidebar
+        let gamma = try XCTUnwrap(sidebar.spaces.firstIndex { $0.name == "gamma" })
+        let stalePin = try XCTUnwrap(try rightClickMenu(onRow: gamma, in: fixture)?.items.first { $0.title == "固定" })
+        try choose("固定", onSpace: "gamma", expecting: ["新建 Agent", "固定"], in: fixture)
+        let pinned = await waitUntil { (try? self.savedPins(fixture)) == ["/work/gamma"] }
+        XCTAssertTrue(pinned)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(stalePin.action), to: stalePin.target, from: stalePin))
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(try savedPins(fixture), ["/work/gamma"], "a stale 固定 pins again; it never unpins")
+        XCTAssertEqual(pinnedRows(in: sidebar), ["gamma"])
+
+        let staleUnpin = try XCTUnwrap(try rightClickMenu(onRow: 2, in: fixture)?.items.first { $0.title == "取消固定" })
+        try choose("取消固定", onSpace: "gamma", expecting: ["新建 Agent", "取消固定"], in: fixture)
+        let unpinned = await waitUntil { (try? self.savedPins(fixture)) == [] }
+        XCTAssertTrue(unpinned)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(staleUnpin.action), to: staleUnpin.target, from: staleUnpin))
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(try savedPins(fixture), [], "a stale 取消固定 unpins again; it never pins")
+        XCTAssertEqual(pinnedRows(in: sidebar), [])
+    }
+
     // MARK: - Fixture
 
     private struct Fixture {

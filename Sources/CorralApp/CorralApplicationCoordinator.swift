@@ -394,6 +394,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         }
         workspaceView.sidebar.onSelectSpace = { [weak self] id in self?.selectedSidebarSpaceID = id }
         workspaceView.sidebar.onSetSpacePinned = { [weak self] id, pinned in
+            // A Space ID names one directory for the whole run (`spaceIDsByDirectory` never reassigns it).
             guard let self, let directory = self.directoriesBySpaceID[id] else { return }
             Task { @MainActor in await self.setDirectoryPinned(directory, pinned: pinned) }
         }
@@ -3242,7 +3243,8 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         }
         workspaceView.sidebar.setSpaces(Array(spacesByDirectory.values).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
         workspaceView.sidebar.setAgents(agents)
-        if selectedSidebarSpaceID != CorralSidebarSpace.allSpacesID,
+        // The virtual Spaces always exist; only a directory that left the catalog falls back to All Spaces.
+        if ![CorralSidebarSpace.allSpacesID, CorralSidebarSpace.favoritesID].contains(selectedSidebarSpaceID),
            !spacesByDirectory.values.contains(where: { $0.id == selectedSidebarSpaceID }) {
             selectedSidebarSpaceID = CorralSidebarSpace.allSpacesID
         }

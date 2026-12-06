@@ -1411,14 +1411,17 @@ public final class CorralSidebarView: NSView {
         let item = menu.addItem(withTitle: "新建 Agent", action: #selector(createAgentForSpace(_:)), keyEquivalent: "")
         item.target = self; item.representedObject = id; item.image = CorralLegacyIcon.image(.plus, size: 14)
         // "固定" rather than "置顶": pinned rows lead the list, which bottom-up order puts at the bottom edge.
-        let pin = menu.addItem(withTitle: space.isPinned ? "取消固定" : "固定", action: #selector(togglePinForSpace(_:)), keyEquivalent: "")
-        pin.target = self; pin.representedObject = id; pin.image = CorralLegacyIcon.image(.pin, size: 14)
+        let pinned = !space.isPinned
+        let pin = menu.addItem(withTitle: pinned ? "固定" : "取消固定", action: #selector(setPinForSpace(_:)), keyEquivalent: "")
+        pin.target = self; pin.representedObject = SpacePinRequest(id: id, pinned: pinned); pin.image = CorralLegacyIcon.image(.pin, size: 14)
         return menu
     }
+    /// The target state is fixed when the menu is built, so a menu left open across a change never flips a pin back.
+    private struct SpacePinRequest { let id: UUID; let pinned: Bool }
     @objc fileprivate func createAgentForSpace(_ item: NSMenuItem) { if let id = item.representedObject as? UUID { onCreateAgent?(id) } }
-    @objc fileprivate func togglePinForSpace(_ item: NSMenuItem) {
-        guard let id = item.representedObject as? UUID, let space = spaces.first(where: { $0.id == id }) else { return }
-        onSetSpacePinned?(id, !space.isPinned)
+    @objc fileprivate func setPinForSpace(_ item: NSMenuItem) {
+        guard let request = item.representedObject as? SpacePinRequest else { return }
+        onSetSpacePinned?(request.id, request.pinned)
     }
     @objc fileprivate func createAgentForSpaceButton(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue, let id = UUID(uuidString: String(raw.dropFirst(CorralSidebarRowView.hoverControlPrefix.count))) else { return }
