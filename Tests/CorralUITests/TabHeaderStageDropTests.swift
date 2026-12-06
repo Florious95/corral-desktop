@@ -97,16 +97,19 @@ final class TabHeaderStageDropTests: XCTestCase {
             stage.sessionForTab = { [s] _ in s }
             var drops = 0
             stage.onDropTab = { _, _, _ in drops += 1 }
-            let paneA = stage.splitView.convert(try XCTUnwrap(stage.splitView.projection.panes.first).frame, to: nil)
-            try dragTab(tabs[0], in: workspace, window: window, to: NSPoint(x: paneA.minX + 6, y: paneA.midY))
+            let panes = stage.splitView.projection.panes.map { stage.splitView.convert($0.frame, to: nil) }
+            try dragTab(tabs[0], in: workspace, window: window, to: NSPoint(x: try XCTUnwrap(panes.first).minX + 6, y: panes[0].midY))
+            try dragTab(tabs[0], in: workspace, window: window, to: NSPoint(x: try XCTUnwrap(panes.last).maxX - 6, y: panes[1].midY))
             XCTAssertEqual(drops, 0, "a split that would squeeze a pane below 120pt is refused")
         }
     }
 
     // MARK: - Fixture
 
-    /// Presses Tab `tab`, lifts it, holds it over `point` (asserting no highlight) and releases there.
+    /// Presses Tab `tab`, lifts it, holds it over the refused stage `point` and releases there: no highlight, and the
+    /// cancelled drag leaves the Tab order alone.
     private func dragTab(_ tab: CorralTab, in workspace: CorralWorkspaceView, window: NSWindow, to point: NSPoint) throws {
+        let order = workspace.tabs.map(\.id)
         let start = center(of: try tabItem(tab, in: workspace.tabBar))
         send(.leftMouseDown, at: start, in: window)
         send(.leftMouseDragged, at: NSPoint(x: start.x + 20, y: start.y), in: window)
@@ -115,6 +118,7 @@ final class TabHeaderStageDropTests: XCTestCase {
         send(.leftMouseUp, at: point, in: window)
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         XCTAssertTrue(workspace.stageContainer.dropZone.isHidden)
+        XCTAssertEqual(workspace.tabs.map(\.id), order, "releasing over a refused stage slot never reorders the Tabs")
     }
 
     private func makeWorkspace(width: CGFloat = 1200) throws -> (NSWindow, CorralWorkspaceView, [CorralTab]) {

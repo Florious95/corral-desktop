@@ -289,6 +289,42 @@ final class MultiTabCoexistenceTests: XCTestCase {
         XCTAssertTrue(subscribed)
     }
 
+    func testReleasingATabHeaderOverARefusedStageSlotCancelsWithoutReorderingOrSplitting() async throws {
+        // Tabs [A, B | C] with B | C active on a 480pt window: a third column on the ~288pt stage is below 120pt.
+        let fixture = try await makeFixture(references: ["incoming", "left", "right"], windowWidth: 480) { store, ids in
+            try await Self.openIncomingTabAndActivePair(store, incoming: ids[0], left: ids[1], right: ids[2])
+        }
+        defer { cleanup(fixture) }
+        let coordinator = fixture.coordinator, window = fixture.window, stage = coordinator.workspaceView.stageContainer
+        let ready = await waitUntil { coordinator.workspaceView.sidebar.agents.count == 3 && coordinator.subscribedSessionIDs.count == 2 }
+        XCTAssertTrue(ready)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(stage.splitView.bounds.width, 3 * SplitLayout.minimumPaneWidth + 2 * SplitLayout.gap)
+        let tabOrder = coordinator.workspaceState.tabs.map(\.id), rootBefore = coordinator.workspaceState.activeTab?.root
+        let headers = descendants(of: coordinator.workspaceView.tabBar)
+            .filter { $0.accessibilityIdentifier() == "corral.tab" }
+            .sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        let source = try XCTUnwrap(headers.first).convert(try XCTUnwrap(headers.first).bounds, to: nil)
+        let start = NSPoint(x: source.midX, y: source.midY)
+        let stageFrame = stage.convert(stage.bounds, to: nil)
+        let rightEdge = NSPoint(x: stageFrame.maxX - 6, y: stageFrame.midY)
+        let commandsBefore = await fixture.link.commands().count
+
+        send(.leftMouseDown, at: start, in: window)
+        send(.leftMouseDragged, at: NSPoint(x: start.x + 20, y: start.y), in: window)
+        send(.leftMouseDragged, at: rightEdge, in: window)
+        XCTAssertTrue(stage.dropZone.isHidden, "the refused third column is never highlighted")
+        send(.leftMouseUp, at: rightEdge, in: window)
+        try? await Task.sleep(for: .milliseconds(400))
+
+        XCTAssertEqual(coordinator.workspaceState.tabs.map(\.id), tabOrder, "a cancelled stage drop must not reorder the Tabs")
+        XCTAssertEqual(coordinator.workspaceView.tabs.map(\.id), tabOrder)
+        XCTAssertEqual(coordinator.workspaceState.activeTab?.root, rootBefore)
+        XCTAssertNil(coordinator.terminalView(for: fixture.references[0]))
+        let commands = await fixture.link.commands().dropFirst(commandsBefore)
+        XCTAssertFalse(commands.contains { switch $0 { case .subscribe, .unsubscribe, .resize: true; default: false } })
+    }
+
     func testAHiddenSessionShownByTwoBackgroundTabsPrewarmsAtTheFirstTabsFrame() throws {
         _ = NSApplication.shared
         let stage = NativeTerminalStageView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
