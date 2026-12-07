@@ -9,21 +9,20 @@ if (!stat?.isFile() || stat.size === 0) {
   throw new Error(`missing bundled Linux service: ${resource}`);
 }
 
-const contents = readFileSync(resource, { encoding: null, flag: 'r' });
-const header = contents.subarray(0, 20);
-const isElf64LeX86 =
-  header.length >= 20 &&
-  header[0] === 0x7f &&
-  header[1] === 0x45 &&
-  header[2] === 0x4c &&
-  header[3] === 0x46 &&
-  header[4] === 2 &&
-  header[5] === 1 &&
-  header[18] === 0x3e &&
-  header[19] === 0;
-if (!isElf64LeX86) {
-  throw new Error('bundled Linux service is not an ELF x86_64 executable');
+function checkStaticLinuxX64(name, bytes) {
+  assert.ok(bytes.length >= 64 && bytes.subarray(0, 6).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]))
+    && bytes.readUInt16LE(18) === 0x3e, `${name} must be little-endian ELF64 x86-64`);
+  const programHeaders = Number(bytes.readBigUInt64LE(32));
+  const entrySize = bytes.readUInt16LE(54);
+  const count = bytes.readUInt16LE(56);
+  assert.ok(programHeaders >= 64 && entrySize >= 56 && count > 0
+    && programHeaders + entrySize * count <= bytes.length, `${name} must have an ELF program header table`);
+  for (let i = 0; i < count; i++) {
+    assert.notEqual(bytes.readUInt32LE(programHeaders + i * entrySize), 3, `${name} must not require an ELF interpreter`);
+  }
 }
+const contents = readFileSync(resource);
+checkStaticLinuxX64('agentmirrord-linux-amd64', contents);
 // This is the exact go:embed input, not a separately maintained list of hashes.
 const manifestBytes = readFileSync(resolve('src-tauri/resources/agentmirrord-nodeprobe-manifest.json'));
 assert.ok(contents.includes(manifestBytes), 'daemon does not embed the accepted manifest bytes');
@@ -34,8 +33,12 @@ const check = (name, coordinate) => {
   const bytes = readFileSync(resolve('src-tauri/resources', name));
   assert.equal(digest(bytes), coordinate.sha256, `${name} differs from daemon capability`);
   if (coordinate.size != null) assert.equal(bytes.length, coordinate.size, `${name} size differs`);
+  return bytes;
 };
-check('nodeprobe-linux-amd64', manifest.binary);
+checkStaticLinuxX64('nodeprobe-linux-amd64', check('nodeprobe-linux-amd64', manifest.binary));
+const installerSource = readFileSync(resolve('src-tauri/src/wsl.rs'), 'utf8');
+assert.equal(installerSource.match(/const NODEPROBE_SHA256: &str = "([a-f0-9]{64})";/)?.[1], manifest.binary.sha256,
+  'WSL upgrade must expect the same probe as the accepted manifest');
 check('nodeprobe-pi-activity.js', manifest.pi_extension);
 assert.equal(manifest.corpora.length, 2);
 for (const [source, resourceName] of [
@@ -52,4 +55,5 @@ assert.match(build.commit, /^[0-9a-f]{40}$/, 'expected an exact daemon source co
 assert.match(build.tree, /^[0-9a-f]{40}$/, 'expected an exact daemon source tree');
 assert.equal(digest(contents), build.sha256, 'daemon differs from recorded build');
 assert.equal(contents.length, build.size, 'daemon size differs from recorded build');
+check('Corral-WSL-ThirdPartyNotices.txt', build.notices);
 console.log(`Bundled agentmirrord verified (${build.commit}, ${stat.size} bytes); all nodeprobe resources match.`);

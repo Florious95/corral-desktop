@@ -1,0 +1,45 @@
+diff --git a/tools/nodeprobe/src/providers.rs b/tools/nodeprobe/src/providers.rs
+index 950630efb..0f178adfa 100644
+--- a/tools/nodeprobe/src/providers.rs
++++ b/tools/nodeprobe/src/providers.rs
+@@ -112,6 +112,10 @@ pub fn basename(comm: &str) -> &str {
+ 
+ pub fn lookup(comm: &str) -> Option<&'static Entry> {
+     let base = basename(comm);
++    // The official Linux installer copies the executable to ~/.local/bin/agy.
++    // Only that exact Linux basename aliases the existing provider corpus row.
++    #[cfg(target_os = "linux")]
++    let base = if base == "agy" { "antigravity" } else { base };
+     if let Some(e) = load().iter().find(|e| e.comm == base) {
+         return Some(e);
+     }
+@@ -188,12 +192,23 @@ mod tests {
+             assert_eq!(entry.display, "Antigravity");
+             assert!(!entry.path_segment);
+         }
+-        for comm in [
+-            "agy",
+-            "Antigravity",
+-            "antigravity-cli",
+-            "/x/antigravity-cli/node",
+-        ] {
++        for comm in ["Antigravity", "antigravity-cli", "/x/antigravity-cli/node"] {
++            assert!(lookup(comm).is_none(), "must not identify {comm}");
++        }
++        #[cfg(not(target_os = "linux"))]
++        assert!(lookup("agy").is_none());
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn installed_linux_agy_basename_is_canonical_antigravity() {
++        for comm in ["agy", "/home/test/.local/bin/agy"] {
++            assert_eq!(
++                lookup(comm).map(|entry| entry.id.as_str()),
++                Some("antigravity")
++            );
++        }
++        for comm in ["Agy", "agy-cli", "/opt/agy/node", "agy.exe"] {
+             assert!(lookup(comm).is_none(), "must not identify {comm}");
+         }
+     }
