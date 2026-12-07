@@ -1399,6 +1399,30 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         state = self.command('agent-menu', x=row(state, 1)[0], y=row(state, 1)[1])
         assert state['lastMenu'] == [{'title': '窗口太窄，放不下 3 列并排', 'enabled': False}], state['lastMenu']
         print(f'PASS sidebar-pick stale item: fired on a {narrow["stageSize"][0]:.0f}pt stage it changed no Tab, pick, pane or PTY', flush=True)
+        # The item fired at the wide window, and the window shrinks in that same turn, before the open it queued has run:
+        # the store judges the columns on the stage as it commits, so no Tab is made or saved, and the picks stay.
+        self.command('resize-window', width=wide[0], height=wide[1])
+        self.settle_geometry(until(lambda s: s['stageSize'][0] >= 3 * 120 + 2 * 6))
+        time.sleep(.5)
+        saved = list((self.directory / 'storage').glob('*/workspace.json'))
+        assert len(saved) == 1, saved
+        home_panes = {r.split('\x1f')[-1] for r in home_refs}
+        def other_ptys(): return [line for line in ptys().splitlines() if line.split('\t')[0] not in home_panes]
+        before, on_disk, mark, sizes = self.command('state')['workspace'], saved[0].read_bytes(), len(self.wire()), other_ptys()
+        state = self.command('agent-menu', x=row(state, 1)[0], y=row(state, 1)[1], title='在右侧新标签页并排打开（3）', width=480, height=540)
+        fired = state['lastMenu']
+        assert [(m['title'], m['enabled']) for m in fired] == [('在右侧新标签页并排打开（3）', True)] and fired[0]['firedOnStage'] >= 3 * 120 + 2 * 6, fired
+        time.sleep(1)
+        state = self.command('state')
+        assert state['stageSize'][0] < 3 * 120 + 2 * 6, state['stageSize']
+        assert state['workspace'] == before, ('the open queued at the wide window made a Tab on the narrow stage', state['workspace']['tabs'])
+        assert saved[0].read_bytes() == on_disk, 'the open queued at the wide window saved a Tab'
+        assert chrome(state)['picked'] == picks, ('the refused open dropped the picks', chrome(state)['picked'])
+        churn = [e for e in self.wire()[mark:] if e.get('direction') == 'client-to-daemon' and e.get('type') in ('resize', 'subscribe', 'unsubscribe')]
+        assert all(e['type'] == 'resize' and e['payload'].get('ref') in home_refs for e in churn), ('beyond the shrink of the home panes, the wire moved', churn)
+        assert other_ptys() == sizes, 'a PTY the home Tab does not show was resized'
+        print(f'PASS sidebar-pick same turn: fired on a {fired[0]["firedOnStage"]:.0f}pt stage that shrank to {state["stageSize"][0]:.0f}pt '
+              'before the open ran, it made and saved no Tab, kept the picks and moved only the home panes', flush=True)
         self.command('resize-window', width=wide[0], height=wide[1])
         until(lambda s: s['stageSize'][0] >= 3 * 120 + 2 * 6)
         self.command('fire-kept-menu', title='在右侧新标签页并排打开（3）')

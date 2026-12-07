@@ -428,8 +428,7 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
             guard let self else { return }
             let descriptors = ids.compactMap { self.sessionKey(for: $0).flatMap { self.sessions[$0]?.descriptor } }
             guard descriptors.count == ids.count else { return }
-            let accepts = self.stageAccepts
-            Task { @MainActor in await self.openWorkspaceSideBySide(descriptors, accepting: accepts) }
+            Task { @MainActor in await self.openWorkspaceSideBySide(descriptors) }
         }
         workspaceView.sidebar.onRenameAgent = { [weak self] id in self?.presentRenameAgent(id: id) }
         workspaceView.tabBar.onRenameTab = { [weak self] id, title in
@@ -765,13 +764,18 @@ public final class CorralApplicationCoordinator: @preconcurrency TerminalViewDel
         return { SplitLayout.fits($0, in: bounds) }
     }
 
-    /// "在右侧新标签页并排打开": the sessions, in list order, as the columns of a new Tab right of the active one. The
-    /// store judges the columns against the stage as it commits; refused, nothing changes and the picks stay.
-    public func openWorkspaceSideBySide(_ sessions: [SessionDescriptor], accepting: (@Sendable (WorkspaceLayoutNode) -> Bool)? = nil) async {
-        let previous = workspaceState.activeTabID
+    /// "在右侧新标签页并排打开": the picked sessions, in list order, as the columns of a new Tab right of the active one.
+    /// The store asks, as it commits, whether they are still the picks and their columns fit the stage laid out as it is
+    /// then (nothing frozen when the item fired); refused, nothing changes and the picks stay.
+    public func openWorkspaceSideBySide(_ sessions: [SessionDescriptor]) async {
+        let ids = sessions.map(\.id), previous = workspaceState.activeTabID
         do {
-            let state = try await workspaceStore.openSideBySide(sessions, accepting: accepting)
-            guard state.activeTabID != previous, state.activeTab?.sessionIDs == sessions.map(\.id) else { return }
+            let state = try await workspaceStore.openSideBySide(sessions) { [weak self] root in
+                guard let self, self.workspaceView.sidebar.pickedSessionIDs == ids else { return false }
+                self.workspaceView.window?.contentView?.layoutSubtreeIfNeeded()
+                return self.stageAccepts(root)
+            }
+            guard state.activeTabID != previous, state.activeTab?.sessionIDs == ids else { return }
             await applyWorkspaceState(state)
             workspaceView.sidebar.endPicking()
         } catch { lastConnectionError = String(describing: error) }

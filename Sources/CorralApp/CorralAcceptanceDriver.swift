@@ -355,7 +355,8 @@ final class CorralAcceptanceDriver {
             })
         case "agent-menu":
             // The Agents list's right-click menu at a window point; `title` performs the item starting with it, and `keep`
-            // holds the menu for "fire-kept-menu".
+            // holds the menu for "fire-kept-menu". `width`×`height` resizes the window right after, in the same turn, before
+            // anything the item queued has run.
             guard let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat,
                   let event = NSEvent.mouseEvent(with: .rightMouseDown, location: CGPoint(x: x, y: y), modifierFlags: [],
                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -367,6 +368,10 @@ final class CorralAcceptanceDriver {
             if let prefix = command["title"] as? String {
                 guard let item = menu?.items.first(where: { $0.title.hasPrefix(prefix) }), item.isEnabled, let action = item.action,
                       NSApp.sendAction(action, to: item.target, from: item) else { throw Failure.missingView }
+                lastMenu = lastMenu.map { $0.merging(["firedOnStage": workspace.stageContainer.splitView.bounds.width]) { $1 } }
+                if let width = command["width"] as? CGFloat, let height = command["height"] as? CGFloat {
+                    window.setContentSize(NSSize(width: width, height: height))
+                }
             }
             withExtendedLifetime(menu) {}
         case "agent-menu-live":
