@@ -264,7 +264,7 @@ final class SplitWorkspaceViewTests: XCTestCase {
         defer { tab.pasteboard.releaseGlobally() }
         XCTAssertEqual(stage.draggingUpdated(tab), .move)
         XCTAssertEqual(stage.dropZone.edge, .left)
-        XCTAssertEqual(stage.dropZone.frame.width, 328, accuracy: 0.5, "a midline drop highlights only the newly split pane")
+        XCTAssertEqual(stage.dropZone.frame.width, 329, accuracy: 0.5, "a midline drop highlights only the newly split pane, one of three equal columns")
         XCTAssertTrue(stage.performDragOperation(tab))
         XCTAssertEqual(droppedTab?.0, otherTab)
         XCTAssertEqual(droppedTab?.1, b)

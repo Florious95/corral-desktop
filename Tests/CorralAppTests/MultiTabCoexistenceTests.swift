@@ -630,6 +630,21 @@ final class MultiTabCoexistenceTests: XCTestCase {
             XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
         }
         func columns() -> [CGRect] { workspace.stageContainer.splitView.projection.panes.map(\.frame) }
+        /// The terminals the columns draw, left to right, as laid out in the window.
+        func terminals() -> [CGRect] {
+            func descendants(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(descendants) }
+            return descendants(workspace.stageContainer).compactMap { $0 as? CorralNativeTerminalView }.filter { !$0.isHiddenOrHasHiddenAncestor }
+                .map { $0.convert($0.bounds, to: nil) }.sorted { $0.minX < $1.minX }
+        }
+        /// Both the column cells and the terminals in them are equal to the point (whole-point stages leave at most one
+        /// point over, on the right).
+        func assertEqualColumns(_ count: Int, _ context: String, file: StaticString = #filePath, line: UInt = #line) {
+            for (name, frames) in [("cells", columns()), ("terminals", terminals())] {
+                let widths = frames.map(\.width)
+                XCTAssertEqual(widths.count, count, "\(name) (\(context))", file: file, line: line)
+                XCTAssertLessThanOrEqual((widths.max() ?? 0) - (widths.min() ?? 0), 1, "\(name) \(widths) (\(context))", file: file, line: line)
+            }
+        }
 
         // Bottom-up lists read top to bottom on screen too: the columns follow the rows as shown, however they were swept.
         var preferences = coordinator.userPreferences
@@ -658,7 +673,7 @@ final class MultiTabCoexistenceTests: XCTestCase {
         XCTAssertEqual(workspace.stageContainer.splitView.projection.panes.map(\.sessionID), picked, "left to right in list order")
         XCTAssertEqual(threeColumns.map(\.minX), threeColumns.map(\.minX).sorted())
         XCTAssertTrue(threeColumns.allSatisfy { $0.minY == threeColumns[0].minY && $0.height == threeColumns[0].height }, "one row")
-        XCTAssertLessThanOrEqual((threeColumns.map(\.width).max() ?? 0) - (threeColumns.map(\.width).min() ?? 0), SplitLayout.gap, "equal widths")
+        assertEqualColumns(3, "opened")
         XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: try XCTUnwrap(sidebar.agents.firstIndex { $0.sessionID == picked[0] })),
                        "picking ended; the active session's row is selected")
         let streams = picked.compactMap { id in ids.firstIndex(of: id).map { fixture.references[$0].rawValue } }
@@ -673,6 +688,16 @@ final class MultiTabCoexistenceTests: XCTestCase {
         await settle()
         XCTAssertEqual(coordinator.workspaceState.activeTab?.root, state.activeTab?.root)
         XCTAssertEqual(columns(), threeColumns, "the columns come back where they were")
+        assertEqualColumns(3, "back from another Tab")
+        let openedSize = window.frame.size
+        for width: CGFloat in [1_700, 1_000, 760] {
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: width, height: openedSize.height)), display: true, animate: false)
+            await settle()
+            assertEqualColumns(3, "a \(width)pt window, \(workspace.stageContainer.splitView.bounds.width)pt stage")
+        }
+        window.setFrame(NSRect(origin: window.frame.origin, size: openedSize), display: true, animate: false)
+        await settle()
+        XCTAssertEqual(columns(), threeColumns, "and back at the first width, where they were")
         let reloaded = try CorralWorkspaceStore(applicationSupportDirectory: fixture.root)
         let persisted = await reloaded.snapshot().tabs
         XCTAssertEqual(persisted, coordinator.workspaceState.tabs, "and survive a reload")
@@ -693,6 +718,7 @@ final class MultiTabCoexistenceTests: XCTestCase {
         await settle()
         XCTAssertEqual(columns().count, 5)
         XCTAssertTrue(columns().allSatisfy { $0.width >= SplitLayout.minimumPaneWidth }, "five columns keep the pane minimum")
+        assertEqualColumns(5, "five")
 
         // A stage too narrow for five withholds the action and keeps the picks.
         var frame = window.frame

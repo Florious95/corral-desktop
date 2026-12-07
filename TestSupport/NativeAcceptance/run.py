@@ -1273,6 +1273,23 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
             self.command('key', text='p', plain='p', code=35)
             echo = f'ECHO-{suffix_of(sid)}:70'
             until(lambda s: any(echo in line for p in shown(s) if p['ref'] == ref for line in p['rows']))
+        def equal_columns(state, count, context):
+            """The column cells and the terminals drawn in them are equal to the point (at most one point over)."""
+            for name, widths in (('cells', [p['frame'][2] for p in state['projection']]), ('terminals', [p['frame'][2] for p in shown(state)])):
+                assert len(widths) == count and max(widths) - min(widths) <= 1, (f'unequal {name} ({context})', widths, state['stageSize'])
+            return [p['frame'][2] for p in state['projection']]
+        def across_widths(count, context):
+            """The same Tab on a wide and a narrow stage, then back at the width it had."""
+            base = self.command('state')
+            offset, size, widths = base['workspaceFrame'][2] - base['stageSize'][0], base['workspaceFrame'][2:], {}
+            for stage_width in (1400, 660):
+                self.command('resize-window', width=stage_width + offset, height=size[1])
+                self.settle_geometry(until(lambda s: abs(s['stageSize'][0] - stage_width) <= 1 and len(shown(s)) == count))
+                state = self.command('state')
+                widths[state['stageSize'][0]] = equal_columns(state, count, f'{context} on a {state["stageSize"][0]:.0f}pt stage')
+            self.command('resize-window', width=size[0], height=size[1])
+            self.settle_geometry(until(lambda s: s['stageSize'] == base['stageSize']))
+            return widths
 
         self.command('cursor-source', source='pointer')
         self.command('drag-source', source='record')
@@ -1434,7 +1451,7 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         assert chrome(state)['picked'] == [], 'picking did not end'
         frames = [p['frame'] for p in shown(state)]
         assert [f[0] for f in frames] == sorted(f[0] for f in frames) and len({(f[1], f[3]) for f in frames}) == 1, ('not one row left to right', frames)
-        assert max(f[2] for f in frames) - min(f[2] for f in frames) <= 6, ('unequal columns', frames)
+        widths = {state['stageSize'][0]: equal_columns(state, 3, 'opened')}
         self.settle_geometry(state)
         for sid in picks: live(state, sid)
         identities = {p['ref']: p['viewIdentity'] for p in shown(state)}
@@ -1443,9 +1460,12 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         state = self.command('tab', tab=side)
         state = until(lambda s: refs(s) == [self.refs[suffix_of(i)] for i in picks])
         assert [p['frame'] for p in shown(state)] == frames and {p['ref']: p['viewIdentity'] for p in shown(state)} == identities, 'the Tab came back changed'
+        equal_columns(state, 3, 'back from the home Tab')
         self.settle_geometry(state)
         assert {self.refs[suffix_of(i)] for i in picks} | {self.refs['A'], self.refs['B']} <= set(state['subscribed']), state['subscribed']
         print('PASS sidebar-pick side by side: 3 picks open in a new Tab right of the active one, one row of live PTYs left to right, kept across Tab switches, A still in the home Tab', flush=True)
+        widths.update(across_widths(3, 'three'))
+        print(f'PASS sidebar-pick three equal: cells and terminals within 1pt on stages {widths}', flush=True)
 
         # Five fit this stage, again just right of the active Tab.
         state = sweep(state, range(7))
@@ -1457,9 +1477,12 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         assert tabs.index(state['workspace']['activeTabId']) == tabs.index(side) + 1, tabs
         frames = [p['frame'] for p in shown(state)]
         assert len(frames) == 5 and min(f[2] for f in frames) >= 120 and [f[0] for f in frames] == sorted(f[0] for f in frames), frames
+        widths, five_tab = {state['stageSize'][0]: equal_columns(state, 5, 'five')}, state['workspace']['activeTabId']
         self.settle_geometry(state)
         live(state, five[-1])
         print('PASS sidebar-pick five: five live columns, each at least 120pt, right of the active Tab', flush=True)
+        widths.update(across_widths(5, 'five'))
+        print(f'PASS sidebar-pick five equal: cells and terminals within 1pt on stages {widths}', flush=True)
 
         # PR-7: back home, a row other Tabs show still looks as it did before any of this.
         self.command('tab', tab=home)
@@ -1472,6 +1495,33 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         assert {k: after_look[k] for k in ('pixels', 'composite', 'selected')} == {k: before_look[k] for k in ('pixels', 'composite', 'selected')}, \
             ('a row other Tabs show changed look', before_look, after_look)
         print('PASS sidebar-pick PR-7: a row two other Tabs show looks as it did before', flush=True)
+        # A fresh app process reads both Tabs back from disk, and their columns are still equal to the point.
+        tabs = [(t['id'], t.get('root')) for t in self.command('state')['workspace']['tabs']]
+        self.app.terminate()
+        self.app.wait(timeout=5)
+        self.app = self.start_process([str(self.app_path)], self.app_env, 'app-reload')
+        wait_for(lambda: self.command('state').get('connected'), 25)
+        state = until(lambda s: [(t['id'], t.get('root')) for t in s['workspace']['tabs']] == tabs, 30)
+        reloaded = {}
+        for tab, count in ((side, 3), (five_tab, 5)):
+            self.command('tab', tab=tab)
+            self.settle_geometry(until(lambda s: s['workspace']['activeTabId'] == tab and len(shown(s)) == count and len(s['projection']) == count, 30))
+            state = self.command('state')
+            reloaded[count] = equal_columns(state, count, f'{count} reloaded on a {state["stageSize"][0]:.0f}pt stage')
+        print(f'PASS sidebar-pick reload: read back from disk by a new app process, both Tabs keep equal columns {reloaded}', flush=True)
+        # The dividers between the five still follow the pointer to the point, and the Tab keeps the ratios dragged.
+        def edges(s): return [p['frame'][0] + p['frame'][2] for p in s['projection']]
+        start = edges(self.command('state'))
+        self.command('splitter', path='root', delta=23)
+        state = until(lambda s: edges(s)[0] == start[0] + 23)
+        dragged = edges(state)
+        self.command('splitter', path='root.second', delta=-37)
+        state = until(lambda s: edges(s)[1] == dragged[1] - 37)
+        assert edges(state)[0] == dragged[0], ('dragging the second divider moved the first', dragged, edges(state))
+        root = next(t for t in state['workspace']['tabs'] if t['id'] == five_tab)['root']['split']
+        assert root['ratio'] != .2 and root['second']['split']['ratio'] != .25, ('the dragged ratios were not kept', root)
+        self.settle_geometry(state)
+        print(f'PASS sidebar-pick dividers: dragged +23pt and -37pt between the five columns, each landed on the pointer {start} -> {edges(state)}', flush=True)
         (self.directory / 'sidebar-pick.json').write_text(json.dumps({'lanes': lanes, 'sideBySide': side, 'picks': picks, 'five': five}, indent=2))
         self.write_case_summary()
 

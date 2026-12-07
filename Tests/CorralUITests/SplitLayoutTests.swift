@@ -123,7 +123,7 @@ final class SplitLayoutTests: XCTestCase {
         let midlineSplit = try XCTUnwrap(SplitLayout.dropTarget(at: CGPoint(x: 700, y: 300), source: s, root: root, in: stage))
         XCTAssertEqual(midlineSplit.target, b)
         XCTAssertEqual(midlineSplit.edge, .left)
-        XCTAssertEqual(midlineSplit.previewFrame, CGRect(x: 337, y: 0, width: 328, height: 600))
+        XCTAssertEqual(midlineSplit.previewFrame, CGRect(x: 335, y: 0, width: 329, height: 600), "the middle of three equal columns")
         XCTAssertNil(SplitLayout.dropTarget(at: CGPoint(x: 499, y: 300), source: s, root: root, in: stage), "the 6pt gap is not a pane")
     }
 
@@ -148,6 +148,31 @@ final class SplitLayoutTests: XCTestCase {
         XCTAssertEqual(SplitLayout.dropTarget(at: CGPoint(x: 1, y: 300), source: s, root: four, in: CGRect(x: 0, y: 0, width: 700, height: 600))?.edge, .left)
     }
 
+    /// A 1:1:…:1 chain of two to five columns projects them within a point of each other at every whole width they fit,
+    /// 6pt apart with no cracks: the ratios share out the panes' room, not the gaps inside the chain.
+    func testEqualColumnsStayWithinAPointOfEachOtherAtEveryWidth() throws {
+        func widths(_ count: Int, at width: CGFloat) throws -> [CGFloat] {
+            let ids = (0..<count).map { SessionID("column-\($0)") }
+            let panes = SplitLayout.project(try XCTUnwrap(WorkspaceLayoutNode.equalColumns(ids.map(WorkspaceLayoutNode.session))),
+                                            in: CGRect(x: 0, y: 0, width: width, height: 600)).panes
+            XCTAssertEqual(panes.map(\.sessionID), ids)
+            XCTAssertEqual(panes.first?.frame.minX, 0)
+            XCTAssertEqual(panes.last?.frame.maxX, width)
+            XCTAssertTrue(zip(panes, panes.dropFirst()).allSatisfy { $1.frame.minX - $0.frame.maxX == SplitLayout.gap }, "\(count) at \(width)pt")
+            return panes.map(\.frame.width)
+        }
+        XCTAssertEqual(try widths(5, at: 1_108), [216, 217, 217, 217, 217], "1084pt of panes in five")
+        XCTAssertEqual(try widths(3, at: 1_108), [365, 365, 366], "1096pt of panes in three")
+        for count in 2...5 {
+            let minimum = CGFloat(count) * SplitLayout.minimumPaneWidth + CGFloat(count - 1) * SplitLayout.gap
+            for width in stride(from: minimum, through: 2_560, by: 1) {
+                let each = try widths(count, at: width)
+                guard let narrowest = each.min(), let widest = each.max(), widest - narrowest > 1 || narrowest < SplitLayout.minimumPaneWidth else { continue }
+                XCTFail("\(count) columns at \(width)pt: \(each)")
+            }
+        }
+    }
+
     func testDividerDragClampsToRecursiveMinimumsAndKeepsFourDecimalRatios() throws {
         let pair = SplitLayout.project(columns(0.5, .session(a), .session(b)), in: CGRect(x: 0, y: 0, width: 1000, height: 600))
         let divider = try XCTUnwrap(pair.dividers.first)
@@ -167,7 +192,22 @@ final class SplitLayoutTests: XCTestCase {
         let rootDivider = try XCTUnwrap(nested.dividers.first { $0.path == "root" })
         XCTAssertEqual(rootDivider.minimumSecond, 246)
         let squeezed = try XCTUnwrap(SplitLayout.ratio(dragging: rootDivider, by: 1000))
-        XCTAssertEqual(994 - (994 * squeezed).rounded(.down), 247, "the right-limit ratio rounds down, leaving the subtree ≥ 246pt")
+        let squeezedFrames = frames(SplitLayout.project(columns(squeezed, .session(a), columns(0.5, .session(b), .session(c))), in: CGRect(x: 0, y: 0, width: 1000, height: 600)))
+        XCTAssertEqual(try XCTUnwrap(squeezedFrames[c]).maxX - (try XCTUnwrap(squeezedFrames[b]).minX), 247,
+                       "the right-limit ratio rounds down, leaving the subtree ≥ 246pt")
+
+        // In a 1:1:1 chain either divider follows the pointer exactly, whatever the gaps inside the chain.
+        let chain = try XCTUnwrap(WorkspaceLayoutNode.equalColumns([a, b, c].map(WorkspaceLayoutNode.session)))
+        let stage = CGRect(x: 0, y: 0, width: 1000, height: 600)
+        for divider in SplitLayout.project(chain, in: stage).dividers {
+            for delta in stride(from: -200.0, through: 200.0, by: 25.0) {
+                guard let ratio = SplitLayout.ratio(dragging: divider, by: CGFloat(delta)) else { continue }
+                let dragged = divider.path == "root" ? columns(ratio, .session(a), columns(0.5, .session(b), .session(c)))
+                                                     : columns(1 / 3, .session(a), columns(ratio, .session(b), .session(c)))
+                let moved = try XCTUnwrap(SplitLayout.project(dragged, in: stage).dividers.first { $0.path == divider.path })
+                XCTAssertEqual(moved.frame.minX, divider.frame.minX + CGFloat(delta), "\(divider.path) follows the pointer (delta \(delta))")
+            }
+        }
 
         // A stage too small for both minimums keeps the stored ratio instead of writing a distorted one.
         let cramped = SplitLayout.project(columns(0.5, .session(a), .session(b)), in: CGRect(x: 0, y: 0, width: 200, height: 600))
