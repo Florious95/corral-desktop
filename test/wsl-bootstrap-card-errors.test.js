@@ -69,6 +69,26 @@ test('WSL card: no error code string in wsl.rs ever reaches the user raw', async
   }
 });
 
+test('WSL card distinguishes ownership blocks from a running service with a broken Windows route', () => {
+  const stale = { wsl_installed: true, ubuntu_installed: true, service_installed: false };
+  for (const [code, title] of [
+    ['wsl_external_systemd_service', /独立的 systemd/],
+    ['wsl_external_service', /非 Corral 管理/],
+  ]) {
+    const card = render(code, stale);
+    assert.match(card.title, title);
+    assert.match(card.subtitle, /未停止或覆盖已有服务/);
+    assert.doesNotMatch(card.html, /自动安装|AgentMirror|\b(?:pkill|killall)\b/);
+  }
+  const refused = render('wsl_service_ownership_unknown', stale);
+  assert.match(refused.subtitle, /未执行升级/);
+  const route = render('wsl_service_windows_unreachable');
+  assert.match(route.title, /已启动，但从 Windows 无法连接/);
+  assert.match(route.subtitle, /WSL 内的会话服务正常响应/);
+  assert.equal(route.hint, 'netsh interface portproxy show all');
+  assert.doesNotMatch(route.html, /未能在 WSL 2 中启动|502/);
+});
+
 test('WSL card: a foreign 9900 listener is not reported as a 502 health failure', () => {
   const occupied = render('service_port_occupied');
   assert.equal(occupied.title, '端口 9900 已被其他程序占用');
@@ -109,14 +129,22 @@ test('a Tauri Err(String) rejection reaches the card as its code, not the generi
   const calls = [];
   globalThis.window = {
     __TAURI_INTERNALS__: {
-      invoke: async (cmd) => { calls.push(cmd); throw cmd === 'install_wsl_service' ? 'wsl_service_install_failed' : 'service_port_occupied'; },
+      invoke: async (cmd) => {
+        calls.push(cmd);
+        throw {
+          check_wsl_environment: 'wsl_external_systemd_service',
+          install_wsl_service: 'wsl_service_install_failed',
+          start_wsl_service: 'wsl_service_windows_unreachable',
+        }[cmd];
+      },
     },
   };
   setNativeEngineForTests({ platform: 'windows' });
   try {
     for (const [run, code] of [
+      [() => nativeCapabilities.wsl.checkEnvironment(), 'wsl_external_systemd_service'],
       [() => nativeCapabilities.wsl.installService(), 'wsl_service_install_failed'],
-      [() => nativeCapabilities.wsl.startService('agentmirrord'), 'service_port_occupied'],
+      [() => nativeCapabilities.wsl.startService('agentmirrord'), 'wsl_service_windows_unreachable'],
     ]) {
       const err = await run().then(() => assert.fail('expected rejection'), (e) => e);
       assert.ok(err instanceof Error, code);
@@ -125,7 +153,7 @@ test('a Tauri Err(String) rejection reaches the card as its code, not the generi
       assert.equal(errorMsg, code);
       assert.notEqual(render(errorMsg).subtitle, 'WSL 检测异常');
     }
-    assert.deepEqual(calls, ['install_wsl_service', 'start_wsl_service']);
+    assert.deepEqual(calls, ['check_wsl_environment', 'install_wsl_service', 'start_wsl_service']);
   } finally {
     if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow;
     resetNativeEngineForTests();

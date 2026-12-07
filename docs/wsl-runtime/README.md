@@ -50,8 +50,8 @@ ELF (the build intentionally disables path-dependent VCS metadata).
 
 `node scripts/verify-agentmirrord-resource.mjs` authenticates the Linux resource
 set and installer probe pin. Run the two commands below only in a disposable
-Linux/amd64 Docker container with no host volumes, host network or forwarded
-ports. Install `tmux`, `procps`, a C compiler and Python `websockets`; the
+Linux/amd64 Docker container with `--network none` and no host volumes or
+forwarded ports. Install `tmux`, `procps`, a C compiler and Python `websockets`; the
 installer probe also needs `rustc`. `BASELINE` is the resource directory from
 Desktop `windows-v0.1.15`.
 
@@ -60,6 +60,12 @@ python3 "$D/scripts/verify-wsl-runtime.py" "$D/src-tauri/resources"
 python3 "$D/scripts/verify-wsl-install.py" "$D/src-tauri/resources" "$BASELINE" \
   "$D/src-tauri/src/wsl.rs" "$D/src-tauri/Cargo.toml"
 ```
+
+To exercise the ownership guard locally without WSL, Docker or any host
+listener, run `python3 scripts/verify-wsl-ownership.py src-tauri/resources
+src-tauri/src/wsl.rs src-tauri/Cargo.toml` from the Desktop checkout. It runs
+the real installer against a temporary home and child process; only procfs
+and systemd inputs are supplied as fixtures.
 
 The expected Linux behavior is an exact `agy` or `antigravity` process basename
 projected as `antigravity`, with ordinary tmux naming and unknown activity.

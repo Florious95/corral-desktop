@@ -425,22 +425,17 @@ export const nativeCapabilities = {
       const platform = detectPlatform();
       const env = detectNativeEnvironment();
       if (platform === 'windows' && env === 'tauri') {
-        try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          const status = await invoke('check_wsl_environment');
-          if (status && typeof status === 'object') {
-            return {
-              wsl_installed: Boolean(status.wsl_installed),
-              ubuntu_installed: Boolean(status.ubuntu_installed),
-              ubuntu_running: Boolean(status.ubuntu_running),
-              tmux_installed: Boolean(status.tmux_installed),
-              service_installed: Boolean(status.service_installed),
-              service_running: Boolean(status.service_running),
-              wsl_ip: typeof status.wsl_ip === 'string' ? status.wsl_ip : null,
-            };
-          }
-        } catch (_) {
-          // Tauri invoke 失败安全降级
+        const status = await invokeWsl('check_wsl_environment');
+        if (status && typeof status === 'object') {
+          return {
+            wsl_installed: Boolean(status.wsl_installed),
+            ubuntu_installed: Boolean(status.ubuntu_installed),
+            ubuntu_running: Boolean(status.ubuntu_running),
+            tmux_installed: Boolean(status.tmux_installed),
+            service_installed: Boolean(status.service_installed),
+            service_running: Boolean(status.service_running),
+            wsl_ip: typeof status.wsl_ip === 'string' ? status.wsl_ip : null,
+          };
         }
       }
       return {

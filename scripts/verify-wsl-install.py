@@ -6,7 +6,6 @@ import platform
 import re
 import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -32,8 +31,9 @@ def installer(root, resources, rust_source, cargo_manifest):
 
 
 def main(resources, baseline, wsl, cargo):
-    if not (sys.platform == 'linux' and platform.machine() == 'x86_64' and Path('/.dockerenv').is_file()):
-        raise SystemExit('Run only inside an isolated Linux/amd64 Docker container')
+    if not (sys.platform == 'linux' and platform.machine() == 'x86_64' and Path('/.dockerenv').is_file()
+            and {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}):
+        raise SystemExit('Run only inside isolated Linux/amd64 Docker with --network none and no published ports')
     with tempfile.TemporaryDirectory(prefix='corral-install-') as tmp:
         root = Path(tmp)
         home = root / 'home'
@@ -53,13 +53,11 @@ def main(resources, baseline, wsl, cargo):
         env = dict(HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8')
         old_env = dict(env, AGENTMIRROR_NODEPROBE_BIN=str(probe), NODEPROBE_FIXTURES=str(baseline / 'nodeprobe-titles.tsv'),
                        NODEPROBE_PROVIDERS=str(baseline / 'nodeprobe-providers.tsv'),
-                       AGENTMIRROR_NODEPROBE_PI_EXTENSION=str(baseline / 'nodeprobe-pi-activity.js'))
-        with socket.socket() as reserved:
-            reserved.bind(('127.0.0.1', 0))
-            port = reserved.getsockname()[1]
-        assert port != 9900
-        managed = subprocess.Popen([daemon, '-listen', f'127.0.0.1:{port}', '-state-dir', root / 'state',
-                                    '-upload-dir', root / 'uploads', '-token', secrets.token_urlsafe(24)],
+                       AGENTMIRROR_NODEPROBE_PI_EXTENSION=str(baseline / 'nodeprobe-pi-activity.js'),
+                       AGENTMIRROR_STATE_DIR=str(root / 'state'), AGENTMIRROR_UPLOAD_DIR=str(root / 'uploads'))
+        # Use the actual predecessor argv only in the isolated loopback namespace.
+        port = 9900
+        managed = subprocess.Popen([daemon, '-listen', f'127.0.0.1:{port}', '-token', secrets.token_urlsafe(24)],
                                    env=old_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         foreign = root / 'agentmirrord'
         shutil.copy2('/bin/sleep', foreign)

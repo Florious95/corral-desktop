@@ -240,6 +240,8 @@ fn resource_is_usable(path: &Path) -> bool {
 fn install_script() -> String {
     format!(
         r#"set -eu
+{WSL_SERVICE_OWNERSHIP}
+owned=$(corral_owned_pids)
 src="$1"
 nodeprobe_src="$2"
 dst="$HOME/.local/bin/{AGENTMIRRORD_NAME}"
@@ -261,20 +263,15 @@ if test -x "$dst" \
 fi
 # Reject a mismatched package before stopping any running service.
 test "$(sha256sum "$nodeprobe_src" | awk '{{print $1}}')" = "{NODEPROBE_SHA256}"
-# Only stop the daemon installed at this user's managed executable path.
-managed_pids() {{
-    for pid in $(pgrep -u "$(id -u)" -x {AGENTMIRRORD_NAME} 2>/dev/null || true); do
-        if test "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" = "$dst"; then
-            printf '%s\n' "$pid"
-        fi
-    done
-}}
-for pid in $(managed_pids); do kill -TERM "$pid" 2>/dev/null || true; done
+# Only stop foreground processes verified as Corral launches.
+owned=$(corral_owned_pids)
+for pid in $owned; do kill -TERM "$pid" 2>/dev/null || true; done
 tries=0
-while test -n "$(managed_pids)"; do
+while test -n "$owned"; do
     tries=$((tries + 1))
     test "$tries" -lt 100
     sleep 0.1
+    owned=$(corral_owned_pids)
 done
 mkdir -p "$(dirname "$dst")" "$(dirname "$providers")" "$extensions_dir"
 service_tmp="$dst.tmp.$$"
@@ -344,6 +341,72 @@ fn base64_encode(value: &[u8]) -> String {
     output
 }
 
+// Shared by the read-only check, the installer, and the launcher. Keep the
+// numeric decisions on the Linux side so no unit, argv or token is printed.
+#[cfg(any(windows, test))]
+const WSL_SERVICE_OWNERSHIP: &str = r#"
+corral_owned_pids() {
+    unit=agentmirrord.service
+    if command -v systemctl >/dev/null 2>&1; then
+        for scope in --system --user; do
+            load=$(systemctl "$scope" show --property=LoadState --value "$unit" 2>/dev/null || true)
+            case "$load" in ''|not-found) ;; *) return 78 ;; esac
+        done
+    fi
+    # A configured user unit may not have an accessible user manager.
+    for dir in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system \
+        /etc/systemd/user /usr/lib/systemd/user "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; do
+        if test -e "$dir/$unit" || test -L "$dir/$unit"; then return 78; fi
+    done
+
+    dst="$HOME/.local/bin/agentmirrord"
+    pids=$(pgrep -x agentmirrord) || test "$?" -eq 1 || return 80
+    for pid in $pids; do
+        proc="/proc/$pid"
+        # An arbitrary unit name also counts. user@UID.service is the session
+        # manager's ancestor, not ownership of the daemon by a user unit.
+        services=$(awk -F/ '{ for (i=1;i<=NF;i++) if ($i ~ /\.service$/ && $i !~ /^user@[0-9]+\.service$/) print $i }' "$proc/cgroup" 2>/dev/null) || {
+            test ! -d "$proc" && continue
+            return 80
+        }
+        if test -n "$services"; then return 78; fi
+        exe=$(readlink "$proc/exe" 2>/dev/null) || {
+            if test ! -d "$proc" || grep -q '^State:[[:space:]]*Z' "$proc/status" 2>/dev/null; then continue; fi
+            return 80
+        }
+        if test "$exe" != "$dst"; then continue; fi
+        test -O "$proc" || return 79
+        # Recognize both the old foreground launcher and the current launch.
+        # Inspect only the argument structure, never return the token argument.
+        tr '\000' '\n' < "$proc/cmdline" 2>/dev/null | LC_ALL=C awk -v exe="$dst" -v state="$HOME/.config/corral" -v uploads="$HOME/Downloads/corral-uploads" '
+            NR==1 { bin=($0==exe || $0=="agentmirrord") }
+            NR==2 { listen=($0=="-listen") }
+            NR==3 { localaddr=($0=="127.0.0.1:9900") }
+            NR==4 { auth=($0=="-token") }
+            NR==6 { stateflag=($0=="-state-dir") }
+            NR==7 { statepath=($0==state) }
+            NR==8 { uploadflag=($0=="-upload-dir") }
+            NR==9 { uploadpath=($0==uploads) }
+            END { exit !(bin && listen && localaddr && auth && (NR==5 || (NR==9 && stateflag && statepath && uploadflag && uploadpath))) }
+        ' || {
+            test "$(readlink "$proc/exe" 2>/dev/null || true)" != "$dst" && continue
+            return 79
+        }
+        printf '%s\n' "$pid"
+    done
+}
+"#;
+
+#[cfg(any(windows, test))]
+fn ownership_error(status: Option<i32>) -> Option<&'static str> {
+    match status {
+        Some(78) => Some("wsl_external_systemd_service"),
+        Some(79) => Some("wsl_external_service"),
+        Some(80) => Some("wsl_service_ownership_unknown"),
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
     const RESOURCE_UNAVAILABLE: &str = "wsl_service_resource_unavailable";
@@ -406,7 +469,8 @@ fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
         &nodeprobe_linux_path,
     ])?;
     if !output.status.success() {
-        return Err("wsl_service_install_failed".to_string());
+        return Err(ownership_error(output.status.code())
+            .unwrap_or("wsl_service_install_failed").to_string());
     }
 
     if bundled_service_current(&ubuntu.name) {
@@ -467,8 +531,8 @@ fn check_windows_environment() -> Result<WslEnvironmentStatus, String> {
         .map(|output| output.status.success())
         .unwrap_or(false);
     // Only the bundled runtime satisfies the app contract.
+    let service_running = service_process_ready(&ubuntu.name)?;
     let service_installed = bundled_service_current(&ubuntu.name);
-    let service_running = service_process_ready(&ubuntu.name);
     let wsl_ip = run_wsl(&["-d", &ubuntu.name, "-e", "hostname", "-I"])
         .ok()
         .and_then(|output| first_ip(&output.stdout));
@@ -665,12 +729,25 @@ fn ensure_wsl_service_token(distribution: &str) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn service_process_ready(distribution: &str) -> bool {
-    let script = r#"for pid in $(pgrep -u "$(id -u)" -x agentmirrord); do
-        if test "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$HOME/.local/bin/agentmirrord"; then exit 0; fi
-    done
-    exit 1"#;
-    run_wsl(&["-d", distribution, "-e", "sh", "-c", script])
+fn service_process_ready(distribution: &str) -> Result<bool, String> {
+    let script = format!("{WSL_SERVICE_OWNERSHIP}\ncorral_owned_pids");
+    let output = run_wsl(&["-d", distribution, "-e", "sh", "-c", &script])?;
+    if !output.status.success() {
+        return Err(ownership_error(output.status.code())
+            .unwrap_or("wsl_service_ownership_unknown").to_string());
+    }
+    Ok(!output.stdout.is_empty())
+}
+
+#[cfg(windows)]
+fn service_loopback_ready_in_wsl(distribution: &str) -> bool {
+    // Ubuntu ships Bash and timeout. No curl dependency, no credential and no
+    // response body: this distinguishes a running daemon from a broken route.
+    let script = r#"exec 3<>/dev/tcp/127.0.0.1/9900 || exit 1
+printf 'GET /pair/whoami HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+IFS= read -r status <&3 || exit 1
+case "$status" in 'HTTP/1.1 200 '*|'HTTP/1.0 200 '*) exit 0 ;; *) exit 1 ;; esac"#;
+    run_wsl(&["-d", distribution, "-e", "timeout", "2", "bash", "-c", script])
         .map(|output| output.status.success())
         .unwrap_or(false)
 }
@@ -784,10 +861,10 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
         let Some(ubuntu) = find_ubuntu_distribution(&list_output.stdout) else {
             return Err("ubuntu_not_installed".to_string());
         };
+        let managed_running = service_process_ready(&ubuntu.name)?;
         if !bundled_service_current(&ubuntu.name) {
             return Err("wsl_service_not_installed".to_string());
         }
-        let managed_running = service_process_ready(&ubuntu.name);
         let http_status = service_http_status();
         match http_status {
             Some(502) => return Err("service_port_occupied_502".to_string()),
@@ -816,7 +893,7 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
             launcher = Some(child);
         }
 
-        wait_for_service_ready(
+        let ready = wait_for_service_ready(
             service_http_status,
             || match launcher.as_mut() {
                 Some(child) => child.try_wait()
@@ -825,7 +902,16 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
                 None => Ok(true), // An existing daemon is not owned by this launch.
             },
             std::time::Duration::from_secs(10),
-        )?;
+        );
+        if let Err(error) = ready {
+            if error == "service_start_failed"
+                && service_process_ready(&ubuntu.name)?
+                && service_loopback_ready_in_wsl(&ubuntu.name)
+            {
+                return Err("wsl_service_windows_unreachable".to_string());
+            }
+            return Err(error);
+        }
         // Ensure the token file is visible before returning so the frontend
         // can authenticate without a race.
         verify_service_token(&ubuntu.name, &token)
@@ -908,6 +994,15 @@ mod tests {
     }
 
     #[test]
+    fn ownership_exit_codes_preserve_the_external_service_diagnosis() {
+        assert_eq!(super::ownership_error(Some(78)), Some("wsl_external_systemd_service"));
+        assert_eq!(super::ownership_error(Some(79)), Some("wsl_external_service"));
+        assert_eq!(super::ownership_error(Some(80)), Some("wsl_service_ownership_unknown"));
+        assert_eq!(super::ownership_error(Some(1)), None);
+        assert_eq!(super::ownership_error(None), None);
+    }
+
+    #[test]
     fn windows_launcher_has_no_window_flag() {
         assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
     }
@@ -970,8 +1065,10 @@ mod tests {
         assert!(script.contains("install -m 0755 -- \"$nodeprobe_src\" \"$nodeprobe_tmp\""));
         assert!(script.contains("mv -f -- \"$nodeprobe_tmp\" \"$nodeprobe_dst\""));
         assert!(script.contains("mv -f -- \"$service_tmp\" \"$dst\""));
-        assert!(script.contains("pgrep -u \"$(id -u)\" -x agentmirrord"));
-        assert!(script.contains("readlink \"/proc/$pid/exe\""));
+        assert!(script.contains("pgrep -x agentmirrord"));
+        assert!(script.contains("readlink \"$proc/exe\""));
+        assert!(script.contains("test -O \"$proc\""));
+        assert!(script.find("owned=$(corral_owned_pids)").unwrap() < script.find("kill -TERM").unwrap());
         assert!(script.contains("kill -TERM \"$pid\""));
         assert!(script.contains("cursor-agent\tcursor\tCursor\tpath-segment"));
         assert!(script.contains("pi\tpi\tPi"));
