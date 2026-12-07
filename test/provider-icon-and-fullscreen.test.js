@@ -90,7 +90,7 @@ test('DEFAULT_LAUNCHERS and NewAgentDialog provide full provider selection fallb
   assert.ok(providers.includes('pi'));
 
   // 2. NewAgentDialog 引入 DEFAULT_LAUNCHERS 并在未广告时自动兜底呈现
-  assert.match(dialogJsx, /import\s*\{\s*DEFAULT_LAUNCHERS\s*\}\s*from/);
+  assert.match(dialogJsx, /import\s*\{[^}]*\bDEFAULT_LAUNCHERS\b[^}]*\}\s*from/);
   assert.match(dialogJsx, /effectiveLaunchers/);
   assert.match(dialogJsx, /DEFAULT_LAUNCHERS/);
 });

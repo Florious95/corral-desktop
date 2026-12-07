@@ -200,6 +200,7 @@
   width: var(--tb-tab-width, 160px);
   max-width: 160px;
   min-width: 44px;
+  container-type: inline-size;
 }
 .tb-tabs-scroll[data-locked='true'] .tb-tab:not(.tb-tab-pinned) {
   flex: 0 0 var(--tb-tab-width, 160px) !important;
@@ -232,19 +233,32 @@
 .tb-tabs-scroll.has-capsule .tb-tab.is-active:hover {
   background: transparent;
 }
+/* 置顶 Tab 与原生一致：[3px][状态点][3px][15px 标记]；左内边距 2px + 1px 边框 = 3px */
 .tb-tab-pinned {
   flex: none;
   min-width: 32px;
   width: 32px;
-  padding: 0;
-  justify-content: center;
+  padding: 0 0 0 2px;
+  justify-content: flex-start;
   gap: 3px;
   position: relative;
 }
-.tb-tab-initial {
-  font-size: 11px;
-  font-weight: 600;
+.tb-tab-icon {
+  display: flex;
+  flex: none;
+}
+.tb-tab-icon.is-terminal {
   color: var(--text-muted);
+}
+/* 普通 Tab 标记到标题 5px（原生间距），flex gap 为 6px */
+.tb-tab:not(.tb-tab-pinned) .tb-tab-icon {
+  margin-right: -1px;
+}
+/* 原生紧凑 Tab（宽度 < 96px）隐藏标记；容器查询量的是内容盒：96 − 2×8 内边距 − 2×1 边框 = 78 */
+@container (width < 78px) {
+  .tb-tab:not(.tb-tab-pinned) .tb-tab-icon {
+    display: none;
+  }
 }
 .tb-tab-name {
   flex: 1;

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ProviderIcon from '../sidebar/ProviderIcon.jsx';
 import { resolveProviderSelection } from '../../lib/providerSelection.js';
-import { DEFAULT_LAUNCHERS } from '../../core/providers.js';
+import { DEFAULT_LAUNCHERS, normalizeProvider } from '../../core/providers.js';
 import './chrome.css';
 
 /**
@@ -22,8 +22,12 @@ export default function NewAgentDialog({
   const [provider, setProvider] = useState('');
   const [bypass, setBypass] = useState(false);
   const wasOpen = useRef(false);
+  // 默认清单只用于主机未广告任何 launcher；Antigravity 只做识别与显示，即使主机广告了它也不提供新建入口。
+  // 主机只广告了被排除的 launcher 时，列表为空，不能用默认清单冒充主机能力。
   const effectiveLaunchers = useMemo(() => (
-    Array.isArray(launchers) && launchers.length > 0 ? launchers : DEFAULT_LAUNCHERS
+    Array.isArray(launchers) && launchers.length > 0
+      ? launchers.filter((launcher) => normalizeProvider(launcher?.provider) !== 'antigravity')
+      : DEFAULT_LAUNCHERS
   ), [launchers]);
   const selected = useMemo(
     () => effectiveLaunchers.find((launcher) => launcher.provider === provider) || null,

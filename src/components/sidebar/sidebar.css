@@ -213,10 +213,6 @@
   background: var(--green);
   box-shadow: 0 0 5px var(--green-ring);
 }
-.spaces-dot.is-blocked {
-  background: var(--amber);
-  box-shadow: 0 0 5px var(--amber-ring);
-}
 .spaces-row-counts {
   flex: none;
   display: inline-flex;
@@ -369,10 +365,6 @@
   background: var(--green);
   box-shadow: 0 0 6px var(--green-ring);
 }
-.agents-dot.is-blocked {
-  background: var(--amber);
-  box-shadow: 0 0 6px var(--amber-ring);
-}
 .agents-dot.is-done {
   background: var(--green-deep);
 }
@@ -413,15 +405,4 @@
   font-size: var(--fs-12);
   color: var(--text-muted);
   text-align: center;
-}
-
-/* 黑色/单色 Provider 矢量资产在深色主题下反白（Issue #296） */
-[data-theme='dark'] .provider-icon.is-monochrome {
-  filter: invert(0.88) brightness(1.1);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .provider-icon.is-monochrome {
-    filter: invert(0.88) brightness(1.1);
-  }
 }

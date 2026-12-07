@@ -104,3 +104,14 @@ test('Issue #268: AgentsList renders empty state cleanly when agents array is em
   assert.match(html, /这个空间还没有 Agent/);
   assert.match(html, /会话由主机发现后会出现在这里/);
 });
+
+test('AgentsList: a status outside working/idle/unknown renders as unknown, never as blocked', () => {
+  // The Windows status set has no blocked (CLIENT-CONTRACT §0.2); a raw value must not get its own dot or label.
+  const html = renderToStaticMarkup(createElement(AgentsList, {
+    agents: [{ key: 'local::%9', title: 'raw-blocked', provider: 'codex', state: 'blocked', fav: false, spaceName: 'repo', deviceName: 'Local', deviceLocal: true }],
+    openKeys: [], activeUid: null, closing: {}, onOpen: () => {}, onContextMenu: () => {}, multiDevice: false,
+  }));
+  assert.match(html, /class="agents-dot is-unknown" title="状态未知"/);
+  assert.doesNotMatch(html, /is-blocked|等待确认/);
+  assert.doesNotMatch(html, /provider-icon[^"]*is-active/);
+});

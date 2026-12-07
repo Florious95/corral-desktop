@@ -9,7 +9,6 @@ const MIN_H = ROW * 2;
 
 const STATE_TITLE = {
   working: '运行中',
-  blocked: '等待确认',
   done: '已完成',
   idle: '空闲',
   unknown: '状态未知',
@@ -72,7 +71,7 @@ const AgentRow = memo(function AgentRow({
         <ProviderIcon
           provider={ag.provider}
           size={18}
-          active={ag.state === 'working' || ag.state === 'blocked'}
+          active={ag.state === 'working'}
         />
         <span className="agents-row-title">{ag.title}</span>
         <span className="agents-row-marks">
