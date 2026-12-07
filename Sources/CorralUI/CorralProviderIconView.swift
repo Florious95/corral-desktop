@@ -3,7 +3,8 @@ import AppKit
 @MainActor
 public final class CorralProviderIconView: NSImageView {
     public let provider: String
-    public let isActive: Bool
+    /// Working or blocked draws the mark at full strength; changing it re-tints this view in place.
+    public var isActive: Bool { didSet { if isActive != oldValue { refreshTheme() } } }
 
     public init(provider: String, size: CGFloat = 18, active: Bool = false) {
         let provider = Self.canonicalProvider(provider)
@@ -52,7 +53,7 @@ public final class CorralProviderIconView: NSImageView {
         case "codex", "openai": "codex"
         case "cursor", "cursor-agent": "cursor"
         case "kiro", "kiro_cli", "kiro-cli", "kiro-cli-chat": "kiro_cli"
-        case "pi", "copilot", "grok", "aider", "goose", "opencode": normalized
+        case "pi", "copilot", "grok", "aider", "goose", "opencode", "antigravity": normalized
         default: provider
         }
     }
@@ -69,6 +70,7 @@ public final class CorralProviderIconView: NSImageView {
         case "aider": "Aider"
         case "goose": "Goose"
         case "opencode": "OpenCode"
+        case "antigravity": "Antigravity"
         default: provider
         }
     }
@@ -82,13 +84,14 @@ public final class CorralProviderIconView: NSImageView {
         case "grok": encoded = CorralProviderAssetData.grokPNG
         case "cursor": encoded = CorralProviderAssetData.cursorSVG
         case "pi": encoded = CorralProviderAssetData.piPNG
+        case "antigravity": encoded = CorralProviderAssetData.antigravitySVG
         default: encoded = nil
         }
         return encoded.flatMap { Data(base64Encoded: $0) }
     }
 
     private static func isMonochrome(_ provider: String) -> Bool {
-        ["codex", "openai", "cursor", "pi", "grok"].contains(provider.lowercased())
+        ["codex", "openai", "cursor", "pi", "grok", "antigravity"].contains(provider.lowercased())
     }
 
     private static func fallbackTint(for provider: String, active: Bool) -> NSColor {
