@@ -215,11 +215,15 @@ test('Issue #296: chrome.css consumes paired action tokens and neutral surface t
   assert.match(css, /\.settings-preset-btn\[aria-pressed='true'\]\s*\{[^}]*background:\s*var\(--choice-selected-bg/);
 });
 
-test('Issue #296: sidebar.css inverts monochrome provider icons in dark mode without altering brand icons', async () => {
+test('Issue #296: monochrome provider marks follow the theme text colour, not an invert filter', async () => {
   const css = await readFile(new URL('../src/components/sidebar/sidebar.css', import.meta.url), 'utf8');
+  const providerIconJsx = await readFile(new URL('../src/components/sidebar/ProviderIcon.jsx', import.meta.url), 'utf8');
 
-  // Monochrome filter rule
-  assert.match(css, /\.provider-icon\.is-monochrome\s*\{[^}]*filter:\s*invert\(0?\.88\)/);
+  // The old invert filter would also invert a mask painted in --text, so it must be gone.
+  assert.doesNotMatch(css, /\.provider-icon\.is-monochrome\s*\{[^}]*filter:/);
+  // Dark re-tint now comes from --text itself (Light #3A3835 / Dark #E5E7EB).
+  assert.match(providerIconJsx, /backgroundColor:\s*'var\(--text\)'/);
+  assert.match(providerIconJsx, /maskImage:\s*`url\("\$\{src\}"\)`/);
 });
 
 test('Issue #296: terminal.css keeps split-resizer visual rail centered at 2px', async () => {

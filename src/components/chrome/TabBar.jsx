@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import ProviderIcon from '../sidebar/ProviderIcon.jsx';
-import { XIcon, PlusIcon } from '../../lib/icons.jsx';
+import { XIcon, PlusIcon, TerminalIcon } from '../../lib/icons.jsx';
 import { getLeaves, isBlankTab } from '../../lib/workspaceLayout.js';
 
 const useIsomorphicLayoutEffect =
@@ -39,6 +39,26 @@ function getTabStatus(tab, leaves, agentsByUid, agent) {
 function StatusLamp({ status = 'unknown' }) {
   const norm = status === 'working' ? 'working' : (status === 'idle' ? 'idle' : 'unknown');
   return <span className={`tb-tab-lamp is-${norm}`} aria-label={`状态: ${norm}`} />;
+}
+
+/**
+ * Tab 的 15px Provider 标记（CorralNative PR-9）：Tab working 时满强度，其余为空闲透明度；
+ * 原生规则 working || blocked 在这里等于 working，因为状态闭集没有 blocked（CLIENT-CONTRACT §0.2）。
+ * Tab 没有会话 provider 时显示终端图标。
+ */
+function TabIcon({ agent, status }) {
+  if (!agent?.provider) {
+    return (
+      <span className="tb-tab-icon is-terminal" role="img" aria-label="终端">
+        <TerminalIcon size={15} />
+      </span>
+    );
+  }
+  return (
+    <span className="tb-tab-icon">
+      <ProviderIcon provider={agent.provider} size={15} active={status === 'working'} />
+    </span>
+  );
 }
 
 /**
@@ -254,12 +274,8 @@ export default function TabBar({
                 onContextMenu={(e) => onContextMenu && onContextMenu(e, tab)}
                 onPointerDown={(e) => onPointerDown && onPointerDown(e, tab, title)}
               >
-                {agent?.provider ? (
-                  <ProviderIcon provider={agent.provider} size={15} />
-                ) : (
-                  <span className="tb-tab-initial">{String(title || 'W').slice(0, 1).toUpperCase()}</span>
-                )}
                 <StatusLamp status={finalStatus} />
+                <TabIcon agent={agent} status={finalStatus} />
               </div>
             );
           })}
@@ -336,6 +352,7 @@ export default function TabBar({
               onPointerDown={(e) => onPointerDown && onPointerDown(e, tab, title)}
             >
               <StatusLamp status={finalStatus} />
+              <TabIcon agent={agent} status={finalStatus} />
               {editingTabKey === tabKey ? (
                 <input
                   className="chr-tab-title-input tb-tab-title-input"
