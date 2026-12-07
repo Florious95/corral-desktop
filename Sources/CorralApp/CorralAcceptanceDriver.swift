@@ -73,7 +73,7 @@ final class CorralAcceptanceDriver {
                             reply["error"] = String(describing: error)
                         }
                         try record("completed", fields: ["id": command["id"] ?? "", "ok": reply["ok"] ?? false, "error": reply["error"] ?? NSNull()])
-                        reply["state"] = try snapshot(looks: command["op"] as? String == "looks")
+                        reply["state"] = try snapshot(looks: command["op"] as? String == "looks", marks: command["op"] as? String == "marks")
                         let output = try JSONSerialization.data(withJSONObject: reply, options: [.prettyPrinted, .sortedKeys])
                         try output.write(to: directory.appendingPathComponent("result.json"), options: .atomic)
                     } catch {
@@ -109,7 +109,7 @@ final class CorralAcceptanceDriver {
         let workspace = coordinator.workspaceView
         window.contentView?.layoutSubtreeIfNeeded()
         switch command["op"] as? String {
-        case "state", "looks": break
+        case "state", "looks", "marks": break
         case "resize-window":
             guard let width = command["width"] as? CGFloat, let height = command["height"] as? CGFloat,
                   width > 0, height > 0 else { throw Failure.invalidCommand }
@@ -151,6 +151,10 @@ final class CorralAcceptanceDriver {
             }
         case "new-tab": try click(workspace.tabBar.createButton)
         case "exit-preview": try click(workspace.previewExitButton)
+        case "rename-tab":
+            // What the Tab's inline title editor commits.
+            guard let id = command["tab"] as? String, let uuid = UUID(uuidString: id), let title = command["title"] as? String else { throw Failure.invalidCommand }
+            workspace.tabBar.onRenameTab?(uuid, title)
         case "tab":
             guard let id = command["tab"] as? String, let uuid = UUID(uuidString: id),
                   let index = workspace.tabBar.tabs.firstIndex(where: { $0.id == uuid }) else { throw Failure.invalidCommand }
@@ -707,6 +711,41 @@ final class CorralAcceptanceDriver {
 
     private func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
 
+    /// Every provider mark on screen as it is drawn: where it sits (a Tab, by title, or the Agents list), what it says,
+    /// its opacity and tint, whether it is the circled-letter fallback, the identities of it and its Tab, and its alpha
+    /// mask at 2x (normalised by its own opacity, so idle and working masks compare) with the colour of its solid ink.
+    private func providerMarks(_ workspace: CorralWorkspaceView, in window: NSWindow) -> [[String: Any]] {
+        func hex(_ color: NSColor?) -> String {
+            guard let color = color?.usingColorSpace(.sRGB) else { return "" }
+            return String(format: "%02X%02X%02X", Int((color.redComponent * 255).rounded()), Int((color.greenComponent * 255).rounded()), Int((color.blueComponent * 255).rounded()))
+        }
+        return descendants(workspace).compactMap { $0 as? CorralProviderIconView }.filter { !$0.isHiddenOrHasHiddenAncestor && $0.window === window }.map { icon in
+            let tab = sequence(first: icon as NSView, next: \.superview).first { $0.accessibilityIdentifier() == "corral.tab" }
+            let pixels = Int(icon.bounds.width * 2)
+            var mask: [UInt8] = [], ink: [CGFloat] = [0, 0, 0], solid: CGFloat = 0
+            if pixels > 0, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
+                                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                rep.size = icon.bounds.size
+                icon.cacheDisplay(in: icon.bounds, to: rep)
+                for y in 0..<pixels {
+                    for x in 0..<pixels {
+                        guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { mask.append(0); continue }
+                        let coverage = min(1, color.alphaComponent / max(icon.alphaValue, 0.01))
+                        mask.append(UInt8((coverage * 255).rounded()))
+                        if coverage > 0.99 { ink[0] += color.redComponent; ink[1] += color.greenComponent; ink[2] += color.blueComponent; solid += 1 }
+                    }
+                }
+            }
+            return ["place": tab != nil ? "tab" : icon.isDescendant(of: workspace.sidebar.agentsTable) ? "agents" : "other",
+                    "tab": tab?.accessibilityLabel() ?? "", "provider": icon.provider, "label": icon.accessibilityLabel() ?? "",
+                    "size": [icon.bounds.width, icon.bounds.height], "alpha": icon.alphaValue, "tint": hex(icon.contentTintColor),
+                    "fallback": icon.image?.representations.contains { $0 is NSCustomImageRep } ?? true,
+                    "identity": String(describing: ObjectIdentifier(icon)), "host": tab.map { String(describing: ObjectIdentifier($0)) } ?? "",
+                    "maskSize": pixels, "mask": Data(mask).base64EncodedString(),
+                    "ink": solid > 0 ? hex(NSColor(srgbRed: ink[0] / solid, green: ink[1] / solid, blue: ink[2] / solid, alpha: 1)) : ""] as [String: Any]
+        }
+    }
+
     /// The sidebar's presentation and the state it shows, for comparing a floating sidebar with the docked one.
     private func sidebarChromeSnapshot(_ workspace: CorralWorkspaceView) -> [String: Any] {
         let sidebar = workspace.sidebar
@@ -770,7 +809,7 @@ final class CorralAcceptanceDriver {
         }
     }
 
-    private func snapshot(looks: Bool = false) throws -> [String: Any] {
+    private func snapshot(looks: Bool = false, marks: Bool = false) throws -> [String: Any] {
         guard let window = coordinator.windowController.window else { throw Failure.missingView }
         let workspace = coordinator.workspaceView
         let state = coordinator.workspaceState
@@ -816,6 +855,7 @@ final class CorralAcceptanceDriver {
             "lastDrag": lastDrag,
             "lastPointerEventUptime": lastPointerEventUptime, "lastMouseDownUptime": lastMouseDownDispatchUptime,
             "lastDragOut": lastDragOut, "lastMenu": lastMenu, "lastMenuLive": lastMenuLive,
+            "providerMarks": marks ? providerMarks(workspace, in: window) : [],
             "inputAckSequence": coordinator.lastInputAcknowledgement?.sequence ?? 0,
             "inputAckSucceeded": coordinator.lastInputAcknowledgement?.succeeded ?? false,
             "workspace": try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)),

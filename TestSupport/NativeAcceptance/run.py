@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import traceback
+from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -30,6 +31,52 @@ def wait_for(fn, timeout=20):
             return result
         time.sleep(.05)
     raise AssertionError('Timed out waiting for condition')
+
+
+# Antigravity Variant 2 (antigravity-variant-2.svg): the official path in the viewBox 22.5 22.833 134.334 134.334.
+AGY_PATH = ('M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125'
+            'C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062'
+            'C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z')
+# Titles the accepted corpus classifies for a Codex process: the Antigravity stand-in's activity moves through the
+# real daemon by retitling its pane.
+STAND_IN_TITLES = {'working': '⠋ Codex synthetic-frame-1', 'idle': 'Codex CLI', 'unknown': '⠁ Codex synthetic-unknown'}
+
+
+@lru_cache(maxsize=None)
+def agy_reference(pixels):
+    """The Variant 2 silhouette rasterised here from the spec path, independently of the app: coverage per pixel, rows
+    top to bottom as SVG draws them, 4x4 samples a pixel."""
+    numbers = [float(n) for n in re.findall(r'-?[0-9.]+', AGY_PATH)]
+    scale = pixels / 134.334
+    points = [((numbers[i] - 22.5) * scale, (numbers[i + 1] - 22.833) * scale) for i in range(0, len(numbers), 2)]
+    polygon, current = [points[0]], points[0]
+    for i in range(1, len(points), 3):
+        c1, c2, end = points[i:i + 3]
+        for k in range(1, 33):
+            t = k / 32; u = 1 - t
+            polygon.append(tuple(u ** 3 * current[j] + 3 * u * u * t * c1[j] + 3 * u * t * t * c2[j] + t ** 3 * end[j] for j in (0, 1)))
+        current = end
+    edges = list(zip(polygon, polygon[1:] + polygon[:1]))
+    def inside(x, y):
+        crossings = False
+        for (x1, y1), (x2, y2) in edges:
+            if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1: crossings = not crossings
+        return crossings
+    return [sum(inside(px + (sx + .5) / 4, py + (sy + .5) / 4) for sx in range(4) for sy in range(4)) / 16
+            for py in range(pixels) for px in range(pixels)]
+
+
+def mark_overlap(mark):
+    """How closely a drawn mark matches the Variant 2 reference at the same size: intersection over union of covered
+    pixels, and the mean coverage difference. At 15-18pt the arch's antialiased rim alone keeps the union near 0.9."""
+    drawn, reference = [v / 255 for v in base64.b64decode(mark['mask'])], agy_reference(mark['maskSize'])
+    both = sum(1 for a, b in zip(drawn, reference) if a > .5 and b > .5)
+    either = sum(1 for a, b in zip(drawn, reference) if a > .5 or b > .5)
+    return (both / either if either else 0), sum(abs(a - b) for a, b in zip(drawn, reference)) / len(reference)
+
+
+def near(hex_a, hex_b, tolerance=2):
+    return bool(hex_a and hex_b) and all(abs(int(hex_a[i:i + 2], 16) - int(hex_b[i:i + 2], 16)) <= tolerance for i in (0, 2, 4))
 
 
 class Run:
@@ -97,6 +144,13 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         wrapper.chmod(0o700)
         agent = self.directory / 'codex'
         subprocess.run(['clang', '-D_DARWIN_C_SOURCE', '-Os', str(HERE / 'terminal-fixture.c'), '-o', str(agent)], check=True)
+        binaries = {suffix: agent for suffix in self.suffixes}
+        if self.case == 'provider-icon':
+            # The daemon tells agents apart by the process's own name: the same fixture as Claude and Pi.
+            for suffix, name in (('B', 'claude'), ('C', 'pi')):
+                binaries[suffix] = self.directory / name
+                binaries[suffix].write_bytes(agent.read_bytes())
+                binaries[suffix].chmod(0o700)
         for suffix in self.suffixes:
             session = f'ACCEPT-{suffix}-{self.nonce}'
             if suffix == 'P':
@@ -118,7 +172,7 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
                 self.tmux('set-option', '-t', session, 'status', 'off')
                 continue
             self.tmux('new-session', '-d', '-s', session, '-x', '110', '-y', '32', '-c', str(self.directory),
-                      str(agent), suffix, self.nonce, str(self.directory / f'input-{suffix}.bin'),
+                      str(binaries[suffix]), suffix, self.nonce, str(self.directory / f'input-{suffix}.bin'),
                       ('empty' if suffix == 'F' else 'busy') if self.case == 'many-sessions-stress'
                       else 'busy' if self.case == 'session-liveness' else 'normal')
             self.tmux('set-option', '-t', session, 'status', 'off')
@@ -154,6 +208,10 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         self.daemon_env = env
         proxy_env = dict(env, CORRAL_WEB_PACKAGE=str(self.legacy / 'package.json'),
                          CORRAL_ACCEPTANCE_RUN=str(self.directory), CORRAL_ACCEPTANCE_DAEMON_PORT=str(port))
+        if self.case == 'provider-icon':
+            # The accepted daemon predates Antigravity, so the wire names session D as Runtime1771 does; its PTY,
+            # titles and activity stay the daemon's own.
+            proxy_env['CORRAL_ACCEPTANCE_PROVIDER_OVERRIDES'] = json.dumps({self.refs['D']: 'antigravity'})
         self.start_process(['node', str(HERE / 'wire-proxy.mjs')], proxy_env, 'proxy')
         wait_for(lambda: (self.directory / 'proxy-port').exists())
         proxy_port = int((self.directory / 'proxy-port').read_text())
@@ -1525,6 +1583,101 @@ os.execv('/opt/homebrew/bin/tmux', ['tmux', *args])
         (self.directory / 'sidebar-pick.json').write_text(json.dumps({'lanes': lanes, 'sideBySide': side, 'picks': picks, 'five': five}, indent=2))
         self.write_case_summary()
 
+    def run_provider_icon(self):
+        """Antigravity CLI on the packaged app with real tmux PTYs and the real daemon. The accepted daemon predates
+        Antigravity, so session D is a Codex fixture the wire names "antigravity" as Runtime1771 does; its activity is
+        the daemon's own, moved by retitling its pane. Its Tab (15pt) and Agents row (18pt), in one column and two, in
+        Favorites and in the floating columns, draw the Variant 2 silhouette in the text tint, never the circled-letter
+        fallback. With its Tab left mounted, unknown, working and idle from the daemon and Light and Dark re-tint that
+        same mark in place. Codex, Claude and Pi, named by their processes, keep their own marks."""
+        favorites = '00000000-0000-0000-0000-000000000002'
+        def chrome(state): return state['sidebarChrome']
+        def until(predicate, timeout=30, op='state'): return wait_for(lambda: (lambda s: s if predicate(s) else None)(self.command(op)), timeout)
+        def middle(rect): return [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2]
+        def marks(state, place, provider): return [m for m in state['providerMarks'] if m['place'] == place and m['provider'] == provider]
+        def status(state, sid): return next((r['status'] for r in chrome(state)['agentRows'] if r['id'] == sid), None)
+        def retitle(activity): self.tmux('select-pane', '-t', f'ACCEPT-D-{self.nonce}', '-T', STAND_IN_TITLES[activity])
+        def variant_two(mark, size, context):
+            assert not mark['fallback'] and mark['label'] == 'Antigravity' and mark['size'] == [size, size], (context, {k: v for k, v in mark.items() if k != 'mask'})
+            overlap, difference = mark_overlap(mark)
+            assert overlap >= .85 and difference <= .08, (context, 'not the Variant 2 silhouette', overlap, difference)
+            assert near(mark['ink'], mark['tint']), (context, 'the ink is not the tint', mark['ink'], mark['tint'])
+            return round(overlap, 3)
+        agy, ids = self.session_id('D'), {s: self.session_id(s) for s in 'ABCD'}
+        retitle('unknown')
+        self.command('preferences', theme='light', sidebarLayout='singleColumn')
+        self.command('sidebar', session=agy, count=2)
+        until(lambda s: any(t.get('activeUid') == agy for t in s['workspace']['tabs'] if t['id'] == s['workspace']['activeTabId']))
+        listing = [x for e in self.wire() if e.get('type') == 'listing' for w in e['payload'].get('workspaces', []) for x in w.get('sessions', [])]
+        providers = {x['ref']: x['provider'] for x in listing}
+        assert [providers.get(self.refs[s]) for s in 'ABCD'] == ['codex', 'claude_code', 'pi', 'antigravity'], ('the daemon named them otherwise', providers)
+        assert any(self.refs['D'] in e.get('relabeled', []) for e in self.wire()), 'the wire did not name D'
+        state = until(lambda s: status(s, agy) == 'unknown' and marks(s, 'tab', 'antigravity') and marks(s, 'agents', 'antigravity'), op='marks')
+        evidence = {'overlap': {}, 'others': {}}
+        tab_mark = marks(state, 'tab', 'antigravity')[0]
+        evidence['overlap']['tab'] = variant_two(tab_mark, 15, 'Tab')
+        assert tab_mark['tint'] == '3A3835' and abs(tab_mark['alpha'] - .4) < .01, ('unknown Light Tab mark', tab_mark['tint'], tab_mark['alpha'])
+        evidence['overlap']['agents/singleColumn'] = variant_two(marks(state, 'agents', 'antigravity')[0], 18, 'Agents row')
+        for provider in ('codex', 'claude_code', 'pi'):
+            mark = next(iter(marks(state, 'agents', provider)), None)
+            assert mark and not mark['fallback'] and mark_overlap(mark)[0] < .6, (provider, mark and {k: v for k, v in mark.items() if k != 'mask'}, mark and mark_overlap(mark))
+            evidence['others'][provider] = {'label': mark['label'], 'tint': mark['tint'], 'alpha': mark['alpha'], 'overlap': round(mark_overlap(mark)[0], 3),
+                                            'mask': hashlib.sha256(base64.b64decode(mark['mask'])).hexdigest()}
+        print(f'PASS provider-icon slots: Tab 15pt and Agents row 18pt draw Variant 2 (overlap {evidence["overlap"]}), '
+              f'codex/claude/pi keep their own marks', flush=True)
+
+        # Two columns, Favorites, and the floating columns all mount the same 18pt mark.
+        self.command('row-action', session=agy, title='收藏')
+        until(lambda s: next(r['favorite'] for r in chrome(s)['agentRows'] if r['id'] == agy))
+        for layout, listed, floating in (('twoColumn', None, False), ('singleColumn', favorites, False), ('twoColumn', favorites, True)):
+            label = f'{layout}/{"Favorites" if listed else "Space"}/{"floating" if floating else "docked"}'
+            self.command('preferences', sidebarLayout=layout)
+            if listed: self.command('row-action', space=listed)
+            if floating:
+                self.command('click-ax', identifier='corral.sidebar.toggle', native=True)
+                state = until(lambda s: chrome(s)['collapsed'])
+                expand = next(c for c in chrome(state)['controls'] if c['id'] == 'corral.sidebar.expand')
+                self.command('pointer', path=[[*middle(expand['frame']), 400]])
+                until(lambda s: chrome(s)['floating'], 3)
+            state = until(lambda s: marks(s, 'agents', 'antigravity') and chrome(s)['twoColumn'] == (layout == 'twoColumn') and chrome(s)['floating'] == floating, op='marks')
+            evidence['overlap'][label] = variant_two(marks(state, 'agents', 'antigravity')[0], 18, label)
+            if floating:
+                self.command('click-ax', identifier='corral.sidebar.expand', native=True)
+                until(lambda s: not chrome(s)['collapsed'] and not chrome(s)['floating'])
+        self.command('preferences', sidebarLayout='singleColumn')
+        self.command('row-action', space='00000000-0000-0000-0000-000000000001')
+        until(lambda s: any(r['id'] == agy for r in chrome(s)['agentRows']))
+        print(f'PASS provider-icon lists: two columns, Favorites and the floating columns draw Variant 2 {evidence["overlap"]}', flush=True)
+
+        # The mounted Tab follows the session's activity and the theme in place. Its title is the session's, which the
+        # corpus titles also rename (and a new title rebuilds a Tab by design), so it takes a title of its own first.
+        tab = self.command('state')['workspace']['activeTabId']
+        self.command('rename-tab', tab=tab, title='Antigravity probe')
+        state = until(lambda s: (lambda m: m and m[0]['tab'] == 'Antigravity probe')(marks(s, 'tab', 'antigravity')), op='marks')
+        mark = marks(state, 'tab', 'antigravity')[0]
+        identity, host, steps = mark['identity'], mark['host'], []
+        def step(activity, theme, tint, alpha):
+            if activity: retitle(activity)
+            if theme: self.command('preferences', theme=theme)
+            state = until(lambda s: (lambda m: m and m[0]['tint'] == tint and abs(m[0]['alpha'] - alpha) < .01)(marks(s, 'tab', 'antigravity')), op='marks')
+            mark = marks(state, 'tab', 'antigravity')[0]
+            assert (mark['identity'], mark['host']) == (identity, host), ('the Tab or its mark was rebuilt', activity, theme)
+            # Idle after work reads as done (finished) in the list; both are inactive.
+            assert activity is None or status(state, agy) in ({activity, 'done'} if activity == 'idle' else {activity}), ('the row did not follow', status(state, agy))
+            variant_two(mark, 15, f'{activity}/{theme}')
+            steps.append({'activity': activity, 'theme': theme, 'tint': mark['tint'], 'alpha': round(mark['alpha'], 2)})
+        step('working', None, '3A3835', 1)
+        step('idle', None, '3A3835', .4)
+        step('working', None, '3A3835', 1)
+        step(None, 'dark', 'E5E7EB', 1)
+        step('idle', None, 'E5E7EB', .65)
+        step(None, 'light', '3A3835', .4)
+        step('working', None, '3A3835', 1)
+        evidence['steps'] = steps
+        print(f'PASS provider-icon live Tab: one mounted Tab and mark followed working/idle and Light/Dark in place {steps}', flush=True)
+        (self.directory / 'provider-icon.json').write_text(json.dumps(evidence, indent=2))
+        self.write_case_summary()
+
     def write_case_summary(self):
         (self.directory/'summary.json').write_text(json.dumps({'status':'PASS_APP_LOCAL', 'case':self.case,
             'identity':self.identity, 'commands':len(self.receipts)},ensure_ascii=False,indent=2))
@@ -1596,7 +1749,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--legacy-root', type=Path, required=True)
     parser.add_argument('--smoke', action='store_true')
-    parser.add_argument('--case', choices=['parity','many-sessions','many-sessions-stress','window-resize','sidebar-hover','sidebar-occupancy','sidebar-pick','session-liveness','mouse-drag-backlog','pi-scrollbar-drag','mobile-shared-anchor','mobile-resize-repro'], default='parity')
+    parser.add_argument('--case', choices=['parity','many-sessions','many-sessions-stress','window-resize','sidebar-hover','sidebar-occupancy','sidebar-pick','provider-icon','session-liveness','mouse-drag-backlog','pi-scrollbar-drag','mobile-shared-anchor','mobile-resize-repro'], default='parity')
     parser.add_argument('--no-resize', action='store_true')
     parser.add_argument('--server-binary', type=Path)
     parser.add_argument('--pi-session', type=Path, help='Pi transcript copied privately for pi-scrollbar-drag')
@@ -1614,6 +1767,7 @@ def main():
         elif args.case == 'sidebar-hover': run.run_sidebar_hover()
         elif args.case == 'sidebar-occupancy': run.run_sidebar_occupancy()
         elif args.case == 'sidebar-pick': run.run_sidebar_pick()
+        elif args.case == 'provider-icon': run.run_provider_icon()
         elif args.case == 'mouse-drag-backlog': run.run_mouse_drag_backlog()
         elif args.case == 'pi-scrollbar-drag': run.run_pi_scrollbar_drag()
         elif args.case == 'mobile-shared-anchor': run.run_mobile_shared_anchor()

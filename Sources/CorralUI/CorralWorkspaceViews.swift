@@ -346,8 +346,8 @@ public final class CorralTabBarView: NSView {
         activeCapsule.layer?.borderColor = CorralAestheticTokens.tabActiveBorder.cgColor
         expandSidebarButton.refreshTheme()
         createButton.contentTintColor = CorralAestheticTokens.icon
-        renderedItems.removeAll()
-        setTabs(tabs, selectedTabID: selectedTabID)
+        // In place: a Tab keeps its view, and with it its provider mark, across Light and Dark.
+        renderedItems.values.forEach { $0.view.refreshTheme() }
     }
     public func rename(_ tabID: UUID) {
         (itemsStack.arrangedSubviews.first { ($0 as? CorralTabItemView)?.tab.id == tabID } as? CorralTabItemView)?.beginRename()
@@ -704,6 +704,16 @@ private final class CorralTabItemView: NSView, NSTextFieldDelegate {
     func updateStatus() {
         guard status.status != tab.status else { return }
         status.status = tab.status
+        (providerIconView as? CorralProviderIconView)?.isActive = tab.status == .working || tab.status == .blocked
+    }
+
+    func refreshTheme() {
+        status.refreshTheme()
+        if let provider = providerIconView as? CorralProviderIconView { provider.refreshTheme() } else { providerIconView?.contentTintColor = CorralAestheticTokens.textMuted }
+        closeButton.image = CorralLegacyIcon.image(.close, size: 10, tint: CorralAestheticTokens.textMuted)
+        closeButton.contentTintColor = CorralAestheticTokens.textMuted
+        editField?.textColor = CorralAestheticTokens.text
+        updateSelectionAppearance()
     }
 
     func setSelected(_ selected: Bool) {
