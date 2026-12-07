@@ -1,10 +1,10 @@
 {
-  "coreCommit": "b7c2f24d4a0a03864b4bc498c54ed704663c58e8",
-  "coreTree": "c6ae681a76173c927ae794fb2a96b0d0a2d9600c",
-  "coreSHA256": "ab36ccf8dc255017258de65db01de8c011a300fcc61752dcbeba444a0996efed",
+  "coreCommit": "eb28663d84d5157d35bb59f9872e911baaf6bd1e",
+  "coreTree": "1a8e6e8f55e6568a8b944e7094bfc02a8241b6ed",
+  "coreSHA256": "bedc95cb0b54c8e7aaa8a99df751827dd68c13a706e0dfdaa75359a12163ec4b",
   "coreManifestPath": "server/internal/nodeprobe/accepted-source.json",
   "windowsCommit": "7cb91b05d5b894ca18fc0e14e7adfff05fe10a58",
   "platform": "darwin/arm64",
-  "nodeprobeSHA256": "4c2cd0cd420c9e78e82980cbab5d03957d73a8e4745e596de84860d48066f934",
+  "nodeprobeSHA256": "c04c727c6e2afd0b47e5e288dc89915b1e1a1bde3a8ad5ccf6e0b7d0a2e6568f",
   "piExtensionSHA256": "c28855ea4ac6f411044fb9a8066c2e5c3e5580197c1ae412e88d23d07467b714"
 }
