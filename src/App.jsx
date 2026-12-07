@@ -525,38 +525,22 @@ export default function App({ seedDevices } = {}) {
   }, [devices]);
 
   const anyDeviceOnline = devices.some((d) => d.state === 'ready');
+  const localWslOnline = devices.some((d) => d.state === 'ready' && isLocalUrl(d.url));
 
   /* ——— Windows WSL 2 自动环境自检与连接自愈状态机 ——— */
   const [wslState, setWslState] = useState('idle'); // 'idle' | 'checking' | 'installing' | 'starting' | 'unready' | 'error'
   const [wslEnvStatus, setWslEnvStatus] = useState(null);
   const [wslError, setWslError] = useState('');
-  const wslHealedRef = useRef(false);
+  const previousWslOnline = useRef(null);
   const wslStartPromiseRef = useRef(null);
 
   const syncLocalTokenAndConnect = useCallback(async () => {
-    const localDevice = dm.devices.find((d) => isLocalUrl(d.url));
-    const localId = localDevice?.id || 'local';
-    const hasToken = typeof dm.hasDeviceToken === 'function'
-      ? dm.hasDeviceToken(localId)
-      : Boolean(dm._devices?.find((d) => d.id === localId)?.token);
-    if (!hasToken) {
-      const token = await nativeCapabilities.wsl.readServiceToken();
-      if (token) {
-        dm.updateDevice('local', { token });
-        if (typeof dm.connect === 'function') {
-          dm.connect('local');
-        } else {
-          dm.connectAll();
-        }
-        return true;
-      }
-      return false;
+    const token = await nativeCapabilities.wsl.readServiceToken();
+    if (!token) return false;
+    if (dm.getDeviceToken('local') !== token) {
+      dm.updateDevice('local', { token });
     }
-    if (typeof dm.connect === 'function') {
-      dm.connect('local');
-    } else {
-      dm.connectAll();
-    }
+    dm.connect('local');
     return true;
   }, [dm]);
 
@@ -614,17 +598,16 @@ export default function App({ seedDevices } = {}) {
     const isWin = nativeCapabilities.platform === 'windows';
     if (!isWin) return;
 
-    if (anyDeviceOnline) {
-      setWslState('idle');
-      wslHealedRef.current = false;
-      return;
-    }
-
-    if (!wslHealedRef.current && wslState === 'idle') {
-      wslHealedRef.current = true;
+    const previous = previousWslOnline.current;
+    previousWslOnline.current = localWslOnline;
+    // Even a healthy connection can point to the previous bundled daemon.
+    // First launch checks the installed resources; only a local disconnect retriggers it.
+    if (previous === null || (previous && !localWslOnline)) {
       checkAndHealWsl();
+    } else if (localWslOnline) {
+      setWslState('idle');
     }
-  }, [anyDeviceOnline, checkAndHealWsl, wslState]);
+  }, [checkAndHealWsl, localWslOnline]);
 
   // Issue #234: 客户端显式捕获端口冲突、502、或连接错误，严禁无限挂起在“正在唤醒”中
   useEffect(() => {

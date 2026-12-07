@@ -16,11 +16,10 @@ const AGENTMIRRORD_RESOURCE: &str = "resources/agentmirrord-linux-amd64";
 #[cfg(windows)]
 const NODEPROBE_RESOURCE: &str = "resources/nodeprobe-linux-amd64";
 #[cfg(any(windows, test))]
-const NODEPROBE_SHA256: &str = "61d6dd99e7d7135e20b885b00724fb1359c1643c634857702239a092faa4e958";
+const NODEPROBE_SHA256: &str = "feaf2583e10fdd19cdd0ac7eb6d8668721b862648fdc4072f87dba640ce79a7d";
 const AGENTMIRRORD_NAME: &str = "agentmirrord";
-// Force same-semver installations to replace the daemon with the reconciled
-// Pi capability; the older +whoami-v1 marker accepted a different extension.
-const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+pi-c28855ea-v1");
+// Bump the resource revision even for same-semver runtime-only upgrades.
+const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-eb28663d-v1");
 #[cfg(windows)]
 const SERVICE_READY_PORT: u16 = 9900;
 #[cfg(any(windows, test))]
@@ -39,7 +38,7 @@ async fn on_wsl_worker<T: Send + 'static>(
         .map_err(|_| "wsl_task_failed".to_string())?
 }
 
-/// Snapshot of the WSL 2 environment used by the local AgentMirror daemon.
+/// Snapshot of the WSL 2 environment used by the local Corral daemon.
 #[derive(Debug, Default, Serialize, PartialEq, Eq)]
 pub struct WslEnvironmentStatus {
     pub wsl_installed: bool,
@@ -248,9 +247,6 @@ nodeprobe_dst="$HOME/.local/bin/nodeprobe"
 version_file="$dst.version"
 providers="$HOME/tools/nodeprobe/fixtures/providers.tsv"
 titles="$HOME/tools/nodeprobe/fixtures/titles.tsv"
-# Keep the compatibility plugin path and the canonical Pi extension path.
-probe_dir="$HOME/.pi/agent/plugins/agentmirror-probe"
-probe="$probe_dir/index.js"
 extensions_dir="$HOME/.pi/agent/extensions"
 extension="$extensions_dir/nodeprobe-pi-activity.js"
 if test -x "$dst" \
@@ -260,72 +256,57 @@ if test -x "$dst" \
     && test "$(sha256sum "$nodeprobe_dst" | awk '{{print $1}}')" = "{NODEPROBE_SHA256}" \
     && test -s "$providers" \
     && test -s "$titles" \
-    && test -f "$probe" \
-    && test -f "$extension" \
-    && test ! -e "$extensions_dir/agentmirror-probe.js"; then
+    && test -s "$extension"; then
     exit 0
 fi
-stop_service() {{
-    name="$1"
-    if ! pgrep -x "$name" >/dev/null 2>&1; then
-        return 0
-    fi
-    pkill -TERM -x "$name" 2>/dev/null || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        if ! pgrep -x "$name" >/dev/null 2>&1; then
-            return 0
+# Reject a mismatched package before stopping any running service.
+test "$(sha256sum "$nodeprobe_src" | awk '{{print $1}}')" = "{NODEPROBE_SHA256}"
+# Only stop the daemon installed at this user's managed executable path.
+managed_pids() {{
+    for pid in $(pgrep -u "$(id -u)" -x {AGENTMIRRORD_NAME} 2>/dev/null || true); do
+        if test "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" = "$dst"; then
+            printf '%s\n' "$pid"
         fi
-        sleep 0.1
     done
-    pkill -KILL -x "$name" 2>/dev/null || true
-    ! pgrep -x "$name" >/dev/null 2>&1
 }}
-# Stop both generations before replacing the executable. The legacy name can
-# otherwise keep port 9900 occupied when the new daemon is started.
-stop_service agentmirrord
-stop_service corral-core
-mkdir -p "$(dirname "$dst")" "$(dirname "$providers")" "$probe_dir" "$extensions_dir"
-chmod 0755 "$HOME/.pi" "$HOME/.pi/agent" "$HOME/.pi/agent/plugins" "$probe_dir" "$extensions_dir"
+for pid in $(managed_pids); do kill -TERM "$pid" 2>/dev/null || true; done
+tries=0
+while test -n "$(managed_pids)"; do
+    tries=$((tries + 1))
+    test "$tries" -lt 100
+    sleep 0.1
+done
+mkdir -p "$(dirname "$dst")" "$(dirname "$providers")" "$extensions_dir"
 service_tmp="$dst.tmp.$$"
 nodeprobe_tmp="$nodeprobe_dst.tmp.$$"
 providers_tmp="$providers.tmp.$$"
 titles_tmp="$titles.tmp.$$"
-probe_tmp="$probe.tmp.$$"
 extension_tmp="$extension.tmp.$$"
 version_tmp="$version_file.tmp.$$"
-trap 'rm -f "$service_tmp" "$nodeprobe_tmp" "$providers_tmp" "$titles_tmp" "$probe_tmp" "$extension_tmp" "$version_tmp"' EXIT
+trap 'rm -f "$service_tmp" "$nodeprobe_tmp" "$providers_tmp" "$titles_tmp" "$extension_tmp" "$version_tmp"' EXIT
+rm -f -- "$version_file"
 install -m 0755 -- "$src" "$service_tmp"
 mv -f -- "$service_tmp" "$dst"
 install -m 0755 -- "$nodeprobe_src" "$nodeprobe_tmp"
 mv -f -- "$nodeprobe_tmp" "$nodeprobe_dst"
-printf '%s\n' "{AGENTMIRRORD_VERSION}" > "$version_tmp"
-chmod 0600 "$version_tmp"
-mv -f -- "$version_tmp" "$version_file"
 umask 077
 printf '%s' {providers} | tr -d '\r' > "$providers_tmp"
 mv -f -- "$providers_tmp" "$providers"
 printf '%s' {titles} | tr -d '\r' > "$titles_tmp"
 mv -f -- "$titles_tmp" "$titles"
-printf '%s' {probe_base64} | base64 -d > "$probe_tmp"
-test -s "$probe_tmp"
-chmod 0644 "$probe_tmp"
-mv -f -- "$probe_tmp" "$probe"
 printf '%s' {probe_base64} | base64 -d > "$extension_tmp"
 test -s "$extension_tmp"
 chmod 0644 "$extension_tmp"
 mv -f -- "$extension_tmp" "$extension"
-# Remove the pre-#212 misnamed extension so Pi cannot load two copies.
-rm -f -- "$extensions_dir/agentmirror-probe.js"
 test -x "$dst"
 test -x "$nodeprobe_dst"
 test -s "$providers"
 test -s "$titles"
-test -d "$probe_dir"
-test "$(stat -c '%a' "$probe_dir")" = 755
-test -f "$probe"
-test "$(stat -c '%a' "$probe")" = 644
-test -f "$extension"
-test "$(stat -c '%a' "$extension")" = 644
+test -s "$extension"
+# Publish the revision last so interrupted installs are retried on next launch.
+printf '%s\n' "{AGENTMIRRORD_VERSION}" > "$version_tmp"
+chmod 0600 "$version_tmp"
+mv -f -- "$version_tmp" "$version_file"
 "#,
         providers = shell_single_quote(PROVIDERS_TSV),
         titles = shell_single_quote(TITLES_TSV),
@@ -365,19 +346,20 @@ fn base64_encode(value: &[u8]) -> String {
 
 #[cfg(windows)]
 fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
+    const RESOURCE_UNAVAILABLE: &str = "wsl_service_resource_unavailable";
     let resource = app
         .path()
         .resolve(AGENTMIRRORD_RESOURCE, BaseDirectory::Resource)
-        .map_err(|_| "agentmirrord_resource_unavailable".to_string())?;
+        .map_err(|_| RESOURCE_UNAVAILABLE.to_string())?;
     let nodeprobe_resource = app
         .path()
         .resolve(NODEPROBE_RESOURCE, BaseDirectory::Resource)
-        .map_err(|_| "nodeprobe_resource_unavailable".to_string())?;
+        .map_err(|_| RESOURCE_UNAVAILABLE.to_string())?;
     if !resource_is_usable(&resource) {
-        return Err("agentmirrord_resource_unavailable".to_string());
+        return Err(RESOURCE_UNAVAILABLE.to_string());
     }
     if !resource_is_usable(&nodeprobe_resource) {
-        return Err("nodeprobe_resource_unavailable".to_string());
+        return Err(RESOURCE_UNAVAILABLE.to_string());
     }
 
     let list_output = run_wsl(&["-l", "-v"])?;
@@ -388,15 +370,15 @@ fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
         .ok_or_else(|| "ubuntu_not_installed".to_string())?;
     let windows_path = resource
         .to_str()
-        .ok_or_else(|| "agentmirrord_resource_unavailable".to_string())?;
+        .ok_or_else(|| RESOURCE_UNAVAILABLE.to_string())?;
     let linux_path_output = run_wsl(&["-d", &ubuntu.name, "-e", "wslpath", "-u", windows_path])?;
-    let linux_path = wsl_stdout(linux_path_output, "agentmirrord_resource_unavailable")?;
+    let linux_path = wsl_stdout(linux_path_output, RESOURCE_UNAVAILABLE)?;
     if !linux_path.starts_with('/') || linux_path.contains("\n") {
-        return Err("agentmirrord_resource_unavailable".to_string());
+        return Err(RESOURCE_UNAVAILABLE.to_string());
     }
     let nodeprobe_windows_path = nodeprobe_resource
         .to_str()
-        .ok_or_else(|| "nodeprobe_resource_unavailable".to_string())?;
+        .ok_or_else(|| RESOURCE_UNAVAILABLE.to_string())?;
     let nodeprobe_path_output = run_wsl(&[
         "-d",
         &ubuntu.name,
@@ -406,9 +388,9 @@ fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
         nodeprobe_windows_path,
     ])?;
     let nodeprobe_linux_path =
-        wsl_stdout(nodeprobe_path_output, "nodeprobe_resource_unavailable")?;
+        wsl_stdout(nodeprobe_path_output, RESOURCE_UNAVAILABLE)?;
     if !nodeprobe_linux_path.starts_with('/') || nodeprobe_linux_path.contains("\n") {
-        return Err("nodeprobe_resource_unavailable".to_string());
+        return Err(RESOURCE_UNAVAILABLE.to_string());
     }
 
     let script = install_script();
@@ -419,57 +401,27 @@ fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
         "sh",
         "-c",
         &script,
-        "agentmirrord-install",
+        "corral-wsl-install",
         &linux_path,
         &nodeprobe_linux_path,
     ])?;
     if !output.status.success() {
-        return Err("agentmirrord_install_failed".to_string());
+        return Err("wsl_service_install_failed".to_string());
     }
 
-    let verify_script = format!(
-        "test -x \"$HOME/.local/bin/agentmirrord\" && test -x \"$HOME/.local/bin/nodeprobe\" && test \"$(sha256sum \"$HOME/.local/bin/nodeprobe\" | awk '{{print $1}}')\" = \"{NODEPROBE_SHA256}\" && test \"$(cat \"$HOME/.local/bin/agentmirrord.version\" 2>/dev/null)\" = \"{AGENTMIRRORD_VERSION}\" && test -s \"$HOME/tools/nodeprobe/fixtures/providers.tsv\" && test -f \"$HOME/tools/nodeprobe/fixtures/titles.tsv\""
-    );
-    let verify = run_wsl(&[
-        "-d",
-        &ubuntu.name,
-        "-e",
-        "sh",
-        "-lc",
-        &verify_script,
-    ])?;
-    if verify.status.success() {
+    if bundled_service_current(&ubuntu.name) {
         Ok(())
     } else {
-        Err("agentmirrord_install_verification_failed".to_string())
+        Err("wsl_service_install_verification_failed".to_string())
     }
-}
-
-#[cfg(any(windows, test))]
-fn service_probe_command(service: &str) -> Option<&'static str> {
-    match service {
-        "agentmirrord" => Some("command -v agentmirrord >/dev/null"),
-        "corral-core" => Some("command -v corral-core >/dev/null"),
-        _ => None,
-    }
-}
-
-#[cfg(windows)]
-fn service_command_installed(distribution: &str, service: &str) -> bool {
-    let Some(probe) = service_probe_command(service) else {
-        return false;
-    };
-    run_wsl(&["-d", distribution, "-e", "sh", "-lc", probe])
-        .map(|output| output.status.success())
-        .unwrap_or(false)
 }
 
 #[cfg(windows)]
 fn bundled_service_current(distribution: &str) -> bool {
-    let probe = format!(
-        "test -x \"$HOME/.local/bin/{AGENTMIRRORD_NAME}\" && test -x \"$HOME/.local/bin/nodeprobe\" && test \"$(sha256sum \"$HOME/.local/bin/nodeprobe\" | awk '{{print $1}}')\" = \"{NODEPROBE_SHA256}\" && test \"$(cat \"$HOME/.local/bin/{AGENTMIRRORD_NAME}.version\" 2>/dev/null)\" = \"{AGENTMIRRORD_VERSION}\""
+    let verify_script = format!(
+        "test -x \"$HOME/.local/bin/{AGENTMIRRORD_NAME}\" && test -x \"$HOME/.local/bin/nodeprobe\" && test \"$(sha256sum \"$HOME/.local/bin/nodeprobe\" | awk '{{print $1}}')\" = \"{NODEPROBE_SHA256}\" && test \"$(cat \"$HOME/.local/bin/{AGENTMIRRORD_NAME}.version\" 2>/dev/null)\" = \"{AGENTMIRRORD_VERSION}\" && test -s \"$HOME/tools/nodeprobe/fixtures/providers.tsv\" && test -s \"$HOME/tools/nodeprobe/fixtures/titles.tsv\" && test -s \"$HOME/.pi/agent/extensions/nodeprobe-pi-activity.js\""
     );
-    run_wsl(&["-d", distribution, "-e", "sh", "-lc", &probe])
+    run_wsl(&["-d", distribution, "-e", "sh", "-c", &verify_script])
         .map(|output| output.status.success())
         .unwrap_or(false)
 }
@@ -514,20 +466,9 @@ fn check_windows_environment() -> Result<WslEnvironmentStatus, String> {
     let tmux_installed = run_wsl(&["-d", &ubuntu.name, "-e", "which", "tmux"])
         .map(|output| output.status.success())
         .unwrap_or(false);
-    // Only the bundled daemon satisfies the app contract. A legacy
-    // corral-core binary is intentionally treated as missing so the next
-    // startup installs agentmirrord instead of falling back into restart loops.
+    // Only the bundled runtime satisfies the app contract.
     let service_installed = bundled_service_current(&ubuntu.name);
-    let service_running = run_wsl(&[
-        "-d",
-        &ubuntu.name,
-        "-e",
-        "sh",
-        "-lc",
-        "pgrep -x agentmirrord >/dev/null || pgrep -x corral-core >/dev/null",
-    ])
-    .map(|output| output.status.success())
-    .unwrap_or(false);
+    let service_running = service_process_ready(&ubuntu.name);
     let wsl_ip = run_wsl(&["-d", &ubuntu.name, "-e", "hostname", "-I"])
         .ok()
         .and_then(|output| first_ip(&output.stdout));
@@ -582,117 +523,34 @@ fn check_wsl_environment_blocking() -> Result<WslEnvironmentStatus, String> {
     }
 }
 
-/// Read the persisted local daemon token without exposing it to logs or errors.
-#[cfg(any(windows, test))]
-const RUNNING_SERVICE_TOKEN_SCRIPT: &str = r#"set -eu
-for name in agentmirrord corral-core; do
-    for pid in $(pgrep -x "$name" 2>/dev/null || true); do
-        test -r "/proc/$pid/environ" || continue
-        token=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^AGENTMIRROR_TOKEN=//p' | head -c 257)
-        test -n "$token" || continue
-        printf '%s' "$token"
-        exit 0
-    done
-done
-exit 1
-"#;
-
-#[cfg(any(windows, test))]
-const SYSTEM_ENV_TOKEN_SCRIPT: &str = r#"set -eu
-for path in /etc/agentmirror/*.env; do
-    test -f "$path" || continue
-    while IFS= read -r line; do
-        case "$line" in
-            AGENTMIRROR_TOKEN=*) printf '%s' "${line#AGENTMIRROR_TOKEN=}"; exit 0 ;;
-            export\ AGENTMIRROR_TOKEN=*) printf '%s' "${line#export AGENTMIRROR_TOKEN=}"; exit 0 ;;
-        esac
-    done < "$path"
-done
-exit 1
-"#;
-
-#[cfg(windows)]
-fn run_wsl_as_root(distribution: &str, script: &str) -> Result<std::process::Output, String> {
-    // WSL's configured default user is not guaranteed to own the daemon's
-    // 0600 token file. Read inside the distro as root and return only the
-    // bounded token bytes to the caller.
-    run_wsl(&["-d", distribution, "-u", "root", "-e", "sh", "-lc", script])
-}
-
-#[cfg(windows)]
-fn read_token_from_wsl_script(distribution: &str, script: &str) -> Option<String> {
-    run_wsl_as_root(distribution, script)
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| normalize_service_token(&output.stdout).ok())
-}
-
+/// Read the managed Corral token from the same WSL user that starts the daemon.
 #[tauri::command]
-pub async fn read_wsl_service_token() -> Result<String, String> {
-    on_wsl_worker(read_wsl_service_token_blocking).await
+pub async fn get_wsl_pairing_token() -> Result<String, String> {
+    on_wsl_worker(read_pairing_token).await
 }
 
-fn read_wsl_service_token_blocking() -> Result<String, String> {
+fn read_pairing_token() -> Result<String, String> {
     #[cfg(windows)]
     {
-        let list_output = match run_wsl(&["-l", "-v"]) {
-            Ok(output) if output.status.success() => output,
-            Ok(_) => return Err("ubuntu_not_installed".to_string()),
-            Err(_) => return Err("wsl_unavailable".to_string()),
-        };
-        let Some(ubuntu) = find_ubuntu_distribution(&list_output.stdout) else {
-            return Err("ubuntu_not_installed".to_string());
-        };
+        let output = run_wsl(&["-l", "-v"]).map_err(|_| "wsl_unavailable".to_string())?;
+        let ubuntu = find_ubuntu_distribution(&output.stdout)
+            .filter(|_| output.status.success())
+            .ok_or_else(|| "ubuntu_not_installed".to_string())?;
         if !ubuntu.running {
             return Err("ubuntu_not_running".to_string());
         }
-
-        // Prefer the token from a running daemon: legacy systemd units may
-        // source AGENTMIRROR_TOKEN from a root-owned env file without writing
-        // the client token path. The script only returns that exact variable,
-        // bounded to 257 bytes and never logs it.
-        if let Some(token) = read_token_from_wsl_script(&ubuntu.name, RUNNING_SERVICE_TOKEN_SCRIPT)
-        {
-            return Ok(token);
-        }
-
-        // The normal client-owned token file remains the next source.
-        let token_file = run_wsl_as_root(&ubuntu.name, TOKEN_READ_SCRIPT)
-            .map_err(|_| "token_file_unavailable".to_string())?;
-        if token_file.status.success() {
-            if let Ok(token) = normalize_service_token(&token_file.stdout) {
-                return Ok(token);
-            }
-        }
-
-        // Last-resort compatibility for an existing systemd installation.
-        if let Some(token) = read_token_from_wsl_script(&ubuntu.name, SYSTEM_ENV_TOKEN_SCRIPT) {
-            return Ok(token);
-        }
-        Err("token_file_not_found".to_string())
+        read_wsl_service_token_for_start(&ubuntu.name)?
+            .ok_or_else(|| "token_file_not_found".to_string())
     }
-
     #[cfg(not(windows))]
     {
         Err("unsupported_platform: WSL2 is available on Windows only".to_string())
     }
 }
 
-/// Compatibility command name used by fresh-install Windows bundles.
-/// Keep the original command registered too because older desktop bundles
-/// invoke `read_wsl_service_token`.
-#[tauri::command]
-pub async fn get_wsl_pairing_token() -> Result<String, String> {
-    read_wsl_service_token().await
-}
-
 #[cfg(any(windows, test))]
 fn service_binary(command: Option<&str>) -> Option<&'static str> {
-    match command.unwrap_or("agentmirrord") {
-        "agentmirrord" => Some("agentmirrord"),
-        "corral-core" => Some("corral-core"),
-        _ => None,
-    }
+    (command.unwrap_or(AGENTMIRRORD_NAME) == AGENTMIRRORD_NAME).then_some(AGENTMIRRORD_NAME)
 }
 
 #[cfg(any(windows, test))]
@@ -718,7 +576,14 @@ fn generate_service_token() -> Result<String, String> {
 }
 
 #[cfg(any(windows, test))]
-const SERVICE_START_SCRIPT: &str = "export NODEPROBE_FIXTURES=\"$HOME/tools/nodeprobe/fixtures/titles.tsv\" NODEPROBE_PROVIDERS=\"$HOME/tools/nodeprobe/fixtures/providers.tsv\" AGENTMIRROR_NODEPROBE_PI_EXTENSION=\"$HOME/.pi/agent/extensions/nodeprobe-pi-activity.js\"; test -s \"$NODEPROBE_FIXTURES\" && test -s \"$NODEPROBE_PROVIDERS\" && test -s \"$AGENTMIRROR_NODEPROBE_PI_EXTENSION\"; exec env -u AGENTMIRROR_TOKEN \"$1\" -listen 127.0.0.1:9900 -token \"$2\"";
+const SERVICE_START_SCRIPT: &str = r#"set -e
+export NODEPROBE_FIXTURES="$HOME/tools/nodeprobe/fixtures/titles.tsv" NODEPROBE_PROVIDERS="$HOME/tools/nodeprobe/fixtures/providers.tsv" AGENTMIRROR_NODEPROBE_PI_EXTENSION="$HOME/.pi/agent/extensions/nodeprobe-pi-activity.js"
+test -s "$NODEPROBE_FIXTURES"
+test -s "$NODEPROBE_PROVIDERS"
+test -s "$AGENTMIRROR_NODEPROBE_PI_EXTENSION"
+export AGENTMIRROR_NODEPROBE_BIN="$HOME/.local/bin/nodeprobe"
+exec env -u AGENTMIRROR_TOKEN "$HOME/.local/bin/agentmirrord" -listen 127.0.0.1:9900 -token "$2" -state-dir "$HOME/.config/corral" -upload-dir "$HOME/Downloads/corral-uploads"
+"#;
 
 #[cfg(any(windows, test))]
 fn service_start_args<'a>(distribution: &'a str, service: &'a str, token: &'a str) -> [&'a str; 9] {
@@ -737,49 +602,8 @@ fn service_start_args<'a>(distribution: &'a str, service: &'a str, token: &'a st
 
 #[cfg(any(windows, test))]
 const TOKEN_READ_SCRIPT: &str = r#"set -eu
-read_token() {
-    path="$1"
-    if test -s "$path"; then
-        head -c 257 "$path"
-        exit 0
-    fi
-}
-migrate_token() {
-    home="$1"
-    legacy="$home/.config/agentmirror/token"
-    current="$home/.config/corral/token"
-    if test ! -e "$current" && test -s "$legacy"; then
-        mkdir -p "$(dirname "$current")"
-        umask 077
-        cp -- "$legacy" "$current"
-        chmod 600 "$current"
-    fi
-}
-read_user_token() {
-    home="$1"
-    migrate_token "$home"
-    read_token "$home/.config/corral/token"
-    read_token "$home/.config/agentmirror/token"
-}
-
-# Prefer the configured HOME, then the home of the running daemon's UID.
-read_user_token "$HOME"
-for name in agentmirrord corral-core; do
-    for pid in $(pgrep -x "$name" 2>/dev/null || true); do
-        uid=$(awk '/^Uid:/{print $2; exit}' "/proc/$pid/status" 2>/dev/null || true)
-        home=$(awk -F: -v uid="$uid" '$3 == uid {print $6; exit}' /etc/passwd 2>/dev/null || true)
-        test -n "$home" || continue
-        read_user_token "$home"
-    done
-done
-
-# Finally cover distros whose service user is not present in /proc anymore.
-read_user_token "/root"
-for home in /home/*; do
-    test -d "$home" || continue
-    read_user_token "$home"
-done
-exit 1
+path="$HOME/.config/corral/token"
+if test -s "$path"; then head -c 257 "$path"; fi
 "#;
 
 #[cfg(windows)]
@@ -798,7 +622,7 @@ test -s "$path"
 
 #[cfg(windows)]
 fn read_wsl_service_token_for_start(distribution: &str) -> Result<Option<String>, String> {
-    let output = run_wsl_as_root(distribution, TOKEN_READ_SCRIPT)
+    let output = run_wsl(&["-d", distribution, "-e", "sh", "-c", TOKEN_READ_SCRIPT])
         .map_err(|_| "token_file_unavailable".to_string())?;
     if !output.status.success() {
         return Err("token_file_unavailable".to_string());
@@ -819,7 +643,7 @@ fn write_wsl_service_token(distribution: &str, token: &str) -> Result<(), String
         "sh",
         "-c",
         TOKEN_WRITE_SCRIPT,
-        "agentmirrord-token",
+        "corral-wsl-token",
         token,
     ])
     .map_err(|_| "token_file_write_failed".to_string())?;
@@ -841,8 +665,12 @@ fn ensure_wsl_service_token(distribution: &str) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn service_process_ready(distribution: &str, service: &str) -> bool {
-    run_wsl(&["-d", distribution, "-e", "pgrep", "-x", service])
+fn service_process_ready(distribution: &str) -> bool {
+    let script = r#"for pid in $(pgrep -u "$(id -u)" -x agentmirrord); do
+        if test "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$HOME/.local/bin/agentmirrord"; then exit 0; fi
+    done
+    exit 1"#;
+    run_wsl(&["-d", distribution, "-e", "sh", "-c", script])
         .map(|output| output.status.success())
         .unwrap_or(false)
 }
@@ -862,14 +690,6 @@ fn http_status_code(response: &[u8]) -> Option<u16> {
         return None;
     }
     std::str::from_utf8(status).ok()?.parse().ok()
-}
-
-#[cfg(any(windows, test))]
-fn http_response_is_ready(response: &[u8]) -> bool {
-    // Readiness proves that the listener is serving HTTP, not that this
-    // endpoint exists in every compatible daemon generation. A legacy daemon
-    // may return 404 for /pair/whoami while /ws and auth are available.
-    http_status_code(response).is_some()
 }
 
 #[cfg(windows)]
@@ -894,11 +714,6 @@ fn service_http_status() -> Option<u16> {
     http_status_code(&response[..read])
 }
 
-#[cfg(windows)]
-fn service_http_ready() -> bool {
-    service_http_status().is_some_and(|status| status < 500)
-}
-
 #[cfg(any(windows, test))]
 fn wait_for_service_ready(
     mut status: impl FnMut() -> Option<u16>,
@@ -914,7 +729,7 @@ fn wait_for_service_ready(
         }
         match status() {
             Some(502) => return Err("service_port_occupied_502".to_string()),
-            Some(status) if status < 500 => return Ok(()),
+            Some(200) => return Ok(()),
             _ => std::thread::sleep(std::time::Duration::from_millis(25)),
         }
     }
@@ -923,7 +738,7 @@ fn wait_for_service_ready(
 
 #[cfg(windows)]
 fn service_token_ready(distribution: &str, expected: &str) -> bool {
-    let output = run_wsl_as_root(distribution, TOKEN_READ_SCRIPT);
+    let output = run_wsl(&["-d", distribution, "-e", "sh", "-c", TOKEN_READ_SCRIPT]);
     output
         .ok()
         .filter(|output| output.status.success())
@@ -969,28 +784,24 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
         let Some(ubuntu) = find_ubuntu_distribution(&list_output.stdout) else {
             return Err("ubuntu_not_installed".to_string());
         };
-        let installed = if service == AGENTMIRRORD_NAME {
-            bundled_service_current(&ubuntu.name)
-        } else {
-            service_command_installed(&ubuntu.name, service)
-        };
-        if !installed {
-            return Err(format!(
-                "service_not_installed: {service} not found or out of date in WSL Ubuntu"
-            ));
+        if !bundled_service_current(&ubuntu.name) {
+            return Err("wsl_service_not_installed".to_string());
         }
-        if service_http_status() == Some(502) {
-            return Err("service_port_occupied_502".to_string());
+        let managed_running = service_process_ready(&ubuntu.name);
+        let http_status = service_http_status();
+        match http_status {
+            Some(502) => return Err("service_port_occupied_502".to_string()),
+            Some(_) if !managed_running => return Err("service_port_occupied".to_string()),
+            _ => {}
         }
         let token = ensure_wsl_service_token(&ubuntu.name)?;
-        if service_http_ready() {
+        if http_status == Some(200) {
             return Ok(());
         }
 
-        // Reuse an existing process while it is coming up. Never stop a
-        // healthy/starting daemon merely because the UI was reopened.
+        // Reuse the managed process while it is coming up.
         let mut launcher = None;
-        if !service_process_ready(&ubuntu.name, service) {
+        if !managed_running {
             // Keep the daemon in the foreground inside a console-free wsl.exe process.
             // WSL therefore keeps the Linux session alive after this function and
             // the GUI process return.
@@ -1031,11 +842,10 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
 mod tests {
     use super::{
         find_ubuntu_distribution, first_ip, generate_service_token, hidden_command,
-        http_response_is_ready, http_status_code, install_script, normalize_service_token,
+        http_status_code, install_script, normalize_service_token,
         parse_wsl_table, service_binary,
-        service_probe_command, service_start_args, WslEnvironmentStatus, CREATE_NO_WINDOW,
-        NODEPROBE_SHA256, PI_PROBE_SOURCE, RUNNING_SERVICE_TOKEN_SCRIPT, SERVICE_START_SCRIPT,
-        SYSTEM_ENV_TOKEN_SCRIPT, TITLES_TSV, TOKEN_READ_SCRIPT,
+        service_start_args, WslEnvironmentStatus, CREATE_NO_WINDOW, NODEPROBE_SHA256,
+        PI_PROBE_SOURCE, SERVICE_START_SCRIPT, TITLES_TSV, TOKEN_READ_SCRIPT,
     };
 
     #[test]
@@ -1103,14 +913,11 @@ mod tests {
     }
 
     #[test]
-    fn http_ready_requires_an_http_status_line() {
-        assert!(http_response_is_ready(b"HTTP/1.1 200 OK\r\n"));
-        assert!(http_response_is_ready(b"HTTP/1.0 404 Not Found\r\n"));
-        assert!(http_response_is_ready(b"HTTP/1.1 503 Busy\r\n"));
+    fn http_status_parser_requires_an_http_status_line() {
+        assert_eq!(http_status_code(b"HTTP/1.1 200 OK\r\n"), Some(200));
         assert_eq!(http_status_code(b"HTTP/1.1 502 Bad Gateway\r\n"), Some(502));
-        assert!(http_response_is_ready(b"HTTP/1.1 401 Unauthorized\r\n"));
-        assert!(!http_response_is_ready(b"HTTP/1.1 nope\r\n"));
-        assert!(!http_response_is_ready(b"garbage"));
+        assert_eq!(http_status_code(b"HTTP/1.1 nope\r\n"), None);
+        assert_eq!(http_status_code(b"garbage"), None);
     }
 
     #[test]
@@ -1163,22 +970,17 @@ mod tests {
         assert!(script.contains("install -m 0755 -- \"$nodeprobe_src\" \"$nodeprobe_tmp\""));
         assert!(script.contains("mv -f -- \"$nodeprobe_tmp\" \"$nodeprobe_dst\""));
         assert!(script.contains("mv -f -- \"$service_tmp\" \"$dst\""));
-        assert!(script.contains("pkill -TERM -x \"$name\""));
-        assert!(script.contains("stop_service agentmirrord"));
-        assert!(script.contains("stop_service corral-core"));
+        assert!(script.contains("pgrep -u \"$(id -u)\" -x agentmirrord"));
+        assert!(script.contains("readlink \"/proc/$pid/exe\""));
+        assert!(script.contains("kill -TERM \"$pid\""));
         assert!(script.contains("cursor-agent\tcursor\tCursor\tpath-segment"));
         assert!(script.contains("pi\tpi\tPi"));
         assert!(script.contains("printf '%s' ") && script.contains("| tr -d '\\r' > \"$titles_tmp\""));
         assert!(script.contains("test -s \"$titles\""));
         assert!(script.contains("mv -f -- \"$titles_tmp\" \"$titles\""));
-        assert!(script.contains("probe_dir=\"$HOME/.pi/agent/plugins/agentmirror-probe\""));
         assert!(script.contains("extension=\"$extensions_dir/nodeprobe-pi-activity.js\""));
-        assert!(script.contains("install -m 0755 -- \"$src\" \"$service_tmp\""));
-        assert!(script.contains("printf '%s' "));
-        assert!(script.contains("| base64 -d > \"$probe_tmp\""));
-        assert!(script.contains("chmod 0644 \"$probe_tmp\""));
-        assert!(script.contains("test \"$(stat -c '%a' \"$probe_dir\")\" = 755"));
-        assert!(script.contains("test \"$(stat -c '%a' \"$probe\")\" = 644"));
+        assert!(script.contains("| base64 -d > \"$extension_tmp\""));
+        assert!(script.contains("chmod 0644 \"$extension_tmp\""));
         assert!(PI_PROBE_SOURCE.contains("pi.on(\"agent_start\""));
         assert!(script.contains("test -x \"$dst\""));
         assert!(script.contains("test -x \"$nodeprobe_dst\""));
@@ -1187,7 +989,9 @@ mod tests {
         assert!(!script.contains("touch \"$titles\""));
         assert!(!TITLES_TSV.contains('\r'));
         assert!(!TITLES_TSV.is_empty());
-        assert!(script.contains("mv -f -- \"$version_tmp\" \"$version_file\""));
+        assert!(script.trim_end().ends_with("mv -f -- \"$version_tmp\" \"$version_file\""));
+        assert!(script.find("sha256sum \"$nodeprobe_src\"").unwrap()
+            < script.find("kill -TERM \"$pid\"").unwrap());
         let syntax = hidden_command("sh")
             .args(["-n", "-c", &script])
             .status()
@@ -1199,21 +1003,14 @@ mod tests {
     fn service_name_is_strictly_whitelisted() {
         assert_eq!(service_binary(None), Some("agentmirrord"));
         assert_eq!(service_binary(Some("agentmirrord")), Some("agentmirrord"));
-        assert_eq!(service_binary(Some("corral-core")), Some("corral-core"));
         assert_eq!(service_binary(Some("rm -rf /")), None);
         assert_eq!(service_binary(Some("agentmirrord --config")), None);
     }
 
     #[test]
-    fn legacy_token_scripts_are_bounded_and_do_not_log_values() {
-        assert!(RUNNING_SERVICE_TOKEN_SCRIPT.contains("/proc/$pid/environ"));
-        assert!(RUNNING_SERVICE_TOKEN_SCRIPT.contains("head -c 257"));
-        assert!(SYSTEM_ENV_TOKEN_SCRIPT.contains("/etc/agentmirror/*.env"));
-        assert!(SYSTEM_ENV_TOKEN_SCRIPT.contains("AGENTMIRROR_TOKEN="));
-        assert!(TOKEN_READ_SCRIPT.contains("current=\"$home/.config/corral/token\""));
-        assert!(TOKEN_READ_SCRIPT.contains("legacy=\"$home/.config/agentmirror/token\""));
-        assert!(TOKEN_READ_SCRIPT.contains("/proc/$pid/status"));
-        assert!(TOKEN_READ_SCRIPT.contains("migrate_token"));
+    fn token_reader_uses_only_the_managed_path_and_is_bounded() {
+        assert!(TOKEN_READ_SCRIPT.contains("path=\"$HOME/.config/corral/token\""));
+        assert!(TOKEN_READ_SCRIPT.contains("head -c 257"));
         let syntax = hidden_command("sh")
             .args(["-n", "-c", TOKEN_READ_SCRIPT])
             .status()
@@ -1231,6 +1028,8 @@ mod tests {
         assert!(SERVICE_START_SCRIPT.contains("test -s \"$NODEPROBE_FIXTURES\""));
         assert!(SERVICE_START_SCRIPT.contains("test -s \"$NODEPROBE_PROVIDERS\""));
         assert!(SERVICE_START_SCRIPT.contains("test -s \"$AGENTMIRROR_NODEPROBE_PI_EXTENSION\""));
+        assert!(SERVICE_START_SCRIPT.contains("AGENTMIRROR_NODEPROBE_BIN=\"$HOME/.local/bin/nodeprobe\""));
+        assert!(SERVICE_START_SCRIPT.contains("exec env -u AGENTMIRROR_TOKEN \"$HOME/.local/bin/agentmirrord\""));
         assert_eq!(
             service_start_args("Ubuntu", "agentmirrord", "TOKEN123"),
             [
@@ -1254,19 +1053,6 @@ mod tests {
         assert!(token
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || (b'2'..=b'7').contains(&byte)));
-    }
-
-    #[test]
-    fn service_probe_is_strict_and_uses_command_v() {
-        assert_eq!(
-            service_probe_command("agentmirrord"),
-            Some("command -v agentmirrord >/dev/null")
-        );
-        assert_eq!(
-            service_probe_command("corral-core"),
-            Some("command -v corral-core >/dev/null")
-        );
-        assert_eq!(service_probe_command("rm -rf /"), None);
     }
 
     #[test]

@@ -1,11 +1,19 @@
 # comm-basename	provider-id	display-name	[match]
 # match empty = basename only; path-segment = also hit when raw comm contains /<comm-basename>/ as a directory.
 # (Needed when the executable basename is a generic interpreter such as node; never whitelist that interpreter.)
+# A path-segment key may span directories: claude/versions = Claude Code native installer (~/.local/share/claude/versions/<ver>).
 # Shared by Go (server) and Rust (nodeprobe). Do not fork this table.
 claude	claude_code	Claude Code
+claude/versions	claude_code	Claude Code	path-segment
 codex	codex	Codex
 copilot	copilot	Copilot
 grok	grok	Grok
 agent	cursor	Cursor
 cursor-agent	cursor	Cursor	path-segment
 pi	pi	Pi
+kiro-cli	kiro_cli	Kiro CLI
+kiro-cli-chat	kiro_cli	Kiro CLI
+aider	aider	Aider
+goose	goose	Goose
+opencode	opencode	OpenCode
+antigravity	antigravity	Antigravity

@@ -114,8 +114,8 @@ test('nativeCapabilities.wsl.startService forwards serviceName via testEngineOve
     },
   });
 
-  const res = await nativeCapabilities.wsl.startService('corral-core');
-  assert.equal(requestedService, 'corral-core');
+  const res = await nativeCapabilities.wsl.startService('agentmirrord');
+  assert.equal(requestedService, 'agentmirrord');
   assert.deepEqual(res, { ok: true });
 
   resetNativeEngineForTests();
@@ -130,43 +130,55 @@ test('nativeCapabilities.wsl.readServiceToken returns null in mock environment',
 
 test('bundles the Linux nodeprobe capability binary with its accepted digest', async () => {
   const resource = await readFile(new URL('../src-tauri/resources/nodeprobe-linux-amd64', import.meta.url));
-  assert.equal(resource.byteLength, 1108816);
+  assert.equal(resource.byteLength, 1128816);
   assert.equal(
     createHash('sha256').update(resource).digest('hex'),
-    '61d6dd99e7d7135e20b885b00724fb1359c1643c634857702239a092faa4e958'
+    'feaf2583e10fdd19cdd0ac7eb6d8668721b862648fdc4072f87dba640ce79a7d'
   );
 });
 
-test('bundles a daemon with host-wide tmux socket discovery', async () => {
+test('bundled daemon embeds the Linux nodeprobe capability exactly', async () => {
   const daemon = await readFile(new URL('../src-tauri/resources/agentmirrord-linux-amd64', import.meta.url));
-  assert.ok(daemon.includes(Buffer.from('tmux_uid_directory')));
-  assert.ok(!daemon.includes(Buffer.from('other_uid_directory')));
+  const capability = await readFile(new URL('../src-tauri/resources/agentmirrord-nodeprobe-manifest.json', import.meta.url));
+  assert.equal(JSON.parse(capability).platform, 'linux/amd64');
+  assert.ok(daemon.includes(capability));
 });
 
 test('bundles the canonical nodeprobe providers corpus', async () => {
   const corpus = await readFile(new URL('../src-tauri/resources/nodeprobe-providers.tsv', import.meta.url));
-  assert.equal(corpus.byteLength, 501);
+  assert.equal(corpus.byteLength, 842);
   assert.equal(
     createHash('sha256').update(corpus).digest('hex'),
-    'c9e02d01821df7d7afe2292fefb211cefea7e3abecde8b35bd9ffa2a0721ee7e'
+    '63d568d25c7f330db4f8f32623a99e21aebae7b114955cbe96dad2bc89c702ad'
   );
 });
 
 test('bundles the canonical nodeprobe titles corpus', async () => {
   const corpus = await readFile(new URL('../src-tauri/resources/nodeprobe-titles.tsv', import.meta.url));
-  assert.equal(corpus.byteLength, 1332);
+  assert.equal(corpus.byteLength, 1448);
   assert.equal(
     createHash('sha256').update(corpus).digest('hex'),
-    'cff45d25492fdfe9689330c630c80bad20a1f27243e5aae1d93bc57de0a22b58'
+    '962b7abf5e0fe3abdc1b8673e8a4109b1ce336fded97c21b815ff7e3b8d86429'
   );
 });
 
-test('native token bridge prefers the registered fresh-install pairing command', async () => {
+test('WSL reports neutral installer errors and Corral shell labels', async () => {
+  const source = await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8');
+  for (const code of ['wsl_service_resource_unavailable', 'wsl_service_install_failed',
+    'wsl_service_install_verification_failed', 'wsl_service_not_installed']) {
+    assert.ok(source.includes(`"${code}"`), `missing ${code}`);
+  }
+  for (const label of ['corral-wsl-install', 'corral-wsl-token']) {
+    assert.ok(source.includes(`"${label}"`), `missing ${label}`);
+  }
+});
+
+test('native token bridge uses the registered Corral pairing command', async () => {
   const source = await readFile(new URL('../src/core/nativeCapabilities.js', import.meta.url), 'utf8');
   const rust = await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8');
   const commands = await readFile(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
   assert.match(source, /invoke\('get_wsl_pairing_token'\)/);
-  assert.match(source, /invoke\('read_wsl_service_token'\)/);
+  assert.doesNotMatch(source, /invoke\('read_wsl_service_token'\)/);
   assert.match(rust, /pub async fn get_wsl_pairing_token\(\)/);
   assert.match(rust, /let verify_script = format!\(/);
   assert.ok(rust.includes('test -x \\\"$HOME/.local/bin/nodeprobe\\\"'));
@@ -175,7 +187,7 @@ test('native token bridge prefers the registered fresh-install pairing command',
   assert.match(rust, /command\.creation_flags\(CREATE_NO_WINDOW\)/);
   assert.match(rust, /hidden_command\("wsl\.exe"\)/);
   assert.match(rust, /extension=\"\$extensions_dir\/nodeprobe-pi-activity\.js\"/);
-  assert.ok(rust.includes('AGENTMIRROR_NODEPROBE_PI_EXTENSION=\\"$HOME/.pi/agent/extensions/nodeprobe-pi-activity.js\\"'));
+  assert.ok(rust.includes('AGENTMIRROR_NODEPROBE_PI_EXTENSION="$HOME/.pi/agent/extensions/nodeprobe-pi-activity.js"'));
   assert.doesNotMatch(rust, /let verify = run_wsl\(\[[\s\S]*\{AGENTMIRRORD_VERSION\}/);
   assert.match(commands, /wsl::get_wsl_pairing_token/);
 });
@@ -344,6 +356,31 @@ test('App.jsx integrates fast, idempotent WSL startup and single-flight connecti
   assert.match(appJsx, /nativeCapabilities\.wsl\.readServiceToken\(\)/);
   assert.match(appJsx, /dm\.updateDevice\('local', \{ token \}\)/);
   assert.match(appJsx, /dm\.connect\('local'\)/);
+});
+
+test('an online device cannot suppress the local WSL version check on startup', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const app = await readFile(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  const autoHeal = app.slice(app.lastIndexOf('  useEffect(', app.indexOf('      checkAndHealWsl();')), app.indexOf('  // Issue #234'));
+  let checks = 0;
+  const seat = {
+    useEffect: (effect) => effect(),
+    nativeCapabilities: { platform: 'windows' },
+    checkAndHealWsl: () => { checks++; },
+    setWslState: () => {},
+    anyDeviceOnline: true,
+    localWslOnline: true,
+    wslState: 'idle',
+    wslHealedRef: { current: false },
+    previousWslOnline: { current: null },
+  };
+  runInNewContext(autoHeal, seat);
+  assert.equal(checks, 1, 'an already-connected local service can still be the old bundled version');
+  runInNewContext(autoHeal, seat);
+  assert.equal(checks, 1, 'a rerender must not start another check');
+  seat.localWslOnline = false;
+  runInNewContext(autoHeal, seat);
+  assert.equal(checks, 2, 'a local disconnect still triggers healing while a remote device is ready');
 });
 
 test('WSL startup installs only when missing and never restarts a ready daemon', async () => {

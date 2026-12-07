@@ -29,23 +29,17 @@ async function fakeHomes() {
   const defaultHome = join(base, 'default');
   const ownerHome = join(base, 'home', 'alaudalancy');
   await mkdir(join(defaultHome, '.config', 'corral'), { recursive: true });
-  await mkdir(join(defaultHome, '.config', 'agentmirror'), { recursive: true });
   await mkdir(join(ownerHome, '.config', 'corral'), { recursive: true });
-  await mkdir(join(ownerHome, '.config', 'agentmirror'), { recursive: true });
   return { base, defaultHome, ownerHome };
 }
 
-test('Issue 217 Tier 1: WSL token bridge uses root and all user-home fallbacks', async () => {
+test('WSL pairing reads only the managed token in the configured HOME', async () => {
   const { rust, main, native, script } = await readSources();
-  assert.match(rust, /run_wsl\(&\["-d", distribution, "-u", "root", "-e", "sh", "-lc", script\]\)/);
-  assert.match(rust, /head -c 257/);
-  assert.match(script, /\$home\/\.config\/corral\/token/);
-  assert.match(script, /\$home\/\.config\/agentmirror\/token/);
-  assert.match(script, /migrate_token/);
-  assert.match(script, /for home in \/home\/\*;/);
-  assert.match(script, /\/proc\/\$pid\/status/);
+  assert.match(script, /head -c 257/);
+  assert.match(script, /\$HOME\/\.config\/corral\/token/);
+  assert.doesNotMatch(script, /\/proc\/|\/etc\/|\/home\/\*/);
+  assert.doesNotMatch(rust, /"-u", "root"/);
   assert.match(native, /invoke\('get_wsl_pairing_token'\)/);
-  assert.match(native, /invoke\('read_wsl_service_token'\)/);
   assert.match(main, /wsl::get_wsl_pairing_token/);
 });
 
@@ -64,21 +58,14 @@ test('Issue 217 Tier 1: token file under configured HOME is readable with 0600 m
   }
 });
 
-test('Issue 217 Tier 1: wrong default HOME falls through to another WSL user home', unixShellOnly, async () => {
+test('a missing managed token does not read another WSL user’s token', unixShellOnly, async () => {
   const { base, defaultHome, ownerHome } = await fakeHomes();
   const { script } = await readSources();
   try {
-    const tokenPath = join(ownerHome, '.config', 'agentmirror', 'token');
-    await writeFile(tokenPath, 'OWNER-TOKEN-456\n', { mode: 0o600 });
-    await chmod(tokenPath, 0o600);
-    const portableScript = script.replaceAll('/home/*', `${base}/home/*`);
-    const result = runScript(portableScript, { home: defaultHome });
+    await writeFile(join(ownerHome, '.config', 'corral', 'token'), 'OTHER-HOME-456\n', { mode: 0o600 });
+    const result = runScript(script, { home: defaultHome });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, 'OWNER-TOKEN-456\n');
-    assert.equal(
-      await readFile(join(ownerHome, '.config', 'corral', 'token'), 'utf8'),
-      'OWNER-TOKEN-456\n',
-    );
+    assert.equal(result.stdout, '');
   } finally {
     await rm(base, { recursive: true, force: true });
   }

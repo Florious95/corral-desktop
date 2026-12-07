@@ -1,30 +1,47 @@
 {
   "binary": {
-    "path": "/home/alaudalancy/.local/bin/nodeprobe",
-    "sha256": "61d6dd99e7d7135e20b885b00724fb1359c1643c634857702239a092faa4e958",
-    "size": 1108816
+    "path": "/usr/local/bin/nodeprobe",
+    "sha256": "feaf2583e10fdd19cdd0ac7eb6d8668721b862648fdc4072f87dba640ce79a7d",
+    "size": 1128816
   },
   "corpora": [
     {
-      "base_blob": "690e651f445793a36ed1cb6e6f6143e6ce5c989e",
+      "base_blob": "1d514d0eb20b316230f56424c58e4c8ad80eef2a",
       "path": "tools/nodeprobe/fixtures/titles.tsv",
-      "sha256": "cff45d25492fdfe9689330c630c80bad20a1f27243e5aae1d93bc57de0a22b58"
+      "sha256": "962b7abf5e0fe3abdc1b8673e8a4109b1ce336fded97c21b815ff7e3b8d86429"
     },
     {
-      "base_blob": "c1166ceabc6ae4e3075fb741c89759da6fcc7844",
+      "base_blob": "78105f72551fe092f695a5a5325ac56d6efdd82b",
       "path": "tools/nodeprobe/fixtures/providers.tsv",
-      "sha256": "c9e02d01821df7d7afe2292fefb211cefea7e3abecde8b35bd9ffa2a0721ee7e"
+      "sha256": "63d568d25c7f330db4f8f32623a99e21aebae7b114955cbe96dad2bc89c702ad"
     }
   ],
   "pi_extension": {
-    "path": "/home/alaudalancy/.pi/agent/extensions/nodeprobe-pi-activity.js",
+    "path": ".pi/agent/extensions/nodeprobe-pi-activity.js",
     "sha256": "c28855ea4ac6f411044fb9a8066c2e5c3e5580197c1ae412e88d23d07467b714",
-    "size": 6844,
-    "source_path": "src-tauri/resources/nodeprobe-pi-activity.js",
-    "source_commit": "ccf8324ebe29e35038412ffad03157e269029232",
-    "source_tree": "6c5e782393741fe229216320fd14e2b5d1100231"
+    "size": 6844
   },
   "platform": "linux/amd64",
-  "source_commit": "a7185aa2b93460ac9fd289c0de63d7767f8ef749",
-  "source_tree": "28e3aab4fac89374c0ac4b8c80ba7f13aaae2c75"
+  "source_commit": "17d116df186870e0569b6fc4cac0c9e1357532ad",
+  "source_tree": "1e8bbe85c1ffb7678b65e9682c9c5bb4933f965e",
+  "sources": {
+    "Cargo.lock": "297185c9c0683bdaeadaf4d57a0688c6b91bcfe43a2495a86a9181a479749696",
+    "Cargo.toml": "7fef1cb5ac3173215d94b3c450fde0a928cd5af2ac304b4cc7111f5beb9bc08f",
+    "README.md": "b18f9b96bfc7504fbd17fea8e5813071cee565a363671bceb9b7b50ab0a2dd93",
+    "docs/api-architecture.md": "a4a01c9bb18e00926305f50c635973b401bd9e1b6f8d76e11adf691f4528af07",
+    "docs/consumer-migration-map.md": "40fc2cbfa14fee2af6f7044af33a95643e0015f4cd88d4e32f2cce2f3d849849",
+    "pi/nodeprobe-pi-activity.js": "51ffcad3f68ac22330d98ba0240b81f41b210939709a91637c917e1555494c27",
+    "src/classify.rs": "7a06cc45944488054e2664f3107e766b5836c7a1a0d1200d7ca7965457ad6894",
+    "src/claude_activity.rs": "4cc40a34614d4219b39fc14c9c076130f7d9abc97705c76bcce17a0556a32320",
+    "src/lib.rs": "0c6b9afc2a431d01d61bbcc29b0c6d53dac58f5c3f6e074d408382b11c643b24",
+    "src/main.rs": "767698d753987ecc06858f178819f377f0fecf17487de1fcc4ae89805bd953a9",
+    "src/pi_activity.rs": "b61bfaa5fa6a81e0022c5fd662acf0054b75b2e97a120e11a357451ff4e735f7",
+    "src/proctree.rs": "1cf4ef7701d5bd5576f19c4f34e31011e9417fa41aebbe2d0d8bf3ba6bdf5a78",
+    "src/providers.rs": "7ef50e019f6ddb5eef95aa7398718cc5bb4f97a92b254fa49e28da3663172686",
+    "src/web.rs": "27a518f9a9e9ab2c1714f1ad5811f96499b2fea34302fcade22926faec98b192",
+    "tests/claude_registry.rs": "5be67faf9520fe4d20b81c07122f829b004cd5fb6a80f06e8c64ff898572a3f0",
+    "tests/fake_tmux.rs": "1eae42b61a8b890c070c7ff0658b0fed95c53a0a7a4ae501b0ac25ed97de6550",
+    "tests/pi-deterministic.js": "cab70f837f19b6fc6a5791f8a8993aa234a8a3d0812111a0e2a1772a797965b1",
+    "tests/pi_extension.mjs": "2ca01c45862458477c691d100cbdd20b3938f37ea9f98a9bf0af71e0107e0ed9"
+  }
 }

@@ -1,0 +1,164 @@
+diff --git a/server/internal/nodeprobe/accepted-source-linux-amd64.json b/server/internal/nodeprobe/accepted-source-linux-amd64.json
+new file mode 100644
+index 000000000..f54451046
+--- /dev/null
++++ b/server/internal/nodeprobe/accepted-source-linux-amd64.json
+@@ -0,0 +1,47 @@
++{
++  "binary": {
++    "path": "/usr/local/bin/nodeprobe",
++    "sha256": "feaf2583e10fdd19cdd0ac7eb6d8668721b862648fdc4072f87dba640ce79a7d",
++    "size": 1128816
++  },
++  "corpora": [
++    {
++      "base_blob": "1d514d0eb20b316230f56424c58e4c8ad80eef2a",
++      "path": "tools/nodeprobe/fixtures/titles.tsv",
++      "sha256": "962b7abf5e0fe3abdc1b8673e8a4109b1ce336fded97c21b815ff7e3b8d86429"
++    },
++    {
++      "base_blob": "78105f72551fe092f695a5a5325ac56d6efdd82b",
++      "path": "tools/nodeprobe/fixtures/providers.tsv",
++      "sha256": "63d568d25c7f330db4f8f32623a99e21aebae7b114955cbe96dad2bc89c702ad"
++    }
++  ],
++  "pi_extension": {
++    "path": ".pi/agent/extensions/nodeprobe-pi-activity.js",
++    "sha256": "c28855ea4ac6f411044fb9a8066c2e5c3e5580197c1ae412e88d23d07467b714",
++    "size": 6844
++  },
++  "platform": "linux/amd64",
++  "source_commit": "17d116df186870e0569b6fc4cac0c9e1357532ad",
++  "source_tree": "1e8bbe85c1ffb7678b65e9682c9c5bb4933f965e",
++  "sources": {
++    "Cargo.lock": "297185c9c0683bdaeadaf4d57a0688c6b91bcfe43a2495a86a9181a479749696",
++    "Cargo.toml": "7fef1cb5ac3173215d94b3c450fde0a928cd5af2ac304b4cc7111f5beb9bc08f",
++    "README.md": "b18f9b96bfc7504fbd17fea8e5813071cee565a363671bceb9b7b50ab0a2dd93",
++    "docs/api-architecture.md": "a4a01c9bb18e00926305f50c635973b401bd9e1b6f8d76e11adf691f4528af07",
++    "docs/consumer-migration-map.md": "40fc2cbfa14fee2af6f7044af33a95643e0015f4cd88d4e32f2cce2f3d849849",
++    "pi/nodeprobe-pi-activity.js": "51ffcad3f68ac22330d98ba0240b81f41b210939709a91637c917e1555494c27",
++    "src/classify.rs": "7a06cc45944488054e2664f3107e766b5836c7a1a0d1200d7ca7965457ad6894",
++    "src/claude_activity.rs": "4cc40a34614d4219b39fc14c9c076130f7d9abc97705c76bcce17a0556a32320",
++    "src/lib.rs": "0c6b9afc2a431d01d61bbcc29b0c6d53dac58f5c3f6e074d408382b11c643b24",
++    "src/main.rs": "767698d753987ecc06858f178819f377f0fecf17487de1fcc4ae89805bd953a9",
++    "src/pi_activity.rs": "b61bfaa5fa6a81e0022c5fd662acf0054b75b2e97a120e11a357451ff4e735f7",
++    "src/proctree.rs": "1cf4ef7701d5bd5576f19c4f34e31011e9417fa41aebbe2d0d8bf3ba6bdf5a78",
++    "src/providers.rs": "7ef50e019f6ddb5eef95aa7398718cc5bb4f97a92b254fa49e28da3663172686",
++    "src/web.rs": "27a518f9a9e9ab2c1714f1ad5811f96499b2fea34302fcade22926faec98b192",
++    "tests/claude_registry.rs": "5be67faf9520fe4d20b81c07122f829b004cd5fb6a80f06e8c64ff898572a3f0",
++    "tests/fake_tmux.rs": "1eae42b61a8b890c070c7ff0658b0fed95c53a0a7a4ae501b0ac25ed97de6550",
++    "tests/pi-deterministic.js": "cab70f837f19b6fc6a5791f8a8993aa234a8a3d0812111a0e2a1772a797965b1",
++    "tests/pi_extension.mjs": "2ca01c45862458477c691d100cbdd20b3938f37ea9f98a9bf0af71e0107e0ed9"
++  }
++}
+diff --git a/server/internal/nodeprobe/accepted_integration_test.go b/server/internal/nodeprobe/accepted_integration_test.go
+index 3c8115c34..f48c325a3 100644
+--- a/server/internal/nodeprobe/accepted_integration_test.go
++++ b/server/internal/nodeprobe/accepted_integration_test.go
+@@ -9,8 +9,9 @@ import (
+ )
+ 
+ func TestAcceptedInstalledBinaryOnIsolatedFakeSocket(t *testing.T) {
+-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+-		t.Skip("accepted production coordinate is darwin/arm64")
++	platform := runtime.GOOS + "/" + runtime.GOARCH
++	if platform != "darwin/arm64" && platform != "linux/amd64" {
++		t.Skip("no accepted production coordinate for " + platform)
+ 	}
+ 	root := t.TempDir()
+ 	binDir := filepath.Join(root, "bin")
+diff --git a/server/internal/nodeprobe/manifest_default.go b/server/internal/nodeprobe/manifest_default.go
+new file mode 100644
+index 000000000..ac3ec6dd9
+--- /dev/null
++++ b/server/internal/nodeprobe/manifest_default.go
+@@ -0,0 +1,11 @@
++//go:build !linux || !amd64
++
++package nodeprobe
++
++import _ "embed"
++
++// The Darwin coordinate is unchanged. ResolveCapability still rejects all
++// targets whose OS/arch does not match their embedded platform coordinate.
++//
++//go:embed accepted-source.json
++var manifestBytes []byte
+diff --git a/server/internal/nodeprobe/manifest_linux_amd64.go b/server/internal/nodeprobe/manifest_linux_amd64.go
+new file mode 100644
+index 000000000..4f230817e
+--- /dev/null
++++ b/server/internal/nodeprobe/manifest_linux_amd64.go
+@@ -0,0 +1,8 @@
++//go:build linux && amd64
++
++package nodeprobe
++
++import _ "embed"
++
++//go:embed accepted-source-linux-amd64.json
++var manifestBytes []byte
+diff --git a/server/internal/nodeprobe/manifest_test.go b/server/internal/nodeprobe/manifest_test.go
+index a5e3f8f58..27c5ce7bd 100644
+--- a/server/internal/nodeprobe/manifest_test.go
++++ b/server/internal/nodeprobe/manifest_test.go
+@@ -2,12 +2,18 @@ package nodeprobe
+ 
+ import (
+ 	"encoding/json"
++	"os"
++	"runtime"
+ 	"testing"
+ )
+ 
+ func TestAcceptedManifestPinsNSourceAndArtifacts(t *testing.T) {
++	darwin, err := os.ReadFile("accepted-source.json")
++	if err != nil {
++		t.Fatal(err)
++	}
+ 	var m manifest
+-	if err := json.Unmarshal(manifestBytes, &m); err != nil {
++	if err := json.Unmarshal(darwin, &m); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	if m.SourceCommit != "2f38ecf6eae6779fb0f132e96dc9ee2b4e332415" || m.SourceTree != "2ff04eb1cc5b4418d494f94a9bf4b6302a266ca9" {
+@@ -26,3 +32,17 @@ func TestAcceptedManifestPinsNSourceAndArtifacts(t *testing.T) {
+ 		t.Fatalf("corpus blobs=%+v", m.Corpora)
+ 	}
+ }
++
++func TestEmbeddedCapabilitySelectsTheTargetPlatform(t *testing.T) {
++	filename := "accepted-source.json"
++	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
++		filename = "accepted-source-linux-amd64.json"
++	}
++	want, err := os.ReadFile(filename)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(manifestBytes) != string(want) {
++		t.Fatalf("embedded capability is not %s", filename)
++	}
++}
+diff --git a/server/internal/nodeprobe/nodeprobe.go b/server/internal/nodeprobe/nodeprobe.go
+index 1b68521fb..530943a68 100644
+--- a/server/internal/nodeprobe/nodeprobe.go
++++ b/server/internal/nodeprobe/nodeprobe.go
+@@ -9,7 +9,6 @@ import (
+ 	"bytes"
+ 	"context"
+ 	"crypto/sha256"
+-	_ "embed"
+ 	"encoding/hex"
+ 	"encoding/json"
+ 	"errors"
+@@ -26,9 +25,6 @@ import (
+ 	"github.com/agentmirror/agentmirror/internal/discovery"
+ )
+ 
+-//go:embed accepted-source.json
+-var manifestBytes []byte
+-
+ type manifest struct {
+ 	SourceCommit string             `json:"source_commit"`
+ 	SourceTree   string             `json:"source_tree"`
