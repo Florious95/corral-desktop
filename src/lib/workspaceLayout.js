@@ -1078,7 +1078,7 @@ export function deserializeWorkspace(jsonStr) {
 }
 
 /**
- * 从旧版 am.panes / am.activePane 迁移为左到右等宽 x 树
+ * 把 pane key 列表构建为左到右等宽 x 树
  * 首叶 ratio = 1/n，余 n-1 递归，使得所有列绝对等宽
  */
 export function migrateLegacyPanes(paneKeys, activeKey) {
@@ -1150,7 +1150,6 @@ export function loadWorkspaceFromStorage(storage = (typeof localStorage !== 'und
   return createMultiWorkspace();
 }
 
-import { backupUiSnapshot } from '../core/store.js';
 
 /**
  * 持久化到 Storage
@@ -1164,7 +1163,6 @@ export function saveWorkspaceToStorage(state, storage = (typeof localStorage !==
         storage.setItem(MULTI_WORKSPACE_STORAGE_KEY, serialized);
       }
       storage.setItem(STORAGE_KEY, serialized);
-      try { backupUiSnapshot(storage); } catch (_) {}
     }
   } catch {
     // 隐私模式或配额满时静默忽略

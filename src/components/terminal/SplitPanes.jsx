@@ -55,7 +55,6 @@ export default function SplitPanes({
   const localStageRef = useRef(null);
   const stageRef = externalStageRef || localStageRef;
   const [rect, setRect] = useState(() => ({ x: 0, y: 0, w: 0, h: 0 }));
-  const resizeSettled = useRef(false);
 
   // 局部 60fps 拖拽暂态树与手柄交互状态 (Issue #272)
   const [localPreviewRoot, setLocalPreviewRoot] = useState(null);
@@ -92,26 +91,13 @@ export default function SplitPanes({
     };
 
     updateRect();
-    const handleResizeSettled = () => {
-      resizeSettled.current = true;
-      // Commit the measured stage and its child rectangles together before
-      // fitting terminals. A native end notification can precede React's RO commit.
-      setRect({ x: 0, y: 0, w: el.clientWidth, h: el.clientHeight });
-    };
-    window.addEventListener('corral:window-resize-settled', handleResizeSettled);
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(updateRect);
       ro.observe(el);
-      return () => {
-        ro.disconnect();
-        window.removeEventListener('corral:window-resize-settled', handleResizeSettled);
-      };
+      return () => ro.disconnect();
     }
     window.addEventListener('resize', updateRect);
-    return () => {
-      window.removeEventListener('resize', updateRect);
-      window.removeEventListener('corral:window-resize-settled', handleResizeSettled);
-    };
+    return () => window.removeEventListener('resize', updateRect);
   }, [cancelDrag]);
 
   // 兼容旧接口：若未传 root，则通过 legacy panes 数组迁移构建
@@ -163,9 +149,8 @@ export default function SplitPanes({
   // debounce, but a completed drop need not wait for another quiet period.
   const previousRoot = useRef(effectiveRoot);
   useLayoutEffect(() => {
-    const committed = previousRoot.current !== effectiveRoot || resizeSettled.current;
+    const committed = previousRoot.current !== effectiveRoot;
     previousRoot.current = effectiveRoot;
-    resizeSettled.current = false;
     if (committed && nativeCapabilities.platform === 'macos') {
       stageRef.current?.dispatchEvent(new Event('terminal:layout-settled'));
     }

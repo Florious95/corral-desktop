@@ -21,7 +21,6 @@ import Toast from './components/chrome/Toast.jsx';
 import SettingsDialog from './components/chrome/SettingsDialog.jsx';
 import { loadSettings, saveSetting } from './core/settings.js';
 import { watchFullscreen } from './lib/fullscreen.js';
-import { createSurfaceGeometryWatcher } from './lib/surfaceGeometry.js';
 import { createInputAckGate, submitPaneEnter, ACK_TIMEOUT, ACK_CLEARED } from './term/inputAckGate.js';
 import Sidebar from './components/sidebar/Sidebar.jsx';
 import SplitPanes from './components/terminal/SplitPanes.jsx';
@@ -201,7 +200,6 @@ export default function App({ seedDevices } = {}) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('terminal:theme-change', { detail: { isDark } }));
       }
-      void nativeCapabilities.window.setTheme(isDark).catch(() => {});
     };
 
     applyTheme();
@@ -324,21 +322,6 @@ export default function App({ seedDevices } = {}) {
     watchFullscreen(setNativeFullscreen).then((u) => { off = u; });
     return () => { if (typeof off === 'function') off(); };
   }, []);
-
-  const surfaceWatcherRef = useRef(null);
-  useEffect(() => {
-    const watcher = createSurfaceGeometryWatcher();
-    surfaceWatcherRef.current = watcher;
-    return () => {
-      watcher.dispose();
-      surfaceWatcherRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    surfaceWatcherRef.current?.disarm();
-    surfaceWatcherRef.current?.schedule();
-  }, [collapsed, workspace.tabs, nativeFullscreen]);
 
   useEffect(() => { LS.write('corral.fav', favs) }, [favs]);
   useEffect(() => {

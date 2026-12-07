@@ -1,4 +1,4 @@
-# AgentMirror macOS 桌面端 · UI 实现规格书
+# Corral 桌面端 · UI 实现规格书
 
 本文件是**唯一 UI 事实来源**。实现者不需要再打开 `design-handoff/` 里的设计稿——所有像素、颜色、动画、SVG 路径、交互分支都在这里。
 
@@ -15,7 +15,7 @@
 
 | 产品概念 | 协议对应 | 说明 |
 |---|---|---|
-| Device | 一个 `agentmirrord` 连接（ws URL + token；本机 loopback 可为空，配置 token 时按标准 auth 认证） | 多设备 = 多个 Client 实例并行 |
+| Device | 一个 Corral 会话服务连接（ws URL + token；本机 loopback 可为空，配置 token 时按标准 auth 认证） | 多设备 = 多个 Client 实例并行 |
 | Space | `workspace`（按 cwd 聚合） | 行名 = cwd basename |
 | Agent | `session` | `ref` / `name` / `state` |
 
@@ -455,7 +455,7 @@ src/
  */
 ```
 
-弹窗复用 `.chr-dialog` 外壳，宽 380px，包含 260px 高清 SVG 二维码（四模块 quiet zone、`shape-rendering:crispEdges`）、主机地址/主机唯一标识与扫码说明：`打开 AgentMirror 移动端，选择扫码连接并对准此二维码`。`Esc`、遮罩、关闭按钮均关闭。
+弹窗复用 `.chr-dialog` 外壳，宽 380px，包含 260px 高清 SVG 二维码（四模块 quiet zone、`shape-rendering:crispEdges`）、主机地址/主机唯一标识与扫码说明：`打开 Corral 移动端，选择扫码连接并对准此二维码`。`Esc`、遮罩、关闭按钮均关闭。
 
 **移动端配对 Host ID 体系（2026-09-22 裁定，Issue #207）**：
 - 移动端配对彻底解耦 IP，核心绑定【主机唯一标识 Host ID + Token】。
@@ -476,7 +476,7 @@ src/
 
 复用 §4.4 的对话框外壳（scrim + 420px 卡片，规格见下）。内容：
 
-- 标题 `添加设备`（`--fs-15`/700），副标题 `填写 agentmirrord 打印的地址与配对 Token`（`--fs-12`/`--text-muted`，`margin-bottom:14px`）。
+- 标题 `添加设备`（`--fs-15`/700），副标题 `填写 Corral 会话服务打印的地址与配对 Token`（`--fs-12`/`--text-muted`，`margin-bottom:14px`）。
 - 三组「label + input」，label `font-size:var(--fs-115); font-weight:600; color:var(--text-muted); margin-bottom:6px`。
   1. `显示名称（可选）` — placeholder `Mac Studio @ Home`
   2. `WebSocket 地址` — placeholder `ws://192.168.31.116:9900/ws`，`spellcheck=false`，`autoFocus`
@@ -750,7 +750,7 @@ src/
   `<ProviderIcon size={17}/>` + title（`--fs-125`/600/`var(--text-secondary)`/省略号）+ 8px 状态点（规格同 §5.3）+ 设备徽章（仅 `multiDevice`）。
 - **终端区**：`flex:1; min-height:0; box-sizing:border-box; background:var(--bg)`。**终端视口边距（2026-09-22 裁定，Issue #196 & #233）**：各平台 `.terminalpane` 统一保持 `padding: 0 5px;`（上下 0 消除单窗格与分屏底部空洞感，彻底回退 Windows 平台上下 5px 留白偏差；左右 5px 保留舒适文本安全距离，防止文字贴边）。全屏遮罩（`.chr-scrim`）采用纯净透明度渐变动画 `scrimFadeIn`，杜绝任何 scale / translate 几何缩放与平移抖动（2026-09-22 裁定，Issue #202）。
   **2026-09-23（Issue #239）**：Windows DOM 渲染器取消字符行之间的额外 leading，渲染与字体度量回退共用行高；外层 padding 不负责字符行内的制表符接缝。
-  **2026-09-23（macOS 实测回归 & Issue #277 符号回退）**：macOS 同样取消额外行距。首屏投影与实际渲染共用行高；布局读取 xterm 渲染器已计算的精确字符格尺寸，不跨 DOM/WebGL 渲染器缓存，也不从整幅画布的整数宽度反推单格；切换后按最终渲染单元格重新计算列数，避免右侧空白随窗格宽度累积。终端保留用户正文选定字体，内嵌离线 `AgentMirror Symbols` 符号字体（覆盖 U+1F5AB 🖫 等杂项磁盘/存储符号），并追加平台符号字体（macOS Apple Symbols/Apple Color Emoji，Windows Segoe UI Symbol/Segoe UI Emoji）及 Symbols Nerd Font Mono/JetBrainsMono Nerd Font Mono 后备，彻底消除底栏符号与 Git Diff 状态的中空方块（tofu）；不替换 PTY 字符、不联网下载字体。
+  **2026-09-23（macOS 实测回归 & Issue #277 符号回退）**：macOS 同样取消额外行距。首屏投影与实际渲染共用行高；布局读取 xterm 渲染器已计算的精确字符格尺寸，不跨 DOM/WebGL 渲染器缓存，也不从整幅画布的整数宽度反推单格；切换后按最终渲染单元格重新计算列数，避免右侧空白随窗格宽度累积。终端保留用户正文选定字体，内嵌离线 `Corral Symbols` 符号字体（覆盖 U+1F5AB 🖫 等杂项磁盘/存储符号），并追加平台符号字体（macOS Apple Symbols/Apple Color Emoji，Windows Segoe UI Symbol/Segoe UI Emoji）及 Symbols Nerd Font Mono/JetBrainsMono Nerd Font Mono 后备，彻底消除底栏符号与 Git Diff 状态的中空方块（tofu）；不替换 PTY 字符、不联网下载字体。
   xterm 选项：`fontFamily:'ui-monospace, SF Mono, Menlo, monospace'`、`fontSize:13`、`lineHeight: macOS/Windows 为 1.0，其余平台 1.25`、`cursorBlink:false`（严格关闭闪烁，彻底消除 WebGL 600ms 定时器空转重绘，2026-09-24 裁定）、`scrollback:0`（历史走协议 `scrollback` 帧）、`convertEol:false`。snapshot 重放在写入 xterm 前仅为每个裸 LF 补一个隐含 CR，使 capture-pane 的行间换行回到第 0 列；delta 仍按原始字节追加，不做该转换、不裁行、不改宽度计算。
   **2026-09-24（运行期光标协议硬锁策略）**：除构造默认 `cursorBlink:false` 外，前端在终端协议层实施运行期硬锁：彻底防御底层程序通过转义序列（`DECSCUSR`、`DECSET ?12h`）重新激活光标闪烁，避免 WebGL 渲染管线内部被动拉起 600ms `CursorBlinkStateManager` 定时重绘；同时完整保留合法光标形状（bar / block / underline）、`0` 参数重置恢复应用配置默认形状及其他 DEC 私有模式。本项属于协议层内部硬锁适配，系统级实际能耗与 GPU 占用需经由真实交付面与独立量具消融检验。
   **2026-09-26（WebGL 字符图集所有权收敛与退役 AtlasPage 显存主动回收，MVP Phase M1）**：在严格保持常驻平铺架构「WebGL Canvas 常驻不拆装、数据流常驻不断开、切 Tab 零重排」不变量的前提下，根治字符图集显存单调泄漏：① 在 `WebglAddon` 构造与激活阶段静默 `LinkRenderLayer`（`BaseRenderLayer._refreshCharAtlas`）对 2048 图集的无用申请（保留其下划线绘制画布与交互），彻底消除同一 `Terminal` 在 `CharAtlasCache` 中因 2048 与设备最大纹理尺寸（如 16384）不一致引发的互踢颠簸，确保相同字体/主题的多窗格 100% 共享单一 `TextureAtlas`；② 监听 `onRemoveTextureAtlasCanvas` 并挂钩 `TextureAtlas.dispose`，当图集发生 `_mergePages` 扩页合并、`_evictAllPages` 淘汰或最终 `dispose` 时，显式将退役 `AtlasPage` 画布及 `_tmpCanvas` 的 `width/height` 置为 `0`，同时阻断已退役图集的异步 `_doWarmUp` 暖机绘制，强制 WebKit 立即回收底层 2D Canvas Backing Store 与 `IOSurface` 显存。
@@ -760,7 +760,6 @@ src/
   **首帧几何前置纯数学投影与零延迟 Resize 体系（2026-09-22 裁定）**：
   - 彻底拔除 500ms 盲等与 46x44 盲建：由 `SplitPanes` 预先投影物理像素，结合全局离屏常驻字体度量缓存（`fontMetrics.js`）纯数学直接得出目标 `initialCols / initialRows` 并注入构造函数，发起的首帧网络 `subscribe` 直接携带最终尺寸一步到位拉起远端目标几何，彻底消灭二次 resize 导致的 CLI 输入框弹跳；
   - 拖拽 Resize 视觉 60fps 跟随与网络 PTY 120ms 节流解耦：本地容器与视口 60fps 实时跟随鼠标刷新，网络 PTY `resize` 维持单一 120ms 尾随防抖；
-  - macOS 原生窗口在尺寸/屏幕变化时立即失效拖拽命中图；最新窗口几何静止至少 120ms 后合并通知 WKWebView，最多一条在途通知。前端每次重新 arm 前仅发送一次 disarm；原生同尺寸 generation/DPR 变化也必须重新 arm，禁止退回旧命中图。拒绝旧报告只清空命中图，不虚增原生 generation（2026-09-23，Issue #251）。
   - 首帧快照单微任务原子上屏：首帧快照到达时，在同一个微任务中同步完成快照写入与 `setReady(true)` 状态更新，保证内容上屏与加载占位卸载严格在同一帧呈现，零白屏闪烁。
   **同宽不变量（裁定 2026-08-23）**：每一帧画进 xterm 的 snapshot，其捕获宽度必须等于当时网格宽度。①几何落定之后才 `subscribe`（点开瞬间的过渡宽度不下订）②本地网格变了就用最新几何重发 `subscribe`（不再紧跟同尺寸网络 `resize`）③旧快照在改宽前 `reset`，捕获宽度 ≠ 网格宽度的 snapshot/delta 不下笔。⛔ 不裁行、不改宽度计算。频繁切列时过渡宽度 ⛔ 不把旧 snapshot 本地 reflow。
 - **未就绪占位**（`!ready`）：居中，`44×44px; border-radius:var(--r-12); background:var(--surface-sunken); border:1px solid var(--border-hairline); display:flex;center; margin:0 auto 12px` + `<TerminalIcon size={20} stroke="var(--icon-placeholder)"/>`；下方 `正在连接会话…`（`--fs-13`/600/`var(--text-muted)`）+ `订阅 {ref} · 等待首帧快照`（`--fs-115`/`var(--text-faint)`/`margin-top:3px`）。
@@ -861,17 +860,16 @@ newAgentSpace:string|null, newAgentLaunchers:Launcher[], createPending:Request|n
 closeConfirmAgent:Agent|null, closePending:Request|null, addDeviceOpen:boolean,
 toast:string|null, closing:{}
 
-// localStorage（前缀 am.）
-am.devices        Device[]（⛔ token 不放这里，见下）
-am.deviceChecks   { [deviceId]: boolean }
-am.fav            string[]  形如 `${deviceId}::${cwd}::${sessionName}`
-am.panes          string[]  Agent.key
-am.selected       'all' | 'fav' | Space.key
-am.collapsed / am.spacesOpen / am.agentsOpen   boolean
+// localStorage
+corral.desktop.v1.devices / checkedDevices / favorites / ui   见 CLIENT-CONTRACT §4（⛔ token 不放这里，见下）
+corral.workspace.v1 / v2   工作区分屏布局（Tab、分屏树、activePane），见 src/lib/workspaceLayout.js
+corral.fav            string[]  形如 `${deviceId}::${cwd}::${sessionName}`
+corral.selected       'all' | 'fav' | Space.key
+corral.collapsed / corral.spacesOpen / corral.agentsOpen   boolean
 ```
 🔴 **token 不写 localStorage**：走 Rust 侧 `tauri-plugin-store`，落 `$APP_DATA/devices.json`（文件权限 0600）。前端只读回 `{id,name,url,online}`，token 由 Rust 在建连时注入；UI 里 token 输入框恒为 `type="password"`，任何日志/toast/错误文案都不得回显 token。
 
-启动恢复：`am.panes` 里指向已不存在的 Agent.key 在首个 listing 到达后静默剔除。
+启动恢复：工作区布局里指向已不存在的 Agent.key 在首个 listing 到达后静默剔除。
 生命周期 pending 不落盘；断线、错误或超时解除 loading，不自动重试。关闭请求在权威删除前保留行与工作区，权威删除后沿既有 190ms 退场路径清理。
 
 ---
@@ -985,7 +983,7 @@ PROVIDER_LABEL  // §8.2 最后一列（旧封存 UI 别名仍可读）
 
 ## 11. 与设计稿的偏差决策（汇总，供评审）
 
-1. 品牌名 `Motrix Agent` → **AgentMirror**（产品已定名）。
+1. 品牌名 `Motrix Agent` → **Corral**（产品已定名）。
 2. 假 traffic lights → 2026-08-22 再裁定：隐藏系统灯、hover 运动场胶囊（四钮），保留 Cmd+W/Q。
 3. 状态从布尔 `running` 扩到**协议五值**；新增 `blocked` 琥珀脉冲、`done` 绿色对勾、`unknown` 浅灰空心点。
 4. Space 行**新增**设备徽章与双列数字徽标（侧栏文件夹行状态灯已正式退役，收敛为双列数字徽标；顶部 TabBar 呼吸灯保留，2026-09-17 裁定），设计稿的 Space 行没有这两样。
@@ -1029,18 +1027,7 @@ PR93/94 的无底栏、图片一次上传后 attach_preview 预贴、不自动 E
 不新增 Finder 路径、provider 图标或快捷键策略；xterm 有意输入的原始 bytes 已按 §6.3 接入。初始化与离线构建约束见 CLIENT-CONTRACT §1。
 本次 Node/构建证据与真实测试 `.app` 证据分开，不能相互替代。
 
-## Window (Swift Shell)
-
-裁定日期：2026-09-16。方案 A 的 N1 提供 AppKit 窗口、WKWebView 本地静态资源容器与原生同步拖窗接缝；本段记录研发候选，不表示 Swift 壳已交付或玻璃验收通过。
-
-- Native 仅根据预报告的 chrome 空白矩形，在自身窗口的当前 `mouseDown` 同步调用 AppKit `performDrag(with:)`；按钮、Tab、关闭区、输入、终端与弹层优先排除。Swift 禁止 `window.startDragging` 异步 RPC。
-- macOS 自定义顶栏空白区双击由原生 `mouseDown` 显式切换窗口内 Zoom：目标严格为当前 `NSScreen.visibleFrame`，再次双击恢复进入 Zoom 前的 frame；不得调用原生 Fullscreen 或挤占 Dock/菜单栏（Issue #297，2026-09-24）。
-- resize、跨屏、全屏、reload/dispose 时清空可拖矩形。正式接缝使用单调 Native `geometryGeneration` 与布局前 `disarm`/`arm` 屏障；同尺寸 DOM 动画仍须由前端在布局提交前 disarm，不得在未握手或几何失效时默认整页可拖。
-- React 保留 Tab 和业务交互。N1 的系统标题栏是装配起点，最终标题栏/安全留白须在 F2/I1 与既有布局同候选验收，不擅自改变 header 几何。
-- `GlassChrome` 在 macOS 26+ 挂载公共 `NSGlassEffectView`/`NSGlassEffectContainerView`，旧系统、减少透明度或提高对比度时降级为实底并保留清晰边界；终端/canvas 保持实底。WK 背景实际穿透未通过交付面验证前，不声明玻璃合成验收完成。
-- **原生不透明承载面与主题契约（2026-09-24，PR #307 收口）**：C1 实验/交付候选固定 `NSWindow.isOpaque = true`、`WKWebView.drawsBackground = true`；Swift 窗口底色与 `WKWebView.underPageBackgroundColor` 必须由同一有效主题同步，浅色为 `#FBFAF8`，深色为 `#0F1115`，禁止只硬编码暗色。React 三态主题（light / dark / system）生效后经 `window.setTheme` 原生 bridge 更新两者。
-- **材质与层级**：root 下 `GlassChrome` 只占顶部 38px `headerFrame`，位于覆盖全 root 的 WKWebView 之下；drag surface / 原生标题栏控件位于最上层。system glass、legacy visual effect、opaque accessibility fallback 严格互斥；终端舞台不进入 `behindWindow` 材质采样区。以上是不透明承载面与层级契约，不等同于 GPU/WindowServer 根治证明，真实 `.app` 仍需独立消融验收。
-- bundle 页面限定 `agentmirror://app/index.html`，只对可信主 frame 暴露 `native` handler；服务由 I1 注入，未配置返回不可用。页面重载换代并取消 pending。资源响应使用 `HTTPURLResponse` 的白名单 MIME、200/206/416 状态与单范围流式传输；实际候选 `.app` 仍须按交付面验收。
+## Windows 平台
 
 ### Windows Local 监听（2026-09-23，Issue #240）
 
