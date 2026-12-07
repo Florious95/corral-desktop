@@ -35,6 +35,28 @@ function checkDraft(draft, { tag, source }) {
     'Expected an unpublished draft for this version and source SHA');
 }
 
+function draftAssets(draft, names) {
+  const assets = new Map(draft.assets.map((asset) => [asset.name, asset]));
+  requireThat(draft.assets.length === names.length + 1 && [...names, CHECKSUMS].every((name) => assets.get(name)?.state === 'uploaded'),
+    'Draft asset set does not match the expected Windows packages');
+  return assets;
+}
+
+async function requireProtectedEnvironment(api) {
+  const path = '/environments/windows-release';
+  const env = await api(path, { missing: true });
+  const hasReviewer = env?.protection_rules?.some((rule) => rule.type === 'required_reviewers' &&
+    rule.prevent_self_review !== true && rule.reviewers?.some(({ type, reviewer }) =>
+      type === 'User' && reviewer?.login === 'Florious95'));
+  requireThat(hasReviewer, 'Configure windows-release with Florious95 as a required reviewer and allow self-review');
+  const policy = env.deployment_branch_policy;
+  requireThat(policy?.custom_branch_policies === true && policy.protected_branches === false,
+    'Configure windows-release with a selected deployment branch policy for main');
+  const { total_count, branch_policies } = await api(`${path}/deployment-branch-policies`);
+  requireThat(total_count === 1 && branch_policies?.length === 1 && branch_policies[0].type === 'branch' &&
+    branch_policies[0].name === 'main', 'Only the main branch may deploy to windows-release');
+}
+
 export async function stageRelease(api, identity, dir) {
   const { source, tag, names } = identity;
   const files = await Promise.all(names.map(async (name) => [name, await readFile(join(dir, name))]));
@@ -54,11 +76,16 @@ export async function stageRelease(api, identity, dir) {
       '- Includes the bundled WSL2 session service.\n\nVerify downloads against `SHA256SUMS`.',
   } });
   checkDraft(draft, identity);
-  for (const [name, bytes] of [...files, [CHECKSUMS, checksums]]) {
-    const asset = await api(`/releases/${draft.id}/assets?name=${encodeURIComponent(name)}`, { method: 'POST', bytes });
-    requireThat(asset.name === name && asset.digest === `sha256:${sha256(bytes)}`, `Upload digest mismatch: ${name}`);
+  const uploads = [...files, [CHECKSUMS, checksums]];
+  for (const [name, bytes] of uploads) {
+    await api(`/releases/${draft.id}/assets?name=${encodeURIComponent(name)}`, { method: 'POST', bytes });
   }
-  checkDraft(await api(`/releases/${draft.id}`), identity);
+  const staged = await api(`/releases/${draft.id}`);
+  checkDraft(staged, identity);
+  const assets = draftAssets(staged, names);
+  for (const [name, bytes] of uploads) {
+    requireThat(assets.get(name).digest === `sha256:${sha256(bytes)}`, `Upload digest mismatch: ${name}`);
+  }
   requireThat(!await api(`/git/ref/tags/${tag}`, { missing: true }), 'Unexpected public tag after staging draft');
   return { id: draft.id, checksumsSha256: sha256(checksums) };
 }
@@ -66,11 +93,10 @@ export async function stageRelease(api, identity, dir) {
 export async function publishRelease(api, identity, draftId, acceptedDigest) {
   const { source, tag, names } = identity;
   requireThat(/^[1-9]\d*$/.test(draftId) && HEX256.test(acceptedDigest), 'Draft ID and accepted SHA256SUMS digest required');
+  await requireProtectedEnvironment(api);
   const draft = await api(`/releases/${draftId}`);
   checkDraft(draft, identity);
-  const assets = new Map(draft.assets.map((asset) => [asset.name, asset]));
-  requireThat(draft.assets.length === names.length + 1 && [...names, CHECKSUMS].every((name) => assets.has(name)),
-    'Draft asset set does not match the expected Windows packages');
+  const assets = draftAssets(draft, names);
   const manifest = assets.get(CHECKSUMS);
   const contents = await api(`/releases/assets/${manifest.id}`, { download: true });
   requireThat(sha256(contents) === acceptedDigest, 'Draft checksum manifest does not match acceptance');
@@ -78,13 +104,13 @@ export async function publishRelease(api, identity, draftId, acceptedDigest) {
   requireThat(lines.length === names.length && names.every((name, i) => {
     const digest = lines[i].slice(0, 64);
     const asset = assets.get(name);
-    return HEX256.test(digest) && lines[i] === `${digest}  ${name}` && asset.state === 'uploaded' && asset.digest === `sha256:${digest}`;
+    return HEX256.test(digest) && lines[i] === `${digest}  ${name}` && asset.digest === `sha256:${digest}`;
   }), 'Draft package digests do not match acceptance');
 
   const ref = await api(`/git/ref/tags/${tag}`, { missing: true });
   if (ref) requireThat(ref.object.type === 'commit' && ref.object.sha === source, 'Existing tag points to different source');
   else await api('/git/refs', { method: 'POST', data: { ref: `refs/tags/${tag}`, sha: source } });
-  const published = await api(`/releases/${draftId}`, { method: 'PATCH', data: { draft: false, make_latest: 'false' } });
+  const published = await api(`/releases/${draftId}`, { method: 'PATCH', data: { draft: false, make_latest: 'true' } });
   requireThat(published.draft === false && published.tag_name === tag, 'Draft was not published');
   return published.html_url;
 }

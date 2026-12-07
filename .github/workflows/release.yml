@@ -32,8 +32,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  validate-dispatch:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_ACTION: ${{ inputs.action }}
+      DRAFT_ID: ${{ inputs.draft_id }}
+      ACCEPTED_SHA256: ${{ inputs.accepted_sha256 }}
+    steps:
+      - name: Reject invalid release inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main || "$RELEASE_SOURCE" != "$GITHUB_SHA" ]]; then
+            echo 'Dispatch on main with its exact full commit SHA.' >&2
+            exit 1
+          fi
+          case "$RELEASE_ACTION" in
+            candidate) [[ -z "$DRAFT_ID" && -z "$ACCEPTED_SHA256" ]] || { echo 'Candidate does not take publish inputs.' >&2; exit 1; } ;;
+            publish) [[ "$DRAFT_ID" =~ ^[1-9][0-9]*$ && "$ACCEPTED_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo 'Publish requires a numeric draft ID and the accepted SHA256SUMS SHA-256.' >&2; exit 1; } ;;
+            *) echo 'Choose candidate or publish.' >&2; exit 1 ;;
+          esac
+
   windows-candidate:
-    if: github.ref == 'refs/heads/main' && inputs.source_sha == github.sha && inputs.action == 'candidate'
+    needs: validate-dispatch
+    if: inputs.action == 'candidate'
     runs-on: windows-latest
     permissions:
       contents: write # Needed to create the draft and upload to it; no public Actions artifact.
@@ -112,9 +134,13 @@ jobs:
           $result >> $env:GITHUB_STEP_SUMMARY
 
   publish-accepted-draft:
-    if: github.ref == 'refs/heads/main' && inputs.source_sha == github.sha && inputs.action == 'publish' && inputs.draft_id != '' && inputs.accepted_sha256 != ''
+    needs: validate-dispatch
+    if: inputs.action == 'publish'
     runs-on: ubuntu-latest
     environment: windows-release
+    permissions:
+      actions: read # Verify the deployment environment policy before writing.
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,8 +151,7 @@ jobs:
           node-version: 22
       - name: Verify the accepted draft and publish without rebuilding
         env:
-          # Environment-scoped only. No write-capable job token or repository-secret fallback.
-          GH_TOKEN: ${{ secrets.CORRAL_WINDOWS_PUBLISH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           DRAFT_ID: ${{ inputs.draft_id }}
           ACCEPTED_SHA256: ${{ inputs.accepted_sha256 }}
         run: node scripts/windows-release.mjs publish
