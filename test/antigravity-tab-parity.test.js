@@ -152,7 +152,7 @@ test('letter badges use the native fallback tints: opencode, secondary when acti
   assert.match(dark, /--text-muted:\s*#9DAABB;/i);
 });
 
-test('New Agent never offers Antigravity, even when a host advertises it', () => {
+test('New Agent never offers Antigravity, and never invents launchers a host did not advertise', () => {
   const render = (launchers) => renderToStaticMarkup(createElement(NewAgentDialog, {
     open: true, spaceName: 'proj', launchers, onCreate() {}, onCancel() {},
   }));
@@ -164,10 +164,19 @@ test('New Agent never offers Antigravity, even when a host advertises it', () =>
   assert.match(mixed, /Claude Code/);
   assert.doesNotMatch(mixed, /Antigravity/);
 
-  // A host that only advertises Antigravity gets the ordinary fallback, still without it.
+  // A host that only advertises Antigravity offers nothing: the defaults must not stand in for
+  // launchers it never advertised, so there are no cards and nothing can be submitted.
   const only = render([{ provider: 'antigravity', display_name: 'Antigravity', supports_bypass: false }]);
   assert.doesNotMatch(only, /Antigravity/);
-  assert.equal((only.match(/class="chr-btn-reset nad-tile"/g) || []).length, DEFAULT_LAUNCHERS.length);
+  assert.equal((only.match(/nad-tile"/g) || []).length, 0);
+  assert.match(only, /class="nad-empty" role="status"/);
+  assert.match(only, /<button type="submit" class="chr-btn-reset chr-btn chr-btn-primary" disabled="">/);
+  for (const launcher of DEFAULT_LAUNCHERS) assert.doesNotMatch(only, new RegExp(`>${launcher.display_name}<`));
+
+  // Only a host that advertises nothing at all gets the default list, which never includes Antigravity.
+  const none = render([]);
+  assert.equal((none.match(/class="chr-btn-reset nad-tile"/g) || []).length, DEFAULT_LAUNCHERS.length);
+  assert.doesNotMatch(none, /Antigravity/);
   assert.ok(!DEFAULT_LAUNCHERS.some((launcher) => launcher.provider === 'antigravity'));
 });
 
