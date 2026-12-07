@@ -21,6 +21,10 @@ final class CorralAcceptanceDriver {
     private var lastDrag: [String: Any] = [:]
     private var lastPointer: CGPoint?
     private var lastPointerEventUptime: TimeInterval = 0
+    private var lastDragOut = ""
+    private var lastMenu: [[String: Any]] = []
+    private var keptMenu: NSMenu?
+    private var lastMenuLive: [String: Any] = [:]
 
     static func directory(environment: [String: String]) throws -> URL? {
         guard let path = environment["CORRAL_NATIVE_ACCEPTANCE_DIRECTORY"] else { return nil }
@@ -272,6 +276,7 @@ final class CorralAcceptanceDriver {
             if let theme = command["theme"] as? String { preferences.theme = ThemePreference(rawValue: theme) ?? preferences.theme }
             if let mode = command["piOpenMode"] as? String { preferences.piOpenMode = PiOpenMode(rawValue: mode) ?? preferences.piOpenMode }
             if let layout = command["sidebarLayout"] as? String { preferences.sidebarLayout = SidebarLayout(rawValue: layout) ?? preferences.sidebarLayout }
+            if let order = command["sidebarOrder"] as? String { preferences.sidebarOrder = SidebarOrder(rawValue: order) ?? preferences.sidebarOrder }
             try await coordinator.updateUserPreferences(preferences)
         case "new-agent-dialog": coordinator.showNewAgentDialog()
         case "settings": workspace.onSettings?()
@@ -338,6 +343,79 @@ final class CorralAcceptanceDriver {
             if let title = command["title"] as? String {
                 guard let action = cell.accessibilityCustomActions()?.first(where: { $0.name == title }), action.handler?() == true else { throw Failure.missingView }
             } else if !cell.accessibilityPerformPress() { throw Failure.missingView }
+        case "agent-events":
+            // Presses, drags and releases on the Agents list at window points, in order, as the table receives them.
+            guard let steps = command["events"] as? [[Any]] else { throw Failure.invalidCommand }
+            let table = workspace.sidebar.agentsTable
+            let kinds: [String: NSEvent.EventType] = ["down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp]
+            try events(in: table, points: steps.map { step -> (NSEvent.EventType, CGPoint) in
+                guard step.count == 3, let kind = (step[0] as? String).flatMap({ kinds[$0] }),
+                      let x = step[1] as? CGFloat, let y = step[2] as? CGFloat else { throw Failure.invalidCommand }
+                return (kind, table.convert(CGPoint(x: x, y: y), from: nil))
+            })
+        case "agent-menu":
+            // The Agents list's right-click menu at a window point; `title` performs the item starting with it, and `keep`
+            // holds the menu for "fire-kept-menu". `width`×`height` resizes the window right after, in the same turn, before
+            // anything the item queued has run.
+            guard let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat,
+                  let event = NSEvent.mouseEvent(with: .rightMouseDown, location: CGPoint(x: x, y: y), modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { throw Failure.invalidCommand }
+            let menu = workspace.sidebar.agentsTable.menu(for: event)
+            menu?.update()
+            lastMenu = menu?.items.map { ["title": $0.title, "enabled": $0.isEnabled] } ?? []
+            if command["keep"] as? Bool == true { keptMenu = menu }
+            if let prefix = command["title"] as? String {
+                guard let item = menu?.items.first(where: { $0.title.hasPrefix(prefix) }), item.isEnabled, let action = item.action,
+                      NSApp.sendAction(action, to: item.target, from: item) else { throw Failure.missingView }
+                lastMenu = lastMenu.map { $0.merging(["firedOnStage": workspace.stageContainer.splitView.bounds.width]) { $1 } }
+                if let width = command["width"] as? CGFloat, let height = command["height"] as? CGFloat {
+                    window.setContentSize(NSSize(width: width, height: height))
+                }
+            }
+            withExtendedLifetime(menu) {}
+        case "agent-menu-live":
+            // The Agents list's right-click menu really tracking (NSMenu.popUp's modal loop). While it is open the window
+            // takes `width`×`height`; `ms` later the item starting with `title` is chosen, still open, and tracking ends.
+            guard let x = command["x"] as? CGFloat, let y = command["y"] as? CGFloat, let width = command["width"] as? CGFloat,
+                  let height = command["height"] as? CGFloat, let ms = command["ms"] as? Int, let prefix = command["title"] as? String,
+                  let event = NSEvent.mouseEvent(with: .rightMouseDown, location: CGPoint(x: x, y: y), modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                  let menu = workspace.sidebar.agentsTable.menu(for: event) else { throw Failure.invalidCommand }
+            keptMenu = menu
+            lastMenuLive = ["tracking": false]
+            let began = Date()
+            let tracking = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: menu, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.lastMenuLive["tracking"] = true }
+            }
+            defer { NotificationCenter.default.removeObserver(tracking) }
+            let resize = Timer(timeInterval: 0.3, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.coordinator.windowController.window?.setContentSize(NSSize(width: width, height: height)) }
+            }
+            let choose = Timer(timeInterval: 0.3 + Double(ms) / 1000, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let menu = self.keptMenu else { return }
+                    if let index = menu.items.firstIndex(where: { $0.title.hasPrefix(prefix) }) {
+                        self.lastMenuLive["enabledWhileOpen"] = menu.items[index].isEnabled
+                        self.lastMenuLive["chosenAfter"] = Date().timeIntervalSince(began)
+                        menu.performActionForItem(at: index)
+                    }
+                    menu.cancelTracking()
+                }
+            }
+            RunLoop.main.add(resize, forMode: .common)
+            RunLoop.main.add(choose, forMode: .common)
+            menu.popUp(positioning: nil, at: workspace.sidebar.agentsTable.convert(CGPoint(x: x, y: y), from: nil), in: workspace.sidebar.agentsTable)
+            lastMenuLive["trackedSeconds"] = Date().timeIntervalSince(began)
+        case "fire-kept-menu":
+            // An item of the kept menu fired later, as a menu left open across a change fires it: without validating it again.
+            guard let prefix = command["title"] as? String, let item = keptMenu?.items.first(where: { $0.title.hasPrefix(prefix) }),
+                  let action = item.action, NSApp.sendAction(action, to: item.target, from: item) else { throw Failure.missingView }
+        case "drag-source":
+            // "record" notes a card dragged out of the Agents column instead of starting AppKit's drag session (the window
+            // server's drag cannot follow synthetic events); "real" restores it. A recorded card is dropped with "drop".
+            workspace.sidebar.overrideAgentDragOut(command["source"] as? String == "record" ? { [weak self] id in self?.lastDragOut = id.rawValue } : nil)
         case "agent-press":
             // One half of a press on an agent row, so a held press can be observed between the two.
             guard let session = command["session"] as? String, let phase = command["phase"] as? String,
@@ -653,7 +731,10 @@ final class CorralAcceptanceDriver {
             "spaces": sidebar.spaces.map { ["id": $0.id.uuidString, "name": $0.name, "pinned": $0.isPinned] as [String: Any] },
             "selectedSpace": sidebar.selectedSpaceID.uuidString, "selectedSpaceRow": sidebar.spacesTable.selectedRow,
             "agentOrder": sidebar.agents.map { $0.sessionID?.rawValue ?? "" }, "selectedAgentRow": sidebar.agentsTable.selectedRow,
-            "agentRows": sidebar.agents.map { ["id": $0.sessionID?.rawValue ?? "", "active": $0.isActive, "favorite": $0.isFavorite, "status": "\($0.status)"] as [String: Any] }
+            "agentRows": sidebar.agents.map { ["id": $0.sessionID?.rawValue ?? "", "active": $0.isActive, "favorite": $0.isFavorite, "status": "\($0.status)"] as [String: Any] },
+            "picked": sidebar.pickedSessionIDs.map(\.rawValue), "selectedAgentRows": Array(sidebar.agentsTable.selectedRowIndexes),
+            "agentRowFrames": sidebar.agents.indices.map { rect(sidebar.agentsTable.convert(sidebar.agentsTable.rect(ofRow: $0), to: nil)) },
+            "agentsColumn": sidebar.agentsTable.enclosingScrollView.map { rect($0.convert($0.bounds, to: nil)) } ?? []
         ]
     }
     private func rect(_ frame: CGRect) -> [CGFloat] { [frame.minX, frame.minY, frame.width, frame.height] }
@@ -734,6 +815,7 @@ final class CorralAcceptanceDriver {
             "switchSamples": switchSamples,
             "lastDrag": lastDrag,
             "lastPointerEventUptime": lastPointerEventUptime, "lastMouseDownUptime": lastMouseDownDispatchUptime,
+            "lastDragOut": lastDragOut, "lastMenu": lastMenu, "lastMenuLive": lastMenuLive,
             "inputAckSequence": coordinator.lastInputAcknowledgement?.sequence ?? 0,
             "inputAckSucceeded": coordinator.lastInputAcknowledgement?.succeeded ?? false,
             "workspace": try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)),

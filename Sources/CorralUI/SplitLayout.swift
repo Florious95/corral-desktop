@@ -28,6 +28,9 @@ public enum SplitLayout {
         public let parentFrame: CGRect
         public let minimumFirst: CGFloat
         public let minimumSecond: CGFloat
+        /// The gaps inside each child along the divider's axis, which the ratio does not share out.
+        public let firstGutters: CGFloat
+        public let secondGutters: CGFloat
         public var firstExtent: CGFloat { direction == .horizontal ? frame.minX - parentFrame.minX : frame.minY - parentFrame.minY }
     }
 
@@ -57,8 +60,17 @@ public enum SplitLayout {
         }
     }
 
-    /// `usable = extent − gap`, `first = ⌊usable × ratio⌋`, remainder to the second child; when both subtree
-    /// minimums fit, the split is nudged so rounding never leaves a leaf below 120×60.
+    /// The gaps a subtree spends along an axis: one per split on that axis, on its most divided line.
+    static func gutters(in node: WorkspaceLayoutNode, along direction: SplitDirection) -> CGFloat {
+        guard case let .split(splitDirection, _, first, second) = node else { return 0 }
+        let inFirst = gutters(in: first, along: direction), inSecond = gutters(in: second, along: direction)
+        return splitDirection == direction ? inFirst + gap + inSecond : max(inFirst, inSecond)
+    }
+
+    /// `usable = extent − gap`; the ratio shares out the panes' own room, `usable` less the gaps inside both children
+    /// along the axis, so a 1:1:…:1 chain gives columns within a point of each other at any width:
+    /// `first = ⌊room × ratio⌋ + the first child's gaps`, remainder to the second child. When both subtree minimums
+    /// fit, the split is nudged so rounding never leaves a leaf below 120×60.
     public static func project(_ root: WorkspaceLayoutNode?, in bounds: CGRect) -> Projection {
         var projection = Projection()
         func visit(_ node: WorkspaceLayoutNode, _ rect: CGRect, _ path: String) {
@@ -70,7 +82,8 @@ public enum SplitLayout {
                 let horizontal = direction == .horizontal
                 let usable = max(0, (horizontal ? rect.width : rect.height) - gap)
                 let minimumFirst = minimumExtent(of: first, along: direction), minimumSecond = minimumExtent(of: second, along: direction)
-                var firstExtent = (usable * CGFloat(validRatio(ratio))).rounded(.down)
+                let firstGutters = gutters(in: first, along: direction), secondGutters = gutters(in: second, along: direction)
+                var firstExtent = min(share(max(0, usable - firstGutters - secondGutters), ratio) + firstGutters, usable)
                 if usable >= minimumFirst + minimumSecond {
                     firstExtent = min(max(firstExtent, minimumFirst), usable - minimumSecond)
                 }
@@ -82,7 +95,8 @@ public enum SplitLayout {
                     : (CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: firstExtent),
                        CGRect(x: rect.minX, y: rect.minY + firstExtent, width: rect.width, height: gap),
                        CGRect(x: rect.minX, y: rect.minY + firstExtent + gap, width: rect.width, height: secondExtent))
-                projection.dividers.append(Divider(path: path, direction: direction, ratio: validRatio(ratio), frame: gapRect, parentFrame: rect, minimumFirst: minimumFirst, minimumSecond: minimumSecond))
+                projection.dividers.append(Divider(path: path, direction: direction, ratio: validRatio(ratio), frame: gapRect, parentFrame: rect, minimumFirst: minimumFirst, minimumSecond: minimumSecond,
+                                                    firstGutters: firstGutters, secondGutters: secondGutters))
                 visit(first, firstRect, path + ".first")
                 visit(second, secondRect, path + ".second")
             }
@@ -99,8 +113,8 @@ public enum SplitLayout {
         let minimumFirst = divider.minimumFirst, maximumFirst = usable - divider.minimumSecond
         guard usable > 0, maximumFirst >= minimumFirst else { return nil }
         let first = min(max((divider.firstExtent + delta).rounded(), minimumFirst), maximumFirst)
-        guard first != divider.firstExtent else { return nil }
-        let size = Double(usable), target = Double(first)
+        guard first != divider.firstExtent, usable > divider.firstGutters + divider.secondGutters else { return nil }
+        let size = Double(usable - divider.firstGutters - divider.secondGutters), target = Double(first - divider.firstGutters)
         var ratio: Double
         if first <= minimumFirst {
             ratio = (target / size * 10_000).rounded(.up) / 10_000
@@ -108,7 +122,7 @@ public enum SplitLayout {
             ratio = (target / size * 10_000).rounded(.down) / 10_000
         } else {
             ratio = ((target + 0.5) / size * 10_000).rounded() / 10_000
-            let projected = (size * ratio).rounded(.down)
+            let projected = Double(share(size, ratio))
             if projected < target { ratio = (target / size * 10_000).rounded(.up) / 10_000 }
             else if projected > target { ratio = (target / size * 10_000).rounded(.down) / 10_000 }
         }
@@ -149,6 +163,9 @@ public enum SplitLayout {
         }
         return best.edge
     }
+
+    /// ⌊room × ratio⌋, so a ratio such as 1/3 landing a hair under a whole point still gives that point.
+    private static func share(_ room: CGFloat, _ ratio: Double) -> CGFloat { (room * CGFloat(validRatio(ratio)) + 1e-6).rounded(.down) }
 
     private static func validRatio(_ ratio: Double) -> Double { ratio.isFinite && ratio > 0 && ratio < 1 ? ratio : 0.5 }
 }

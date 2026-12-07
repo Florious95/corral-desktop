@@ -501,6 +501,372 @@ final class MultiTabCoexistenceTests: XCTestCase {
         XCTAssertEqual(try look(ids[1]), alone["twoColumn docked Space held"], "leaving it for another Tab leaves no mark")
     }
 
+    /// Sweeping up or down the Agents list picks the rows it spans, at most five, in one or two columns, top-down or
+    /// bottom-up, docked or floating, in its Space or Favorites. While rows are picked a click toggles one (still at most
+    /// five) and opens nothing, and a click on no row ends picking and selects the active session's row again.
+    func testSweepingTheAgentsListPicksUpToFiveRowsThatClicksToggleAndABlankClickClears() async throws {
+        let fixture = try await makeFixture(references: (1...7).map { "pick-\($0)" }) { store, ids in
+            _ = try await store.smartOpenSession(ids[0], gesture: .doubleClick)
+        }
+        defer { cleanup(fixture) }
+        let coordinator = fixture.coordinator, ids = fixture.sessionIDs, window = fixture.window
+        let workspace = coordinator.workspaceView, sidebar = workspace.sidebar, table = sidebar.agentsTable
+        let listed = await waitUntil { sidebar.agents.count == 7 && sidebar.spaces.contains { $0.kind == .workspace } }
+        XCTAssertTrue(listed)
+        for id in ids {
+            let agent = try XCTUnwrap(sidebar.agents.first { $0.sessionID == id })
+            let item = try XCTUnwrap(sidebar.agentContextMenu(for: agent.id)?.items.first { $0.title == "收藏" })
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        }
+        let favorited = await waitUntil { coordinator.workspaceState.favorites.count == 7 }
+        XCTAssertTrue(favorited)
+        let space = try XCTUnwrap(sidebar.spaces.first { $0.kind == .workspace }).id
+        let expand = try XCTUnwrap(descendants(of: workspace.tabBar).first { $0.accessibilityIdentifier() == "corral.sidebar.expand" } as? NSButton)
+        let enter = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        func settle() async { window.contentView?.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(150)); window.contentView?.layoutSubtreeIfNeeded() }
+        func center(_ row: Int) -> NSPoint { let rect = table.convert(table.rect(ofRow: row), to: nil); return NSPoint(x: rect.midX, y: rect.midY) }
+        /// One press, sweep and release, delivered as the window delivers them; it never pauses.
+        func sweep(_ rows: [Int]) {
+            send(.leftMouseDown, at: center(rows[0]), in: window)
+            for row in rows.dropFirst() { send(.leftMouseDragged, at: center(row), in: window) }
+            send(.leftMouseUp, at: center(rows[rows.count - 1]), in: window)
+        }
+        func click(_ point: NSPoint) { send(.leftMouseDown, at: point, in: window); send(.leftMouseUp, at: point, in: window) }
+        /// A point of the list that no row covers: below a top-down list, above a bottom-up one.
+        func blank() throws -> NSPoint {
+            let scroll = try XCTUnwrap(table.enclosingScrollView), list = scroll.convert(scroll.bounds, to: nil)
+            let rows = (0..<table.numberOfRows).reduce(CGRect.null) { $0.union(table.convert(table.rect(ofRow: $1), to: nil)) }
+            if rows.minY - list.minY > 20 { return NSPoint(x: list.midX, y: (list.minY + rows.minY) / 2) }
+            XCTAssertGreaterThan(list.maxY - rows.maxY, 20, "the list has room left over")
+            return NSPoint(x: list.midX, y: (rows.maxY + list.maxY) / 2)
+        }
+
+        for (layout, order, floating, shown) in [(SidebarLayout.singleColumn, SidebarOrder.topDown, false, space),
+                                                  (.twoColumn, .bottomUp, false, CorralSidebarSpace.favoritesID),
+                                                  (.singleColumn, .bottomUp, true, CorralSidebarSpace.favoritesID),
+                                                  (.twoColumn, .topDown, true, space)] {
+            let label = "\(layout.rawValue) \(order) \(floating ? "floating" : "docked")"
+            var preferences = coordinator.userPreferences
+            preferences.sidebarLayout = layout; preferences.sidebarOrder = order; preferences.sidebarCollapsed = floating
+            try await coordinator.updateUserPreferences(preferences)
+            await settle()
+            if floating {
+                expand.mouseEntered(with: enter)
+                let floated = await waitUntil(timeout: .seconds(2)) { workspace.isSidebarFloating }
+                XCTAssertTrue(floated, label)
+            }
+            sidebar.selectSpace(id: shown)
+            await settle()
+            XCTAssertTrue(sidebar.isTwoColumn == (layout == .twoColumn) && sidebar.order == order && sidebar.agents.count == 7, label)
+            let before = coordinator.workspaceState
+            let active = try XCTUnwrap(sidebar.agents.firstIndex { $0.sessionID == before.visibleSessionID })
+            XCTAssertEqual(table.selectedRowIndexes, [active], "\(label): the active session's row is selected")
+
+            sweep([0, 1, 2, 3, 4, 5, 6])
+            XCTAssertEqual(table.selectedRowIndexes, IndexSet(0...4), "\(label): a sweep down picks the pressed row and four more")
+            click(center(2))
+            XCTAssertEqual(table.selectedRowIndexes, [0, 1, 3, 4], "\(label): a click on a picked row drops it")
+            click(center(6))
+            XCTAssertEqual(table.selectedRowIndexes, [0, 1, 3, 4, 6], "\(label): a click on another row picks it")
+            click(center(5))
+            XCTAssertEqual(table.selectedRowIndexes, [0, 1, 3, 4, 6], "\(label): never more than five")
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(coordinator.workspaceState, before, "\(label): picking opens and switches nothing")
+            click(try blank())
+            XCTAssertEqual(table.selectedRowIndexes, [active], "\(label): a click on no row ends picking")
+
+            sweep([6, 5, 4, 3, 2, 1, 0])
+            XCTAssertEqual(table.selectedRowIndexes, IndexSet(2...6), "\(label): a sweep up picks the pressed row and four above")
+            click(try blank())
+            XCTAssertEqual(table.selectedRowIndexes, [active], label)
+            click(center(3))
+            let opened = await waitUntil { coordinator.workspaceState.visibleSessionID == sidebar.agents[3].sessionID }
+            XCTAssertTrue(opened, "\(label): after picking ends a click opens its session again")
+            if floating {
+                expand.performClick(nil)
+                let pinned = await waitUntil { !workspace.isSidebarCollapsed && !coordinator.userPreferences.sidebarCollapsed }
+                XCTAssertTrue(pinned, label)
+            }
+        }
+    }
+
+    /// The right-click on picked sessions opens them side by side in a new Tab just right of the active one: one column
+    /// each, left to right in list order, equal widths, shown at once, and picking ends. Tabs that showed them keep them,
+    /// the new Tab survives switching away and back and a reload, five columns fit, and a stage too narrow for them
+    /// withholds the action.
+    func testTheRightClickOpensPickedSessionsSideBySideInANewTabRightOfTheActiveOne() async throws {
+        let fixture = try await makeFixture(references: (1...7).map { "side-\($0)" }) { store, ids in
+            _ = try await store.smartOpenSession(ids[0], gesture: .doubleClick)
+            _ = try await store.createTab()
+            _ = try await store.smartOpenSession(ids[6], gesture: .doubleClick)
+            _ = try await store.switchTab(await store.snapshot().tabs[0].id)
+        }
+        defer { cleanup(fixture) }
+        let coordinator = fixture.coordinator, ids = fixture.sessionIDs, window = fixture.window
+        let workspace = coordinator.workspaceView, sidebar = workspace.sidebar, table = sidebar.agentsTable
+        let listed = await waitUntil { sidebar.agents.count == 7 }
+        XCTAssertTrue(listed)
+        let home = coordinator.workspaceState.tabs[0].id, other = coordinator.workspaceState.tabs[1].id
+        XCTAssertEqual(coordinator.workspaceState.activeTabID, home)
+        func settle() async { window.contentView?.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(150)); window.contentView?.layoutSubtreeIfNeeded() }
+        func center(_ row: Int) -> NSPoint { let rect = table.convert(table.rect(ofRow: row), to: nil); return NSPoint(x: rect.midX, y: rect.midY) }
+        func sweep(_ rows: ClosedRange<Int>, upward: Bool = false) {
+            let path = upward ? Array(rows.reversed()) : Array(rows)
+            send(.leftMouseDown, at: center(path[0]), in: window)
+            for row in path.dropFirst() { send(.leftMouseDragged, at: center(row), in: window) }
+            send(.leftMouseUp, at: center(path[path.count - 1]), in: window)
+        }
+        func menu(at row: Int) throws -> NSMenu {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: center(row), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let menu = try XCTUnwrap(table.menu(for: event))
+            menu.update()
+            return menu
+        }
+        func open(_ count: Int, from row: Int) throws {
+            let item = try XCTUnwrap(try menu(at: row).items.first { $0.title == "在右侧新标签页并排打开（\(count)）" })
+            XCTAssertTrue(item.isEnabled)
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        }
+        func columns() -> [CGRect] { workspace.stageContainer.splitView.projection.panes.map(\.frame) }
+        /// The terminals the columns draw, left to right, as laid out in the window.
+        func terminals() -> [CGRect] {
+            func descendants(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(descendants) }
+            return descendants(workspace.stageContainer).compactMap { $0 as? CorralNativeTerminalView }.filter { !$0.isHiddenOrHasHiddenAncestor }
+                .map { $0.convert($0.bounds, to: nil) }.sorted { $0.minX < $1.minX }
+        }
+        /// Both the column cells and the terminals in them are equal to the point (whole-point stages leave at most one
+        /// point over, on the right).
+        func assertEqualColumns(_ count: Int, _ context: String, file: StaticString = #filePath, line: UInt = #line) {
+            for (name, frames) in [("cells", columns()), ("terminals", terminals())] {
+                let widths = frames.map(\.width)
+                XCTAssertEqual(widths.count, count, "\(name) (\(context))", file: file, line: line)
+                XCTAssertLessThanOrEqual((widths.max() ?? 0) - (widths.min() ?? 0), 1, "\(name) \(widths) (\(context))", file: file, line: line)
+            }
+        }
+
+        // Bottom-up lists read top to bottom on screen too: the columns follow the rows as shown, however they were swept.
+        var preferences = coordinator.userPreferences
+        preferences.sidebarOrder = .bottomUp
+        try await coordinator.updateUserPreferences(preferences)
+        sidebar.selectSpace(id: CorralSidebarSpace.allSpacesID)
+        await settle()
+        sweep(0...2, upward: true)
+        let picked = (0...2).compactMap { sidebar.agents[$0].sessionID }
+        XCTAssertTrue(picked.contains(ids[6]), "a session another Tab shows is among the picks")
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(0...2))
+        XCTAssertEqual(try menu(at: 5).items.map(\.title), ["在右侧新标签页并排打开（3）"], "the right-click offers the picks, wherever it lands")
+        try open(3, from: 1)
+        let three = await waitUntil { coordinator.workspaceState.tabs.count == 3 && coordinator.workspaceState.activeTab?.sessionIDs == picked }
+        XCTAssertTrue(three, "a new Tab shows the three picks")
+        var state = coordinator.workspaceState
+        let sideBySide = state.activeTabID
+        XCTAssertEqual(state.tabs.map(\.id), [home, sideBySide, other], "the new Tab sits just right of the Tab it was opened from")
+        XCTAssertEqual(state.activeTab?.root, WorkspaceLayoutNode.equalColumns(picked.map(WorkspaceLayoutNode.session)), "one row of equal columns")
+        XCTAssertEqual(state.visibleSessionID, picked[0], "the leftmost column has the focus")
+        XCTAssertNil(state.previewUID)
+        XCTAssertEqual(state.tabs.first { $0.id == home }?.sessionIDs, [ids[0]], "the Tab they came from keeps its session")
+        XCTAssertEqual(state.tabs.first { $0.id == other }?.sessionIDs, [ids[6]])
+        await settle()
+        let threeColumns = columns()
+        XCTAssertEqual(workspace.stageContainer.splitView.projection.panes.map(\.sessionID), picked, "left to right in list order")
+        XCTAssertEqual(threeColumns.map(\.minX), threeColumns.map(\.minX).sorted())
+        XCTAssertTrue(threeColumns.allSatisfy { $0.minY == threeColumns[0].minY && $0.height == threeColumns[0].height }, "one row")
+        assertEqualColumns(3, "opened")
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: try XCTUnwrap(sidebar.agents.firstIndex { $0.sessionID == picked[0] })),
+                       "picking ended; the active session's row is selected")
+        let streams = picked.compactMap { id in ids.firstIndex(of: id).map { fixture.references[$0].rawValue } }
+        let subscribed = await waitUntil { streams.count == 3 && streams.allSatisfy(coordinator.subscribedSessionIDs.contains) }
+        XCTAssertTrue(subscribed, "every column streams")
+
+        // Switching away and back, and a reload from disk, keep the Tab as it was made.
+        await coordinator.selectWorkspaceTab(id: home)
+        let left = await waitUntil { coordinator.workspaceState.visibleSessionID == ids[0] }
+        XCTAssertTrue(left)
+        await coordinator.selectWorkspaceTab(id: sideBySide)
+        await settle()
+        XCTAssertEqual(coordinator.workspaceState.activeTab?.root, state.activeTab?.root)
+        XCTAssertEqual(columns(), threeColumns, "the columns come back where they were")
+        assertEqualColumns(3, "back from another Tab")
+        let openedSize = window.frame.size
+        for width: CGFloat in [1_700, 1_000, 760] {
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: width, height: openedSize.height)), display: true, animate: false)
+            await settle()
+            assertEqualColumns(3, "a \(width)pt window, \(workspace.stageContainer.splitView.bounds.width)pt stage")
+        }
+        window.setFrame(NSRect(origin: window.frame.origin, size: openedSize), display: true, animate: false)
+        await settle()
+        XCTAssertEqual(columns(), threeColumns, "and back at the first width, where they were")
+        let reloaded = try CorralWorkspaceStore(applicationSupportDirectory: fixture.root)
+        let persisted = await reloaded.snapshot().tabs
+        XCTAssertEqual(persisted, coordinator.workspaceState.tabs, "and survive a reload")
+
+        // Five fit on this stage; the new Tab again goes just right of the active one.
+        preferences = coordinator.userPreferences
+        preferences.sidebarOrder = .topDown
+        try await coordinator.updateUserPreferences(preferences)
+        await settle()
+        sweep(0...6)
+        let five = (0...4).compactMap { sidebar.agents[$0].sessionID }
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(0...4))
+        try open(5, from: 0)
+        let opened = await waitUntil { coordinator.workspaceState.tabs.count == 4 && coordinator.workspaceState.activeTab?.sessionIDs == five }
+        XCTAssertTrue(opened)
+        state = coordinator.workspaceState
+        XCTAssertEqual(state.tabs.map(\.id).firstIndex(of: state.activeTabID), 2)
+        await settle()
+        XCTAssertEqual(columns().count, 5)
+        XCTAssertTrue(columns().allSatisfy { $0.width >= SplitLayout.minimumPaneWidth }, "five columns keep the pane minimum")
+        assertEqualColumns(5, "five")
+
+        // A stage too narrow for five withholds the action and keeps the picks.
+        var frame = window.frame
+        frame.size.width = 760
+        window.setFrame(frame, display: true, animate: false)
+        await settle()
+        sweep(0...6)
+        let narrow = try menu(at: 0).items
+        XCTAssertEqual(narrow.map(\.title), ["窗口太窄，放不下 5 列并排"])
+        XCTAssertFalse(narrow[0].isEnabled)
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(0...4))
+        XCTAssertEqual(coordinator.workspaceState.tabs.count, 4)
+    }
+
+    /// The side-by-side item is judged when it fires, not when its menu was built: one taken at a wide window and fired
+    /// after the stage shrank below the columns' minimum changes nothing (no Tab, no resize, the picks stay), and the
+    /// same item works again once the window is wide enough.
+    func testASideBySideItemFiredAfterTheStageShrankChangesNothingUntilTheColumnsFitAgain() async throws {
+        let fixture = try await makeFixture(references: (1...4).map { "gate-\($0)" }) { store, ids in
+            _ = try await store.smartOpenSession(ids[0], gesture: .doubleClick)
+        }
+        defer { cleanup(fixture) }
+        let coordinator = fixture.coordinator, window = fixture.window
+        let workspace = coordinator.workspaceView, sidebar = workspace.sidebar, table = sidebar.agentsTable
+        let listed = await waitUntil { sidebar.agents.count == 4 }
+        XCTAssertTrue(listed)
+        func settle() async { window.contentView?.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(300)); window.contentView?.layoutSubtreeIfNeeded() }
+        func center(_ row: Int) -> NSPoint { let rect = table.convert(table.rect(ofRow: row), to: nil); return NSPoint(x: rect.midX, y: rect.midY) }
+        func resize(to size: NSSize) async {
+            var frame = window.frame
+            frame.size = size
+            window.setFrame(frame, display: true, animate: false)
+            await settle()
+        }
+        send(.leftMouseDown, at: center(0), in: window)
+        for row in 1...2 { send(.leftMouseDragged, at: center(row), in: window) }
+        send(.leftMouseUp, at: center(2), in: window)
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(0...2))
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: center(1), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(table.menu(for: event))
+        menu.update()
+        let item = try XCTUnwrap(menu.items.first { $0.title == "在右侧新标签页并排打开（3）" })
+        XCTAssertTrue(item.isEnabled, "three columns fit the wide stage")
+        let wide = window.frame.size
+
+        await resize(to: NSSize(width: 480, height: 540))
+        let stage = workspace.stageContainer.splitView.bounds
+        XCTAssertLessThan(stage.width, 3 * SplitLayout.minimumPaneWidth + 2 * SplitLayout.gap, "three columns no longer fit")
+        XCTAssertFalse(item.isEnabled, "the menu, still open, disables its item as the stage shrinks")
+        let state = coordinator.workspaceState
+        let panes = workspace.stageContainer.splitView.projection.panes, sent = await fixture.link.commands().count
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item), "the stale item still fires")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(coordinator.workspaceState, state, "no Tab is made or switched to")
+        let saved = await (try CorralWorkspaceStore(applicationSupportDirectory: fixture.root)).snapshot()
+        XCTAssertEqual(saved, state, "nothing is saved")
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(0...2), "the picks stay")
+        XCTAssertEqual(workspace.stageContainer.splitView.projection.panes, panes, "the stage keeps its panes")
+        let after = await fixture.link.commands().dropFirst(sent)
+        XCTAssertFalse(after.contains { switch $0 { case .resize, .subscribe, .unsubscribe: true; default: false } }, "no PTY is touched")
+        menu.update()
+        XCTAssertFalse(item.isEnabled, "validated again, it stays disabled")
+
+        await resize(to: wide)
+        XCTAssertTrue(item.isEnabled, "and enables it again once the columns fit")
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        let opened = await waitUntil { coordinator.workspaceState.tabs.count == 2 && coordinator.workspaceState.activeTab?.sessionIDs.count == 3 }
+        XCTAssertTrue(opened, "once the columns fit, the same item opens them")
+        let ended = await waitUntil { table.selectedRowIndexes.count == 1 }
+        XCTAssertTrue(ended, "and picking ends")
+    }
+
+    /// The open an enabled side-by-side item queues is judged as the store commits, on the window as it is then: a shrink
+    /// below the columns' minimum, or a change of picks, in the same turn as the item fired (before the queued open has
+    /// run) leaves no Tab, nothing saved, no PTY touched and the picks as they are; widened, with the picks back, it opens.
+    func testASideBySideOpenQueuedAtAWideWindowIsJudgedOnTheWindowItCommitsTo() async throws {
+        let fixture = try await makeFixture(references: (1...4).map { "race-\($0)" }) { store, ids in
+            _ = try await store.smartOpenSession(ids[0], gesture: .doubleClick)
+        }
+        defer { cleanup(fixture) }
+        let coordinator = fixture.coordinator, window = fixture.window
+        let workspace = coordinator.workspaceView, sidebar = workspace.sidebar, table = sidebar.agentsTable
+        let listed = await waitUntil { sidebar.agents.count == 4 }
+        XCTAssertTrue(listed)
+        func settle() async { window.contentView?.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(300)); window.contentView?.layoutSubtreeIfNeeded() }
+        func center(_ row: Int) -> NSPoint { let rect = table.convert(table.rect(ofRow: row), to: nil); return NSPoint(x: rect.midX, y: rect.midY) }
+        func click(_ row: Int) { send(.leftMouseDown, at: center(row), in: window); send(.leftMouseUp, at: center(row), in: window) }
+        func resize(to size: NSSize) { var frame = window.frame; frame.size = size; window.setFrame(frame, display: true, animate: false) }
+        let shown = Set(fixture.sessionIDs.indices.filter { coordinator.workspaceState.activeTab?.sessionIDs.contains(fixture.sessionIDs[$0]) == true }
+            .map { fixture.references[$0] })
+        func unchanged(since state: CorralWorkspaceState, commands sent: Int, picks: IndexSet, _ context: String) async throws {
+            try await Task.sleep(for: .milliseconds(500))
+            await settle()
+            XCTAssertEqual(coordinator.workspaceState, state, "no Tab is made or switched to (\(context))")
+            let saved = await (try CorralWorkspaceStore(applicationSupportDirectory: fixture.root)).snapshot()
+            XCTAssertEqual(saved, state, "nothing is saved (\(context))")
+            XCTAssertEqual(table.selectedRowIndexes, picks, "the picks stay as they are (\(context))")
+            let after = await fixture.link.commands().dropFirst(sent)
+            XCTAssertFalse(after.contains { switch $0 {
+                case let .resize(reference, _): !shown.contains(reference)
+                case .subscribe, .unsubscribe: true
+                default: false } }, "no PTY beyond the shown one is touched (\(context))")
+        }
+        send(.leftMouseDown, at: center(0), in: window)
+        for row in 1...2 { send(.leftMouseDragged, at: center(row), in: window) }
+        send(.leftMouseUp, at: center(2), in: window)
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(0...2))
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: center(1), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(table.menu(for: event))
+        menu.update()
+        let item = try XCTUnwrap(menu.items.first { $0.title == "在右侧新标签页并排打开（3）" })
+        let action = try XCTUnwrap(item.action), wide = window.frame.size
+        XCTAssertTrue(item.isEnabled, "three columns fit the wide stage")
+
+        // Fired, then shrunk in the same turn: the queued open finds the stage too narrow as it commits.
+        var state = coordinator.workspaceState, sent = await fixture.link.commands().count
+        XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
+        resize(to: NSSize(width: 480, height: 540))
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(workspace.stageContainer.splitView.bounds.width, 3 * SplitLayout.minimumPaneWidth + 2 * SplitLayout.gap,
+                          "three columns no longer fit")
+        try await unchanged(since: state, commands: sent, picks: IndexSet(0...2), "shrunk in the turn it fired")
+
+        // Fired at the wide window again, then a click drops a pick in the same turn: the open is for picks gone by then.
+        resize(to: wide)
+        await settle()
+        menu.update()
+        XCTAssertTrue(item.isEnabled, "the columns fit again")
+        state = coordinator.workspaceState
+        sent = await fixture.link.commands().count
+        XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
+        click(2)
+        try await unchanged(since: state, commands: sent, picks: IndexSet(0...1), "a pick dropped in the turn it fired")
+
+        // The pick back and the window wide, the same item opens the three side by side.
+        click(2)
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(0...2))
+        menu.update()
+        XCTAssertTrue(item.isEnabled)
+        XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
+        let opened = await waitUntil { coordinator.workspaceState.tabs.count == 2 && coordinator.workspaceState.activeTab?.sessionIDs.count == 3 }
+        XCTAssertTrue(opened, "once nothing stands in the way, the same item opens them")
+        let ended = await waitUntil { table.selectedRowIndexes.count == 1 }
+        XCTAssertTrue(ended, "and picking ends")
+    }
+
     // MARK: - Fixture
 
     /// Tab 1: shared | companion (active). Tab 2: shared alone.

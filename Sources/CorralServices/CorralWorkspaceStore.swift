@@ -452,6 +452,28 @@ public actor CorralWorkspaceStore {
         return value
     }
 
+    /// A new Tab just right of the active one, shown at once, holding `sessions` side by side: one column each, left to
+    /// right, equal widths. Other Tabs keep showing them. `accepting` judges the columns on the main actor as this
+    /// commits, after any queue hop, so it sees the window as it is then; refused, nothing changes.
+    @discardableResult
+    public func openSideBySide(_ sessions: [SessionDescriptor], accepting: (@MainActor @Sendable (WorkspaceLayoutNode) -> Bool)? = nil) async throws -> CorralWorkspaceState {
+        let ids = sessions.map(\.id)
+        guard Set(ids).count == ids.count, !ids.contains(where: { $0.rawValue.isEmpty }),
+              let root = WorkspaceLayoutNode.equalColumns(ids.map(WorkspaceLayoutNode.session)) else { throw WorkspaceStoreError.invalidSessionID }
+        if let accepting, await !accepting(root) { return value }
+        // Nothing awaits from here to the commit: the Tab joins the state as it is once the verdict is in.
+        var next = value
+        let tab = WorkspaceTab(root: root, activeSessionID: ids[0])
+        let active = next.tabs.firstIndex { $0.id == next.activeTabID } ?? next.tabs.count - 1
+        next.tabs.insert(tab, at: max(active + 1, next.tabs.prefix(while: \.pinned).count))
+        next.activeTabID = tab.id
+        next.previewUID = nil
+        next.sessionBindings = Self.bindingsForVisibleSessions(next)
+        for session in sessions { next = Self.upsertingBinding(sessionID: session.id, identity: WorkspaceSessionIdentity(session), in: next) }
+        try commit(next)
+        return value
+    }
+
     /// Five-zone drop (`WorkspaceLayoutNode.dropping`): edges split, center replaces the target pane. A virtual
     /// preview becomes durable. A session other Tabs show is added here and stays in those Tabs.
     @discardableResult

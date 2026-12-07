@@ -536,6 +536,42 @@ final class CorralWorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(afterExplicitClose.activeTab?.sessionIDs, [companionID])
     }
 
+    /// Side by side opens one new Tab after the active one (never among pinned Tabs before it), with one equal column per
+    /// session in the given order, focused on the first; Tabs already showing them keep them; bad input changes nothing.
+    func testSideBySideOpensANewTabOfEqualColumnsRightOfTheActiveOne() async throws {
+        let support = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = try CorralWorkspaceStore(applicationSupportDirectory: support)
+        let sessions = try (1...5).map { try makeSession(id: "device::side-\($0)", ref: "side-\($0)") }
+        _ = try await store.smartOpenSession(sessions[0], gesture: .doubleClick)
+        let pinnedFirst = await store.snapshot().activeTabID
+        _ = try await store.pinTab(pinnedFirst)
+        let pinnedSecond = try await store.createTab()
+        _ = try await store.pinTab(pinnedSecond)
+        let last = try await store.createTab()
+        _ = try await store.switchTab(pinnedFirst)
+
+        var state = try await store.openSideBySide([sessions[2], sessions[0], sessions[4]])
+        let ids = [sessions[2], sessions[0], sessions[4]].map(\.id)
+        XCTAssertEqual(state.tabs.map(\.id), [pinnedFirst, pinnedSecond, state.activeTabID, last], "after the active Tab and every pinned one")
+        XCTAssertEqual(state.activeTab?.root, .split(direction: .horizontal, ratio: 1.0 / 3, first: .session(ids[0]),
+                                                     second: .split(direction: .horizontal, ratio: 0.5, first: .session(ids[1]), second: .session(ids[2]))))
+        XCTAssertEqual(state.activeTab?.activeSessionID, ids[0])
+        XCTAssertEqual(state.activeTab?.pinned, false)
+        XCTAssertEqual(state.tabs[0].sessionIDs, [sessions[0].id], "the pinned Tab keeps its session")
+        XCTAssertTrue(ids.allSatisfy { id in state.sessionBindings.contains { $0.sessionID == id } })
+
+        let sideBySide = state.activeTabID
+        state = try await store.openSideBySide(sessions)
+        XCTAssertEqual(state.tabs.map(\.id).firstIndex(of: state.activeTabID), state.tabs.map(\.id).firstIndex(of: sideBySide)! + 1)
+        XCTAssertEqual(state.activeTab?.sessionIDs, sessions.map(\.id))
+        let before = await store.snapshot()
+        do { _ = try await store.openSideBySide([]); XCTFail("no sessions") } catch {}
+        do { _ = try await store.openSideBySide([sessions[1], sessions[1]]); XCTFail("a session twice") } catch {}
+        let after = await store.snapshot()
+        XCTAssertEqual(after, before)
+    }
+
     private func makeSession(id: String, ref: String) throws -> SessionDescriptor {
         let deviceID = DeviceID("device")
         return SessionDescriptor(

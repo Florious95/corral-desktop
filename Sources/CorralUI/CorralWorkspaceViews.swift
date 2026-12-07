@@ -974,7 +974,8 @@ final class CorralSidebarRowView: NSTableRowView {
     var backgroundRect: NSRect { bounds.insetBy(dx: 8, dy: isAgentRow ? 2 : 0) }
     var backgroundRadius: CGFloat { 7 }
     var fillColor: NSColor? {
-        if isSelected || isActive { return CorralAestheticTokens.sidebarRowSelected }
+        // While sessions are picked the selection shows the picks alone.
+        if isSelected || (isActive && (superview as? CorralAgentTableView)?.isPicking != true) { return CorralAestheticTokens.sidebarRowSelected }
         return isHovered ? CorralAestheticTokens.sidebarRowHover : nil
     }
     override func drawBackground(in dirtyRect: NSRect) {
@@ -1088,20 +1089,47 @@ final class CorralSpacesTableView: NSTableView {
     }
 }
 
+/// One gesture owner for the Agents list. A press that sweeps up or down onto another row inside the list's own column
+/// picks the rows it spans (at most `pickLimit`) and stays a sweep to the end of the drag; a press that leaves the column
+/// to the right while still on its own row drags that one card out to the stage. While sessions are picked a click
+/// toggles a row, a click on no row ends picking, and a right-click offers what to do with the picks.
 @MainActor
 final class CorralAgentTableView: NSTableView {
+    static let pickLimit = 5
+    /// The workspace sidebar picks; other hosts of this table only open and drag out.
+    var allowsPicking = false
     var sessionIDForRow: ((Int) -> SessionID?)?
     var contextMenuForRow: ((Int) -> NSMenu?)?
+    /// The menu while sessions are picked, wherever the right-click lands.
+    var pickedContextMenu: (() -> NSMenu?)?
     var onAgentClick: ((SessionID, SessionOpenGesture) -> Void)?
+    var onPicksChanged: (() -> Void)?
+    /// Hands a dragged-out card to AppKit's drag session; the acceptance driver records it instead.
+    lazy var beginSessionDrag: (SessionID, NSDraggingItem, NSEvent) -> Void = { [unowned self] _, item, event in
+        self.beginDraggingSession(with: [item], event: event, source: self)
+    }
+    private(set) var picked: Set<SessionID> = []
+    var isPicking: Bool { !picked.isEmpty }
+    /// The picks top to bottom, as the list shows them.
+    var pickedInListOrder: [SessionID] { (0..<numberOfRows).compactMap { sessionIDForRow?($0) }.filter(picked.contains) }
     private var pressedSessionID: SessionID?
+    private var pressedRow = -1
     private var pressedGesture: SessionOpenGesture = .singleClick
     private var pressEvent: NSEvent?
     private var didDrag = false
     private var dragging = false
+    private var sweeping = false
     /// A press on a row, or the drag it became, is still in progress.
     var isTrackingPress: Bool { pressEvent != nil }
 
+    func setPicked(_ sessions: Set<SessionID>) {
+        guard sessions != picked else { return }
+        picked = sessions
+        onPicksChanged?()
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
+        if isPicking { return pickedContextMenu?() }
         let row = self.row(at: convert(event.locationInWindow, from: nil))
         guard row >= 0, let menu = contextMenuForRow?(row) else { return nil }
         selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -1110,21 +1138,43 @@ final class CorralAgentTableView: NSTableView {
 
     override func mouseDown(with event: NSEvent) {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
+        pressedRow = row
         pressedSessionID = row >= 0 ? sessionIDForRow?(row) : nil
         pressedGesture = event.clickCount >= 2 ? .doubleClick : .singleClick
         pressEvent = event
         didDrag = false
         dragging = false
+        sweeping = false
         // Agent rows have coordinator-owned selection. NSTableView's nested drag tracking
         // consumes mouse-up; let this one gesture owner dispatch both clicks and drags.
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let pressEvent, let sessionID = pressedSessionID, !dragging else { return }
+        guard let pressEvent, !dragging else { return }
         let origin = pressEvent.locationInWindow, point = event.locationInWindow
-        guard hypot(point.x - origin.x, point.y - origin.y) > 4 else { return }
-        didDrag = true
-        guard event.timestamp - pressEvent.timestamp >= 0.18 else { return }
+        if hypot(point.x - origin.x, point.y - origin.y) > 4 { didDrag = true }
+        let row = self.row(at: convert(point, from: nil))
+        if sweeping {
+            if row >= 0 { sweep(to: row) }
+            return
+        }
+        guard let sessionID = pressedSessionID, didDrag else { return }
+        let columnView = enclosingScrollView ?? self, column = columnView.convert(columnView.bounds, to: nil)
+        if point.x >= column.maxX {
+            dragOut(sessionID, from: origin, with: event)
+        } else if allowsPicking, point.x >= column.minX, row >= 0, row != pressedRow {
+            sweeping = true
+            sweep(to: row)
+        }
+    }
+
+    /// The pressed row and the rows toward `row`, at most `pickLimit` of them.
+    private func sweep(to row: Int) {
+        let rows = row >= pressedRow ? pressedRow...min(row, pressedRow + Self.pickLimit - 1) : max(row, pressedRow - Self.pickLimit + 1)...pressedRow
+        setPicked(Set(rows.compactMap { sessionIDForRow?($0) }))
+    }
+
+    private func dragOut(_ sessionID: SessionID, from origin: NSPoint, with event: NSEvent) {
         dragging = true
         let writer = NSPasteboardItem()
         writer.setString(sessionID.rawValue, forType: CorralWorkspaceStageView.sessionPasteboardType)
@@ -1137,7 +1187,7 @@ final class CorralAgentTableView: NSTableView {
         }
         let item = NSDraggingItem(pasteboardWriter: writer)
         item.setDraggingFrame(rect, contents: image)
-        beginDraggingSession(with: [item], event: event, source: self)
+        beginSessionDrag(sessionID, item, event)
     }
 
     override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -1152,6 +1202,7 @@ final class CorralAgentTableView: NSTableView {
         pressedGesture = .singleClick
         didDrag = false
         dragging = false
+        sweeping = false
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -1159,13 +1210,20 @@ final class CorralAgentTableView: NSTableView {
         let releasedSessionID = row >= 0 ? sessionIDForRow?(row) : nil
         let downSessionID = pressedSessionID
         let gesture = pressedGesture
-        let wasDragged = didDrag
+        let wasDragged = didDrag, wasSweep = sweeping
         pressedSessionID = nil
         pressEvent = nil
         pressedGesture = .singleClick
         didDrag = false
         dragging = false
-        dispatchClickIfCompleted(from: downSessionID, to: releasedSessionID, wasDragged: wasDragged, gesture: gesture)
+        sweeping = false
+        guard !wasSweep else { return }
+        guard isPicking else { return dispatchClickIfCompleted(from: downSessionID, to: releasedSessionID, wasDragged: wasDragged, gesture: gesture) }
+        // The second click of a double-click does not undo the first.
+        guard !wasDragged, gesture == .singleClick, downSessionID == releasedSessionID else { return }
+        guard let releasedSessionID else { return setPicked([]) }
+        if picked.contains(releasedSessionID) { setPicked(picked.subtracting([releasedSessionID])) }
+        else if picked.count < Self.pickLimit { setPicked(picked.union([releasedSessionID])) }
     }
 
     func dispatchClickIfCompleted(from pressedSessionID: SessionID?, to releasedSessionID: SessionID?, wasDragged: Bool, gesture: SessionOpenGesture = .singleClick) {
@@ -1286,10 +1344,28 @@ private final class SidebarTableData: NSObject, NSTableViewDataSource, NSTableVi
     }
 }
 
+extension CorralSidebarView: NSMenuItemValidation {
+    public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(openPickedSideBySide(_:)) ? canOpen(item) : true
+    }
+}
+
 /// Reports a viewport resize with the distance from the bottom edge it had before, so bottom-up lists keep it.
 @MainActor
 private final class CorralSidebarScrollView: NSScrollView {
     var onResize: ((_ bottomDistance: CGFloat) -> Void)?
+    /// A press on the list's empty space outside its rows: the inset above a short bottom-up list.
+    var onBlankPress: (() -> Void)?
+    /// That space is the bare clip view; presses there come here, and count in an inactive window as the rows' do.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === contentView ? self : hit
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        onBlankPress?()
+        super.mouseDown(with: event)
+    }
     /// The content below the viewport; a list that has not been laid out yet starts at its anchored edge.
     var bottomDistance: CGFloat {
         guard frame.height > 0, let document = documentView else { return 0 }
@@ -1322,6 +1398,13 @@ public final class CorralSidebarView: NSView {
     /// "添加到当前标签页" is offered only for a session the active Tab does not show yet.
     public var canAddAgentToCurrentTab: ((UUID) -> Bool)?
     public var onAddAgentToCurrentTab: ((UUID) -> Void)?
+    /// Opens picked sessions side by side, left to right, in a new Tab; `canOpenSideBySide` says whether that many
+    /// columns fit the stage. The host checks the fit again when it commits, and calls `endPicking()` once the Tab exists.
+    public var onOpenSideBySide: (([SessionID]) -> Void)?
+    public var canOpenSideBySide: ((Int) -> Bool)?
+    /// Sessions picked by a sweep up or down the Agents list, then toggled by clicks, in list order; at most five.
+    public var pickedSessionIDs: [SessionID] { pickTable?.pickedInListOrder ?? [] }
+    private var pickTable: CorralAgentTableView? { agentsTable as? CorralAgentTableView }
     public var onToggleDevices: (() -> Void)?
     public private(set) var spaces: [CorralSidebarSpace] = []
     public private(set) var agents: [CorralSidebarAgent] = []
@@ -1364,6 +1447,8 @@ public final class CorralSidebarView: NSView {
         spaceData.sidebar = self; agentData.sidebar = self
         configureTable(spacesTable, data: spaceData); configureTable(agentsTable, data: agentData)
         configureScroll(spacesScroll, table: spacesTable); configureScroll(agentsScroll, table: agentsTable)
+        agentsScroll.onBlankPress = { [weak self] in self?.pickTable?.setPicked([]) }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowResized(_:)), name: NSWindow.didResizeNotification, object: nil)
         spacesHeader.onToggle = { [weak self] in self?.setSpacesExpanded(!(self?.spacesExpanded ?? true)) }
         spacesJumpButton.setAccessibilityIdentifier("corral.sidebar.spaces.jumpToHead")
         spacesJumpButton.target = self; spacesJumpButton.action = #selector(jumpToAllSpaces)
@@ -1489,6 +1574,57 @@ public final class CorralSidebarView: NSView {
         guard let raw = sender.identifier?.rawValue, let id = UUID(uuidString: String(raw.dropFirst(CorralSidebarRowView.hoverControlPrefix.count))) else { return }
         onCreateAgent?(id)
     }
+    /// Picked rows show the selection; when picking ends the active session's row is selected again.
+    fileprivate func applyPicks() {
+        guard let pickTable else { return }
+        if pickTable.isPicking {
+            pickTable.allowsMultipleSelection = true
+            pickTable.selectRowIndexes(IndexSet(agents.indices.filter { agents[$0].sessionID.map(pickTable.picked.contains) == true }), byExtendingSelection: false)
+        } else {
+            if let active = agents.firstIndex(where: \.isActive) { pickTable.selectRowIndexes(IndexSet(integer: active), byExtendingSelection: false) } else { pickTable.deselectAll(nil) }
+            pickTable.allowsMultipleSelection = false
+        }
+        pickTable.enumerateAvailableRowViews { row, _ in row.needsDisplay = true }
+    }
+    fileprivate func pickedContextMenu() -> NSMenu? {
+        let count = pickedSessionIDs.count
+        guard count > 0 else { return nil }
+        let menu = NSMenu()
+        let fits = canOpenSideBySide?(count) ?? true
+        let item = menu.addItem(withTitle: fits ? "在右侧新标签页并排打开（\(count)）" : "窗口太窄，放不下 \(count) 列并排",
+                                action: fits ? #selector(openPickedSideBySide(_:)) : nil, keyEquivalent: "")
+        item.target = self
+        item.representedObject = pickedSessionIDs
+        pickedMenu = menu
+        return menu
+    }
+    /// The picked rows' menu while it may still be open: a window resize validates it again, so an open menu's item
+    /// follows the stage.
+    private weak var pickedMenu: NSMenu?
+    @objc private func windowResized(_ notification: Notification) {
+        guard let pickedMenu, let window, notification.object as? NSWindow === window else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        pickedMenu.update()
+    }
+    /// The item stands for the picks it was built for, while they still fit: a menu kept across a change re-checks both.
+    private func canOpen(_ item: NSMenuItem) -> Bool {
+        guard let picks = item.representedObject as? [SessionID], !picks.isEmpty, picks == pickedSessionIDs else { return false }
+        return canOpenSideBySide?(picks.count) ?? true
+    }
+    /// Picking ends only once the host has made the Tab; a refused open leaves the picks as they are.
+    @objc private func openPickedSideBySide(_ item: NSMenuItem) {
+        guard canOpen(item) else { return }
+        onOpenSideBySide?(pickedSessionIDs)
+    }
+    public func endPicking() { pickTable?.setPicked([]) }
+    #if DEBUG
+    /// Records a card dragged out of the Agents column instead of starting AppKit's drag session; nil restores it.
+    public func overrideAgentDragOut(_ record: ((SessionID) -> Void)?) {
+        guard let pickTable else { return }
+        pickTable.beginSessionDrag = record.map { record in { id, _, _ in record(id) } }
+            ?? { [unowned pickTable] _, item, event in pickTable.beginDraggingSession(with: [item], event: event, source: pickTable) }
+    }
+    #endif
     func handleAgentRowClick(sessionID: SessionID, gesture: SessionOpenGesture) {
         onSelectAgent?(sessionID, gesture)
     }
@@ -1542,7 +1678,7 @@ public final class CorralSidebarView: NSView {
             layoutSubtreeIfNeeded()
         }
     }
-    public func clearSelectedSession() { agentsTable.deselectAll(nil) }
+    public func clearSelectedSession() { if pickTable?.isPicking != true { agentsTable.deselectAll(nil) } }
     @discardableResult
     public func selectSession(id: SessionID) -> Bool {
         // Folding is the user's choice; following the active session selects its row without reopening sections.
@@ -1552,6 +1688,8 @@ public final class CorralSidebarView: NSView {
         } ?? CorralSidebarSpace.allSpacesID
         selectSpace(id: spaceID)
         guard let row = agents.firstIndex(where: { $0.sessionID == id }) else { return false }
+        // Picking owns the selection; the active session's row comes back when it ends.
+        guard pickTable?.isPicking != true else { return true }
         agentsTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         agentsTable.scrollRowToVisible(row)
         return true
@@ -1624,6 +1762,11 @@ public final class CorralSidebarView: NSView {
             }
         }
         sizeDocumentView(agentsTable, in: agentsScroll, bottomDistance: distance)
+        if let pickTable, pickTable.isPicking {
+            // Picks follow their sessions; one that left the list is no longer picked.
+            pickTable.setPicked(pickTable.picked.intersection(agents.compactMap(\.sessionID)))
+            return applyPicks()
+        }
         // Preserve only an explicitly selected, still-visible session across snapshots.
         // Row numbers can change when another host lists, filters or reorders its agents.
         let target = selected.flatMap { id in agents.firstIndex { $0.sessionID == id } }
@@ -1642,7 +1785,8 @@ public final class CorralSidebarView: NSView {
         agents.reverse(); agentData.agents = agents
         spacesTable.reloadData(); agentsTable.reloadData()
         if let index = spaces.firstIndex(where: { $0.id == selectedSpaceID }) { spacesTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
-        if agents.indices.contains(agentRow) { agentsTable.selectRowIndexes(IndexSet(integer: agents.count - 1 - agentRow), byExtendingSelection: false) }
+        if pickTable?.isPicking == true { applyPicks() }
+        else if agents.indices.contains(agentRow) { agentsTable.selectRowIndexes(IndexSet(integer: agents.count - 1 - agentRow), byExtendingSelection: false) }
         for (table, scroll) in [(spacesTable, spacesScroll), (agentsTable, agentsScroll)] { scrollToAnchoredEdge(table, in: scroll) }
         let (glyph, label) = order == .topDown ? (CorralLegacyIcon.arrowUp, "回到 Spaces 顶部") : (.arrowDown, "回到 Spaces 底部")
         spacesJumpButton.image = CorralLegacyIcon.image(glyph, size: 12); spacesJumpButton.toolTip = label; spacesJumpButton.setAccessibilityLabel(label)
@@ -1763,6 +1907,9 @@ public final class CorralSidebarView: NSView {
                 return data.sidebar?.agentContextMenu(for: data.agents[row].id)
             }
             agentTable.onAgentClick = { [weak data] sessionID, gesture in data?.agentClicked(sessionID: sessionID, gesture: gesture) }
+            agentTable.allowsPicking = true
+            agentTable.onPicksChanged = { [weak data] in data?.sidebar?.applyPicks() }
+            agentTable.pickedContextMenu = { [weak data] in data?.sidebar?.pickedContextMenu() }
         }
     }
     private func configureScroll(_ scroll: CorralSidebarScrollView, table: NSTableView) {
