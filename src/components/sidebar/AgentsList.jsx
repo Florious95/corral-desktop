@@ -9,7 +9,6 @@ const MIN_H = ROW * 2;
 
 const STATE_TITLE = {
   working: '运行中',
-  blocked: '等待确认',
   done: '已完成',
   idle: '空闲',
   unknown: '状态未知',

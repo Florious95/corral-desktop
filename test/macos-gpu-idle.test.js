@@ -85,9 +85,8 @@ test('macOS GPU Idle: chrome.css .tb-tab-lamp.is-working has static glow and no 
 test('macOS GPU Idle: sidebar.css .agents-dot has static glow and no infinite animations', async () => {
   const css = await readFile(new URL('../src/components/sidebar/sidebar.css', import.meta.url), 'utf8');
   assert.match(css, /\.agents-dot\.is-working\s*\{[^}]*box-shadow:\s*0 0 6px var\(--green-ring\);/);
-  assert.match(css, /\.agents-dot\.is-blocked\s*\{[^}]*box-shadow:\s*0 0 6px var\(--amber-ring\);/);
   assert.equal(
-    /\.agents-dot\.(is-working|is-blocked)\s*\{[^}]*animation:[^;]*infinite/.test(css),
+    /\.agents-dot\.is-working\s*\{[^}]*animation:[^;]*infinite/.test(css),
     false,
     '.agents-dot must not use infinite animation',
   );
@@ -96,9 +95,8 @@ test('macOS GPU Idle: sidebar.css .agents-dot has static glow and no infinite an
 test('macOS GPU Idle: sidebar.css .spaces-dot has static glow and no infinite animations', async () => {
   const css = await readFile(new URL('../src/components/sidebar/sidebar.css', import.meta.url), 'utf8');
   assert.match(css, /\.spaces-dot\.is-working\s*\{[^}]*box-shadow:\s*0 0 5px var\(--green-ring\);/);
-  assert.match(css, /\.spaces-dot\.is-blocked\s*\{[^}]*box-shadow:\s*0 0 5px var\(--amber-ring\);/);
   assert.equal(
-    /\.spaces-dot\.(is-working|is-blocked)\s*\{[^}]*animation:[^;]*infinite/.test(css),
+    /\.spaces-dot\.is-working\s*\{[^}]*animation:[^;]*infinite/.test(css),
     false,
     '.spaces-dot must not use infinite animation',
   );
