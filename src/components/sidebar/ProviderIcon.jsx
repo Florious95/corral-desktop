@@ -54,7 +54,7 @@ const MONOCHROME_PROVIDERS = new Set(['codex', 'openai', 'cursor', 'pi', 'grok',
  * @param {Object} props
  * @param {string|null} [props.provider]
  * @param {number} [props.size=18]
- * @param {boolean} [props.active=false]  运行态（state 为 working/blocked）
+ * @param {boolean} [props.active=false]  运行态（state 为 working）
  */
 export default function ProviderIcon({ provider = null, size = 18, active = false }) {
   const canonical = normalizeProvider(provider);

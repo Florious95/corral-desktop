@@ -72,7 +72,7 @@ const AgentRow = memo(function AgentRow({
         <ProviderIcon
           provider={ag.provider}
           size={18}
-          active={ag.state === 'working' || ag.state === 'blocked'}
+          active={ag.state === 'working'}
         />
         <span className="agents-row-title">{ag.title}</span>
         <span className="agents-row-marks">
