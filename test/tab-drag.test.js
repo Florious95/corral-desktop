@@ -115,11 +115,12 @@ test('tabDrag: hitTestLeafPanes edge suction, self rejection, and minimum size p
   assert.equal(hitTestLeafPanes({ x: 500, y: 10, sourceUid: 'tab-x', stageRect, leafRects }), null);
 
   // 2. Over pane-1 right edge (x: 450, y: 300) -> edge 'right' (1:1:1 equal column balance with 6px gap)
+  // Columns share 1000 - 2×6 = 988 px: 329 | 329 | 330 (native SplitLayout; was 331 | 328 | 329).
   const hitRight = hitTestLeafPanes({ x: 450, y: 300, sourceUid: 'tab-x', stageRect, leafRects });
   assert.equal(hitRight.type, 'edge');
   assert.equal(hitRight.targetUid, 'pane-1');
   assert.equal(hitRight.edge, 'right');
-  assert.deepEqual(hitRight.previewRect, { x: 337, y: 40, w: 328, h: 600 });
+  assert.deepEqual(hitRight.previewRect, { x: 335, y: 40, w: 329, h: 600 });
 
   // 3. Self-drop rejection: dragging pane-1 into pane-1 -> center (no-op)
   const selfHit = hitTestLeafPanes({ x: 450, y: 300, sourceUid: 'pane-1', stageRect, leafRects });
@@ -360,13 +361,13 @@ test('tabDrag: three-pane C | (D | B) hit testing on middle pane D right edge tr
   const mockEl = { setPointerCapture: () => {}, releasePointerCapture: () => {} };
   controller.start({ button: 0, pointerId: 1, clientX: 10, clientY: 10, target: {}, currentTarget: mockEl }, { uid: 'C' });
 
-  // Physical positions:
-  // C: x=0..499
-  // D: x=500..749
-  // B: x=750..1000
+  // Physical positions (outer ratio shares 1000 - 6 - 6 = 988 px, native SplitLayout):
+  // C: x=0..493 (494 wide)
+  // D: x=500..746 (247 wide)
+  // B: x=753..999 (247 wide)
   const leafD = controller.cachedLeafRects.find((l) => l.uid === 'D');
   assert.ok(leafD);
-  assert.equal(leafD.rect.x, 503);
+  assert.equal(leafD.rect.x, 500);
 
   // Dragging C to D's right 90% edge (x=730, y=300)
   const hit = hitTestLeafPanes({

@@ -16,6 +16,7 @@ import {
   createMultiWorkspace,
   serializeWorkspace,
   deserializeWorkspace,
+  dropNode,
 } from '../src/lib/workspaceLayout.js';
 
 test('Issue #271: SPLIT_GAP_PX is exactly 6 and projectLayout generates gap-exact geometry and resizers', () => {
@@ -541,4 +542,108 @@ test('PR #274 R5 终审 2: 狭窄舞台空间不足时零位移/微小手势严�
   // 绝不能被截断计算为 120 / 366 = 0.3279！必须严格保留 0.5，且 changed 为 false
   assert.equal(zeroMove.ratio, 0.5, 'Must preserve original ratio 0.5 in narrow stage (never 0.3279!)');
   assert.equal(zeroMove.changed, false, 'Changed must be false so no resize action is committed');
+});
+
+// ——— S01-A: native SplitLayout geometry (structural minimum, gutter-aware projection and inverse) ———
+
+const leaf = (uid) => ({ kind: 'leaf', uid });
+const split = (axis, ratio, first, second) => ({ kind: 'split', axis, ratio, first, second });
+
+test('S01-A: three columns dropped into a row share the room within 1px at every stage width', () => {
+  // Exactly as splitSessionInActiveTab builds it from the sidebar: B dropped right of A, then C right of B.
+  const tree = dropNode(dropNode(leaf('A'), 'B', 'A', 'right'), 'C', 'B', 'right');
+  assert.equal(tree.ratio, 1 / 3);
+  assert.equal(tree.second.ratio, 1 / 2);
+  assert.deepEqual([tree.first.uid, tree.second.first.uid, tree.second.second.uid], ['A', 'B', 'C']);
+
+  // The plan's fixture: 900 wide gives 296 | 296 | 296 (previously 298 | 295 | 295).
+  const at900 = projectLayout(tree, { x: 0, y: 0, w: 900, h: 600 }, SPLIT_GAP_PX).panes;
+  assert.deepEqual([at900.A, at900.B, at900.C].map((p) => [p.x, p.w]), [[0, 296], [302, 296], [604, 296]]);
+
+  for (let w = 800; w <= 1400; w++) {
+    const p = projectLayout(tree, { x: 0, y: 0, w, h: 600 }, SPLIT_GAP_PX).panes;
+    const widths = [p.A.w, p.B.w, p.C.w];
+    assert.ok(Math.max(...widths) - Math.min(...widths) <= 1, `width ${w}: ${widths.join('/')}`);
+    assert.equal(p.B.x, p.A.x + p.A.w + 6, `width ${w}: A→B gutter`);
+    assert.equal(p.C.x, p.B.x + p.B.w + 6, `width ${w}: B→C gutter`);
+    assert.equal(p.C.x + p.C.w, w, `width ${w}: right edge`);
+  }
+
+  // Four equal columns from the same rebalance (ratios 1/4, 1/3, 1/2) stay within 1px too.
+  const four = dropNode(tree, 'D', 'C', 'right');
+  for (const w of [900, 1001, 1234]) {
+    const p = projectLayout(four, { x: 0, y: 0, w, h: 600 }, SPLIT_GAP_PX).panes;
+    const widths = ['A', 'B', 'C', 'D'].map((uid) => p[uid].w);
+    assert.ok(Math.max(...widths) - Math.min(...widths) <= 1, `four columns at ${w}: ${widths.join('/')}`);
+  }
+});
+
+test('S01-A: structural minimum is independent of child ratios', () => {
+  const inner = split('x', 0.25, leaf('B'), leaf('C'));
+  const tree = split('x', 0.2, leaf('A'), inner);
+  assert.equal(getSubtreeMinSize(inner, 'x'), 246, '120 + 6 + 120, not ceil(120 / .25) + 6');
+  assert.equal(getSubtreeMinSize(tree, 'x'), 372, '3 × 120 + 2 × 6');
+  assert.equal(getSubtreeMinSize(split('x', 0.9, leaf('A'), inner), 'x'), 372, 'same structure, same minimum');
+  // Cross axis: the larger child; same axis on y: sums with gaps, whatever the ratios.
+  assert.equal(getSubtreeMinSize(split('x', 0.5, leaf('A'), split('y', 0.25, leaf('B'), leaf('C'))), 'y'), 126);
+  assert.equal(getSubtreeMinSize(split('y', 0.1, leaf('A'), split('y', 0.8, leaf('B'), leaf('C'))), 'y'), 192);
+
+  // At exactly the structural minimum every leaf gets 120 regardless of the persisted ratios.
+  const tight = projectLayout(tree, { x: 0, y: 0, w: 372, h: 200 }, SPLIT_GAP_PX);
+  assert.deepEqual(['A', 'B', 'C'].map((uid) => [tight.panes[uid].x, tight.panes[uid].w]), [[0, 120], [126, 120], [252, 120]]);
+  assert.deepEqual(tight.resizers.map((r) => [r.minFirst, r.minSecond]), [[120, 246], [120, 120]]);
+
+  // Below the structural minimum nothing is invented or dropped: the leaves still tile the stage.
+  const narrow = projectLayout(tree, { x: 0, y: 0, w: 300, h: 200 }, SPLIT_GAP_PX).panes;
+  assert.deepEqual(Object.keys(narrow).sort(), ['A', 'B', 'C']);
+  assert.equal(narrow.A.w + 6 + narrow.B.w + 6 + narrow.C.w, 300);
+});
+
+test('S01-A: outer divider shrinks A|(B|C) to its structural floor, not a ratio-inflated one', () => {
+  const tree = split('x', 1 / 3, leaf('A'), split('x', 0.25, leaf('B'), leaf('C')));
+  const rect = { x: 0, y: 0, w: 1000, h: 600 };
+  const outer = projectLayout(tree, rect, SPLIT_GAP_PX).resizers.find((r) => r.path === 'root');
+  assert.equal(outer.minSecond, 246, 'previously ceil(120 / .25) + 6 = 486');
+  assert.equal(outer.secondGutters, 6);
+
+  const startFirstPx = outer.rect.x - outer.parentRect.x;
+  const dragged = computeSplitRatioFromDelta(outer, 5000, 0, startFirstPx, tree.ratio, SPLIT_GAP_PX);
+  assert.equal(dragged.firstPx, 1000 - 6 - 246);
+  const p = projectLayout(updateNodeRatio(tree, [], dragged.ratio), rect, SPLIT_GAP_PX).panes;
+  const rightSubtree = p.C.x + p.C.w - p.B.x;
+  assert.ok(rightSubtree >= 246 && rightSubtree <= 247, `right subtree ${rightSubtree} within 1px of 246`);
+  assert.ok(p.B.w >= 120 && p.C.w >= 120, `B ${p.B.w}, C ${p.C.w}`);
+});
+
+test('S01-A guard: divider release, reprojection and restart land on the same pixel', () => {
+  const rect = { x: 0, y: 0, w: 1180, h: 640 };
+  const trees = [
+    split('x', 0.5, leaf('A'), leaf('B')),
+    split('x', 1 / 3, leaf('A'), split('x', 0.5, leaf('B'), leaf('C'))),
+    split('x', 0.5, split('x', 0.5, leaf('A'), leaf('B')), leaf('C')),
+    split('x', 0.4, leaf('A'), split('y', 0.5, leaf('B'), split('x', 0.5, leaf('C'), leaf('D')))),
+  ];
+  for (const tree of trees) {
+    for (const resizer of projectLayout(tree, rect, SPLIT_GAP_PX).resizers) {
+      const isX = resizer.axis === 'x';
+      const startFirstPx = isX ? resizer.rect.x - resizer.parentRect.x : resizer.rect.y - resizer.parentRect.y;
+      const parts = resizer.path === 'root' ? [] : resizer.path.slice(5).split('.');
+      for (const delta of [-37, -1, 1, 23, 101]) {
+        const { ratio, firstPx, changed } = computeSplitRatioFromDelta(resizer, 500 + delta, 500, startFirstPx, resizer.ratio, SPLIT_GAP_PX);
+        if (!changed) continue;
+        const moved = updateNodeRatio(tree, parts, ratio);
+        const restored = deserializeWorkspace(serializeWorkspace(createMultiWorkspace({
+          tabs: [{ id: 'tab-1', uid: 'tab-1', root: moved, activeUid: 'A' }],
+          activeTabId: 'tab-1',
+        }))).root;
+        for (const root of [moved, restored]) {
+          const again = projectLayout(root, rect, SPLIT_GAP_PX).resizers.find((r) => r.path === resizer.path);
+          const landed = isX ? again.rect.x - again.parentRect.x : again.rect.y - again.parentRect.y;
+          assert.equal(landed, firstPx, `${resizer.path} by ${delta}: landed ${landed}, released ${firstPx}`);
+        }
+      }
+      const still = computeSplitRatioFromDelta(resizer, 500, 500, startFirstPx, resizer.ratio, SPLIT_GAP_PX);
+      assert.deepEqual(still, { ratio: resizer.ratio, firstPx: startFirstPx, changed: false });
+    }
+  }
 });
