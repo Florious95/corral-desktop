@@ -2,7 +2,7 @@
  * DeviceManager — the single boundary between the UI and the protocol layer
  * (CLIENT-CONTRACT §2).
  *
- * One agentmirrord connection = one Device = one core Client. The manager
+ * One daemon connection = one Device = one core Client. The manager
  * owns N of them and publishes one merged, device-tagged model. Addressing is
  * always by uid (`${deviceId}::${ref}`) / spaceKey (`${deviceId}::${cwd}`):
  * bare refs must never cross device boundaries, two hosts collide on

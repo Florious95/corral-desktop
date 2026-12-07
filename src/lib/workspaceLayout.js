@@ -5,8 +5,8 @@
  * 纯函数计算几何坐标，增删节点时兄弟节点自动吸收提升。
  */
 
-export const STORAGE_KEY = 'am.workspace.v1';
-export const MULTI_WORKSPACE_STORAGE_KEY = 'am.workspace.v2';
+export const STORAGE_KEY = 'corral.workspace.v1';
+export const MULTI_WORKSPACE_STORAGE_KEY = 'corral.workspace.v2';
 export const SPLIT_GAP_PX = 6;
 export const MIN_PANE_W = 120;
 export const MIN_PANE_H = 60;
@@ -1144,28 +1144,7 @@ export function loadWorkspaceFromStorage(storage = (typeof localStorage !== 'und
       }
     }
   } catch {
-    // 忽略异常，降级到迁移或默认
-  }
-
-  // 尝试读取旧键迁移
-  try {
-    const oldPanesRaw = storage.getItem('am.panes');
-    const oldActiveRaw = storage.getItem('am.activePane');
-    if (oldPanesRaw) {
-      const oldPanes = JSON.parse(oldPanesRaw);
-      const oldActive = oldActiveRaw ? JSON.parse(oldActiveRaw) : null;
-      const migrated = migrateLegacyPanes(oldPanes, oldActive);
-      if (validateWorkspaceState(migrated)) {
-        const multi = createMultiWorkspace({
-          tabs: [{ id: 'tab-1', uid: 'tab-1', name: '', root: migrated.root, activeUid: migrated.activeUid, pinned: false }],
-          activeTabId: 'tab-1',
-        });
-        saveWorkspaceToStorage(multi, storage);
-        return multi;
-      }
-    }
-  } catch {
-    // 忽略
+    // 忽略异常，降级到默认
   }
 
   return createMultiWorkspace();

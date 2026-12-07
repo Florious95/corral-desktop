@@ -25,7 +25,7 @@ export default function WslBootstrapCard({
     subtitle = '正在为 WSL 2 安装会话服务组件...';
   } else if (state === 'starting') {
     title = '正在唤醒 WSL 2 会话服务...';
-    subtitle = 'WSL 2 (Ubuntu) 与 tmux 环境已就绪，正在后台启动 agentmirrord 守护进程';
+    subtitle = 'WSL 2 (Ubuntu) 与 tmux 环境已就绪，正在后台启动 Corral 会话服务';
   } else if (state === 'unready') {
     title = 'WSL 2 会话环境未就绪';
     if (envStatus && !envStatus.wsl_installed) {
@@ -38,14 +38,13 @@ export default function WslBootstrapCard({
       subtitle = 'Ubuntu 中尚未安装 tmux，Agent 会话管理依赖 tmux：';
       commandHint = 'wsl -d Ubuntu -e sudo apt-get update && sudo apt-get install -y tmux';
     } else if (envStatus && !envStatus.service_installed) {
-      subtitle = 'WSL 2 中未安装 Agent 会话服务，请在 Ubuntu 中执行命令安装：';
-      commandHint = 'go install github.com/Florious95/corral-core/server/cmd/agentmirrord@latest';
+      subtitle = 'WSL 2 中尚未安装 Corral 会话服务，点击「重试检测」将自动安装内置服务';
     } else {
       subtitle = '请检查 WSL 2 运行状态并确保 Ubuntu 可正常启动';
     }
   } else if (state === 'error') {
     title = 'WSL 会话服务连接失败';
-    subtitle = errorMsg || '无法拉起会话服务，请确保 agentmirrord 或 corral-core 在 WSL 中可执行';
+    subtitle = errorMsg || '无法启动 Corral 会话服务，点击「重试检测」将重新安装并启动内置服务';
     if (errorMsg && (errorMsg.includes('service_port_occupied_502')
       || errorMsg.includes('502')
       || errorMsg.includes('冲突')
@@ -55,12 +54,8 @@ export default function WslBootstrapCard({
       title = '端口 9900 冲突或健康检查失败 (502)';
       subtitle = '本机 9900 端口被旧转发或适配层占用，或网关返回 HTTP 502，请检查残留进程后重试。';
       commandHint = 'wsl -d Ubuntu -e lsof -nP -iTCP:9900';
-    } else if (envStatus && !envStatus.service_installed) {
-      subtitle = 'WSL 2 中未安装 Agent 会话服务，请在 Ubuntu 中安装 agentmirrord：';
-      commandHint = 'go install github.com/Florious95/corral-core/server/cmd/agentmirrord@latest';
-    } else if (errorMsg && errorMsg.includes('service_not_installed')) {
-      subtitle = 'WSL 2 中未安装 Agent 会话服务，请在 Ubuntu 中安装 agentmirrord：';
-      commandHint = 'go install github.com/Florious95/corral-core/server/cmd/agentmirrord@latest';
+    } else if ((envStatus && !envStatus.service_installed) || (errorMsg && errorMsg.includes('service_not_installed'))) {
+      subtitle = 'WSL 2 中尚未安装 Corral 会话服务，点击「重试检测」将自动安装内置服务';
     } else if (errorMsg && (errorMsg.includes('token') || errorMsg.includes('令牌'))) {
       subtitle = errorMsg;
       commandHint = 'wsl -d Ubuntu -e cat ~/.config/corral/token';

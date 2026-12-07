@@ -494,8 +494,8 @@ test('native resize completion is forwarded once and rejects stale epochs and se
   try {
     const module = await import('../src/core/nativeCapabilities.js?resize-event-contract');
     const completed = [];
-    target.addEventListener('agentmirror:window-resize-settled', () => completed.push(true));
-    const emit = (fields = {}) => target.dispatchEvent(new CustomEvent('agentmirror:native', {
+    target.addEventListener('corral:window-resize-settled', () => completed.push(true));
+    const emit = (fields = {}) => target.dispatchEvent(new CustomEvent('corral:native', {
       detail: { v: 1, epoch: 'resize-epoch', seq: 1, event: 'window.resizeSettled', ...fields },
     }));
     emit();

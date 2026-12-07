@@ -98,19 +98,19 @@ export default function SplitPanes({
       // fitting terminals. A native end notification can precede React's RO commit.
       setRect({ x: 0, y: 0, w: el.clientWidth, h: el.clientHeight });
     };
-    window.addEventListener('agentmirror:window-resize-settled', handleResizeSettled);
+    window.addEventListener('corral:window-resize-settled', handleResizeSettled);
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(updateRect);
       ro.observe(el);
       return () => {
         ro.disconnect();
-        window.removeEventListener('agentmirror:window-resize-settled', handleResizeSettled);
+        window.removeEventListener('corral:window-resize-settled', handleResizeSettled);
       };
     }
     window.addEventListener('resize', updateRect);
     return () => {
       window.removeEventListener('resize', updateRect);
-      window.removeEventListener('agentmirror:window-resize-settled', handleResizeSettled);
+      window.removeEventListener('corral:window-resize-settled', handleResizeSettled);
     };
   }, [cancelDrag]);
 

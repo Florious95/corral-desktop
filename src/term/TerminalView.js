@@ -1,5 +1,5 @@
 /*
- * AgentMirror 桌面端 —— xterm 底座（CLIENT-CONTRACT §1.3 的重写版）。
+ * Corral 桌面端 —— xterm 底座（CLIENT-CONTRACT §1.3 的重写版）。
  *
  * 保留 web 版 TerminalView 的全部语义，只换实现底座：
  *   - snapshot → reset() + write()（清屏重建；游标锚 ESC[row;colH 在字节尾，必须整段原样喂）
@@ -61,12 +61,12 @@ const terminalFontFamily = (family) => {
   const symbolChain = nativeCapabilities.platform === 'windows'
     ? '"Segoe UI Symbol", "Segoe UI Emoji", "Apple Symbols"'
     : '"Apple Symbols", "Apple Color Emoji", "Segoe UI Symbol"';
-  return `${cleanFamily ? `${cleanFamily}, ` : ''}"AgentMirror Symbols", "Symbols Nerd Font Mono", "Symbols Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrainsMono Nerd Font", "JetBrainsMono NF", ${symbolChain}, monospace`;
+  return `${cleanFamily ? `${cleanFamily}, ` : ''}"Corral Symbols", "Symbols Nerd Font Mono", "Symbols Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrainsMono Nerd Font", "JetBrainsMono NF", ${symbolChain}, monospace`;
 };
 
-// 预加载 AgentMirror Symbols 字体，尽早使 U+1F5AB 🖫 处于 loaded 状态（Issue #277）
+// 预加载 Corral Symbols 字体，尽早使 U+1F5AB 🖫 处于 loaded 状态（Issue #277）
 if (typeof document !== 'undefined' && document.fonts?.load) {
-  document.fonts.load("16px 'AgentMirror Symbols'", '🖫').catch(() => {});
+  document.fonts.load("16px 'Corral Symbols'", '🖫').catch(() => {});
 }
 
 export class TerminalView {
@@ -277,16 +277,16 @@ export class TerminalView {
     }
     // 单一 textarea 唯一 paste 接缝（裁决 §5.2）
     const textarea = this.term.textarea;
-    const isTestMode = import.meta.env?.VITE_TERMINAL_TEST_HOOKS === '1' || (typeof window !== 'undefined' && Boolean(window.__AGENTMIRROR_TEST_HOOKS__));
+    const isTestMode = import.meta.env?.VITE_TERMINAL_TEST_HOOKS === '1' || (typeof window !== 'undefined' && Boolean(window.__CORRAL_TEST_HOOKS__));
     if (isTestMode && textarea) {
-      window.__AGENTMIRROR_TEST_HOOKS__ ??= {};
-      window.__AGENTMIRROR_TEST_HOOKS__.terminals ??= new Set();
-      window.__AGENTMIRROR_TEST_HOOKS__.terminals.add(this.term);
-      window.__AGENTMIRROR_TEST_HOOKS__.activeViews ??= new Set();
-      window.__AGENTMIRROR_TEST_HOOKS__.activeViews.add(this);
+      window.__CORRAL_TEST_HOOKS__ ??= {};
+      window.__CORRAL_TEST_HOOKS__.terminals ??= new Set();
+      window.__CORRAL_TEST_HOOKS__.terminals.add(this.term);
+      window.__CORRAL_TEST_HOOKS__.activeViews ??= new Set();
+      window.__CORRAL_TEST_HOOKS__.activeViews.add(this);
       this._testFocus = () => {
-        window.__AGENTMIRROR_TEST_HOOKS__ ??= {};
-        window.__AGENTMIRROR_TEST_HOOKS__.activeTerminal = this.term;
+        window.__CORRAL_TEST_HOOKS__ ??= {};
+        window.__CORRAL_TEST_HOOKS__.activeTerminal = this.term;
       };
       textarea.addEventListener('focus', this._testFocus);
       if (textarea.ownerDocument?.activeElement === textarea) this._testFocus();
@@ -940,15 +940,15 @@ export class TerminalView {
 
   dispose() {
     this._disposed = true;
-    if (typeof window !== 'undefined' && window.__AGENTMIRROR_TEST_HOOKS__?.activeViews) {
-      window.__AGENTMIRROR_TEST_HOOKS__.activeViews.delete(this);
+    if (typeof window !== 'undefined' && window.__CORRAL_TEST_HOOKS__?.activeViews) {
+      window.__CORRAL_TEST_HOOKS__.activeViews.delete(this);
       this._notifyRenderDiagnostics();
     }
     if (import.meta.env?.VITE_TERMINAL_TEST_HOOKS === '1' && this._testFocus) {
-      window.__AGENTMIRROR_TEST_HOOKS__?.terminals?.delete(this.term);
+      window.__CORRAL_TEST_HOOKS__?.terminals?.delete(this.term);
       this.term.textarea?.removeEventListener('focus', this._testFocus);
-      if (window.__AGENTMIRROR_TEST_HOOKS__?.activeTerminal === this.term) {
-        delete window.__AGENTMIRROR_TEST_HOOKS__.activeTerminal;
+      if (window.__CORRAL_TEST_HOOKS__?.activeTerminal === this.term) {
+        delete window.__CORRAL_TEST_HOOKS__.activeTerminal;
       }
       this._testFocus = null;
     }
@@ -1035,20 +1035,20 @@ export class TerminalView {
 
   _notifyRenderDiagnostics() {
     if (typeof window === 'undefined') return;
-    const isTestMode = import.meta.env?.VITE_TERMINAL_TEST_HOOKS === '1' || Boolean(window.__AGENTMIRROR_TEST_HOOKS__);
+    const isTestMode = import.meta.env?.VITE_TERMINAL_TEST_HOOKS === '1' || Boolean(window.__CORRAL_TEST_HOOKS__);
     if (!isTestMode) return;
 
-    window.__AGENTMIRROR_TEST_HOOKS__ ??= {};
-    window.__AGENTMIRROR_TEST_HOOKS__.activeViews ??= new Set();
+    window.__CORRAL_TEST_HOOKS__ ??= {};
+    window.__CORRAL_TEST_HOOKS__.activeViews ??= new Set();
 
     // 只有未 dispose 且终端已打开（term.element 存在且挂载在 DOM 中）的实例才能驻留注册表
     if (!this._disposed && this.term?.element?.isConnected) {
-      window.__AGENTMIRROR_TEST_HOOKS__.activeViews.add(this);
+      window.__CORRAL_TEST_HOOKS__.activeViews.add(this);
     } else {
-      window.__AGENTMIRROR_TEST_HOOKS__.activeViews.delete(this);
+      window.__CORRAL_TEST_HOOKS__.activeViews.delete(this);
     }
 
-    const allViews = Array.from(window.__AGENTMIRROR_TEST_HOOKS__.activeViews).filter((v) => !v._disposed && Boolean(v.term?.element && v.term.element.isConnected));
+    const allViews = Array.from(window.__CORRAL_TEST_HOOKS__.activeViews).filter((v) => !v._disposed && Boolean(v.term?.element && v.term.element.isConnected));
     const panes = allViews.map((v) => ({
       ref: v.traceRef || '',
       ready: v.isFirstPaintRendered,
@@ -1068,10 +1068,10 @@ export class TerminalView {
       rows: panes[0]?.rows ?? 0,
       panes,
     };
-    window.__AGENTMIRROR_TEST_HOOKS__.renderDiagnostics = diag;
-    window.__AGENTMIRROR_TEST_HOOKS__.getRenderDiagnostics = () => diag;
+    window.__CORRAL_TEST_HOOKS__.renderDiagnostics = diag;
+    window.__CORRAL_TEST_HOOKS__.getRenderDiagnostics = () => diag;
     try {
-      window.dispatchEvent(new CustomEvent('agentmirror:terminal-render', { detail: diag }));
+      window.dispatchEvent(new CustomEvent('corral:terminal-render', { detail: diag }));
     } catch {}
   }
 

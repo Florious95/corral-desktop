@@ -8,7 +8,7 @@
  * --session after the browser receipt identifies the target.
  *
  * Safety:
- * - token is read only from AGENTMIRROR_TOKEN and is never logged;
+ * - token is read only from CORRAL_TOKEN and is never logged;
  * - session names must use the am-e2e- prefix unless --allow-existing is set;
  * - close mode requires --confirm-destructive;
  * - cleanup probes/terminates only the exact session passed by the caller.
@@ -59,7 +59,7 @@ function usage() {
     --ws-url ws://100.67.119.102:9900/ws --session am-e2e-... --ref <ref> \
     --confirm-destructive [--browser-receipt receipt.json]
 
-Required environment for --mode close: AGENTMIRROR_TOKEN (never printed).
+Required environment for --mode close: CORRAL_TOKEN (never printed).
 The browser action is intentionally external: use Chrome DevTools MCP to click
 Close, capture the outbound close_session frame, then run this gate with the
 same exact session/ref pair.`;
@@ -79,7 +79,7 @@ function validateConfig(args) {
   if (args.mode === 'close') {
     if (!args.confirmDestructive) fail('close mode requires --confirm-destructive');
     if (!args.session || !args.ref || !args.wsUrl) fail('close mode requires --session, --ref, and --ws-url');
-    if (!process.env.AGENTMIRROR_TOKEN) fail('AGENTMIRROR_TOKEN is required but was not provided');
+    if (!process.env.CORRAL_TOKEN) fail('CORRAL_TOKEN is required but was not provided');
   }
 }
 
@@ -190,7 +190,7 @@ function sanitizedFrame(frame) {
 }
 
 async function protocolClose(args) {
-  const token = process.env.AGENTMIRROR_TOKEN;
+  const token = process.env.CORRAL_TOKEN;
   const ws = new WebSocket(args.wsUrl);
   const outbound = [];
   const inbound = [];

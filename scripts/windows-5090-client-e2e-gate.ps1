@@ -4,10 +4,10 @@ param(
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
     [string]$InstallerPath,
 
-    [string]$TestRunRoot = "$env:USERPROFILE\AgentMirror-e2e-client-v011",
-    [string]$ArtifactDir = "$env:USERPROFILE\agentmirror-client-e2e-v011",
-    [ValidatePattern('^com\.agentmirror\.desktop\.test(?:\.[A-Za-z0-9_-]+)*$')]
-    [string]$TestBundleId = 'com.agentmirror.desktop.test',
+    [string]$TestRunRoot = "$env:USERPROFILE\Corral-e2e-client",
+    [string]$ArtifactDir = "$env:USERPROFILE\corral-client-e2e",
+    [ValidatePattern('^com\.corral\.desktop\.test(?:\.[A-Za-z0-9_-]+)*$')]
+    [string]$TestBundleId = 'com.corral.desktop.test',
     [ValidatePattern('^[A-Za-z0-9_.-]+$')]
     [string]$ServiceDistro = 'Ubuntu-24.04',
     [ValidateRange(1, 10000)]
@@ -28,7 +28,7 @@ $installer = [IO.Path]::GetFullPath($InstallerPath)
 $root = [IO.Path]::GetFullPath($TestRunRoot).TrimEnd('\')
 $artifacts = [IO.Path]::GetFullPath($ArtifactDir)
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if ($root -notmatch '(?i)agentmirror[-_](?:e2e|test)[-_]') {
+if ($root -notmatch '(?i)corral[-_](?:e2e|test)[-_]') {
     throw "Refusing a non-disposable test root: $root"
 }
 if ($root -match '(?i)\\(?:Program Files|Program Files \(x86\))(?:\\|$)') {
@@ -107,7 +107,7 @@ $baselineConsole = @()
 $consoleEvents = @()
 $seenConsolePids = @{}
 $run = [ordered]@{
-    schema = 'agentmirror.windows-5090.client-e2e.v1'
+    schema = 'corral.windows-5090.client-e2e.v1'
     installerPath = $installer
     testRunRoot = $root
     artifactDir = $artifacts
@@ -139,8 +139,8 @@ try {
     if ($preexistingServicePids.Count) {
         throw "Refusing to touch pre-existing WSL service: $($preexistingServicePids -join ',')"
     }
-    $existingApps = @(Get-Process -Name agentmirror-desktop -ErrorAction SilentlyContinue)
-    if ($existingApps.Count) { throw 'Refusing to touch a pre-existing AgentMirror process' }
+    $existingApps = @(Get-Process -Name corral-desktop -ErrorAction SilentlyContinue)
+    if ($existingApps.Count) { throw 'Refusing to touch a pre-existing Corral process' }
 
     # Clean only the disposable root and this app's known per-user config.
     $cleanupStarted = $true
@@ -156,7 +156,7 @@ try {
     $install = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$root") -Wait -PassThru -WindowStyle Hidden
     $run.installExit = $install.ExitCode
     if ($install.ExitCode -ne 0) { throw "Installer failed with exit code $($install.ExitCode)" }
-    $executable = Join-Path $root 'agentmirror-desktop.exe'
+    $executable = Join-Path $root 'corral-desktop.exe'
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'Installed executable is missing' }
 
     $baselineConsole = @(Get-ConsoleSnapshot)

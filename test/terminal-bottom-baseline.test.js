@@ -20,7 +20,7 @@ test('bottom receipt distinguishes flush grids from equally inset grids', () => 
   try {
     for (const gap of [0, 5]) {
       globalThis.window = { devicePixelRatio: 2,
-        __AGENTMIRROR_TEST_HOOKS__: { terminals: new Set([terminal(900 - gap, 870), terminal(900 - gap, 420)]) } };
+        __CORRAL_TEST_HOOKS__: { terminals: new Set([terminal(900 - gap, 870), terminal(900 - gap, 420)]) } };
       const r = collectTerminalBaselines();
       assert.equal(r.bottomSpreadDevicePixels, 0, 'relative alignment alone cannot detect an equal inset');
       assert.equal(r.viewportBottomGap, gap);

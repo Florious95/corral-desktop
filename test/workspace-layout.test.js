@@ -454,7 +454,7 @@ test('workspaceLayout: multi-workspace v2 serialization and v1 backward compatib
   assert.equal(fromV1.activeUid, 'legacy-session');
 
   const mockStorage = {
-    getItem: (k) => (k === 'am.workspace.v1' ? v1Json : null),
+    getItem: (k) => (k === 'corral.workspace.v1' ? v1Json : null),
     setItem: () => {},
   };
   const fromStorage = loadWorkspaceFromStorage(mockStorage);

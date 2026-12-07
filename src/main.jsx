@@ -11,7 +11,7 @@ async function boot() {
   if (isNativeDesktop()) {
     try {
       // OPEN-1: 启动时尝试从原生 migration 恢复 UI 快照至 localStorage（仅当尚未有工作区时）
-      if (typeof localStorage !== 'undefined' && !localStorage.getItem('am.workspace.v2') && !localStorage.getItem('am.workspace.v1')) {
+      if (typeof localStorage !== 'undefined' && !localStorage.getItem('corral.workspace.v2') && !localStorage.getItem('corral.workspace.v1')) {
         try {
           const uiSnapshot = await Promise.race([
             nativeCapabilities.migration.loadUI(),
@@ -19,7 +19,7 @@ async function boot() {
           ]);
           if (uiSnapshot && typeof uiSnapshot === 'object') {
             for (const [k, v] of Object.entries(uiSnapshot)) {
-              if (k.startsWith('am.') && typeof v === 'string') {
+              if (k.startsWith('corral.') && typeof v === 'string') {
                 localStorage.setItem(k, v);
               }
             }

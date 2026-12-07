@@ -3,7 +3,7 @@
  * Records numbers only: no terminal text, session identifiers or credentials.
  */
 export function collectTerminalBaselines() {
-  const terms = window.__AGENTMIRROR_TEST_HOOKS__?.terminals;
+  const terms = window.__CORRAL_TEST_HOOKS__?.terminals;
   if (!terms) throw new Error('terminal test hooks unavailable');
   const rect = (element) => {
     const r = element.getBoundingClientRect();

@@ -237,7 +237,7 @@ export function createSurfaceGeometryWatcher({
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('resize', onWinResize);
-    window.addEventListener('agentmirror:window-state-updated', onWindowState);
+    window.addEventListener('corral:window-state-updated', onWindowState);
   }
 
   // 挂载后首次调度一次
@@ -269,7 +269,7 @@ export function createSurfaceGeometryWatcher({
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('resize', onWinResize);
-        window.removeEventListener('agentmirror:window-state-updated', onWindowState);
+        window.removeEventListener('corral:window-state-updated', onWindowState);
       }
     },
   };

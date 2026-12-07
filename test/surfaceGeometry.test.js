@@ -310,7 +310,7 @@ test('native generation changes rearm same-size geometry without a disarm feedba
   dispatched.length = 0;
 
   // Broadcast window-state-updated with same viewport dimensions (1000x800)
-  const onWindowState = listeners.get('agentmirror:window-state-updated');
+  const onWindowState = listeners.get('corral:window-state-updated');
   assert.ok(typeof onWindowState === 'function');
 
   onWindowState({

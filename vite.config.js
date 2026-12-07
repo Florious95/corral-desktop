@@ -16,7 +16,7 @@ function isTauriBundling() {
  * page). Desktop bundling keeps the real modules so tokens stay in plugin-store.
  */
 function skipTauriPluginsInBrowser() {
-  const empty = '\0agentmirror-tauri-browser-empty';
+  const empty = '\0corral-tauri-browser-empty';
   const ids = new Set(['@tauri-apps/plugin-store', '@tauri-apps/api/core']);
   return {
     name: 'skip-tauri-plugins-in-browser',
@@ -35,8 +35,7 @@ function skipTauriPluginsInBrowser() {
 }
 
 export default defineConfig({
-  // The Swift shell loads dist/index.html via file URL. Relative assets work
-  // in both WKWebView and the existing Tauri/browser development surfaces.
+  // Relative asset URLs work under Tauri's custom protocol and the dev server.
   base: './',
   plugins: isTauriBundling() ? [react()] : [skipTauriPluginsInBrowser(), react()],
   clearScreen: false,

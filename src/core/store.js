@@ -4,8 +4,7 @@ import { nativeCapabilities } from './nativeCapabilities.js';
 /*
  * localStorage persistence (CLIENT-CONTRACT §4).
  *
- * One JSON document per key, all under the `corral.desktop.v1.` prefix. The
- * legacy AgentMirror prefix is read once and copied forward for upgrades.
+ * One JSON document per key, all under the `corral.desktop.v1.` prefix.
  * Every loader swallows parse/storage failures and returns a stable default —
  * corrupt data must never white-screen the app. Schema violations drop the
  * whole entry rather than patching it half-way.
@@ -26,7 +25,6 @@ export function isNativeDesktop() {
 }
 
 export const PREFIX = 'corral.desktop.v1.';
-export const LEGACY_PREFIX = 'agentmirror.desktop.v1.';
 
 export const KEYS = Object.freeze({
   devices: `${PREFIX}devices`,
@@ -58,7 +56,7 @@ export function backupUiSnapshot(storage) {
       const snapshot = {};
       for (let i = 0; i < storage.length; i++) {
         const k = storage.key(i);
-        if (k && (k.startsWith(PREFIX) || k.startsWith(LEGACY_PREFIX) || k.startsWith('am.'))) {
+        if (k && k.startsWith('corral.')) {
           const v = storage.getItem(k);
           if (typeof v === 'string') snapshot[k] = v;
         }
@@ -68,18 +66,6 @@ export function backupUiSnapshot(storage) {
       }
     } catch (_) {}
   }
-}
-
-function legacyKey(key) {
-  return key.startsWith(PREFIX) ? `${LEGACY_PREFIX}${key.slice(PREFIX.length)}` : key;
-}
-
-function readJsonWithLegacy(storage, key) {
-  const current = readJson(storage, key);
-  if (current !== undefined) return current;
-  const legacy = readJson(storage, legacyKey(key));
-  if (legacy !== undefined) writeJson(storage, key, legacy);
-  return legacy;
 }
 
 function writeJson(storage, key, value) {
@@ -124,7 +110,7 @@ function normalizeDevices(raw) {
 export function loadDevices(storage) {
   // Desktop shell: never read pairing material from localStorage (UI-SPEC §7.4).
   if (isNativeDesktop()) return [];
-  return normalizeDevices(readJsonWithLegacy(storage, KEYS.devices));
+  return normalizeDevices(readJson(storage, KEYS.devices));
 }
 
 export function saveDevices(devices, storage) {
@@ -290,12 +276,12 @@ export function flushSecureSaves() {
 
 /** @returns {string[]} device ids that participate in the aggregated model. */
 export function loadCheckedDevices(storage) {
-  return stringArray(readJsonWithLegacy(storage, KEYS.checkedDevices));
+  return stringArray(readJson(storage, KEYS.checkedDevices));
 }
 
 /** Distinguishes "user unchecked everything" ([]) from "never written" (default: all checked). */
 export function hasCheckedDevices(storage) {
-  return Array.isArray(readJsonWithLegacy(storage, KEYS.checkedDevices));
+  return Array.isArray(readJson(storage, KEYS.checkedDevices));
 }
 
 export function saveCheckedDevices(ids, storage) {
@@ -304,7 +290,7 @@ export function saveCheckedDevices(ids, storage) {
 
 /** @returns {string[]} favKey() values. */
 export function loadFavorites(storage) {
-  return stringArray(readJsonWithLegacy(storage, KEYS.favorites));
+  return stringArray(readJson(storage, KEYS.favorites));
 }
 
 export function saveFavorites(keys, storage) {
@@ -313,7 +299,7 @@ export function saveFavorites(keys, storage) {
 
 /** @returns {{sidebarCollapsed:boolean,panes:string[],activePane:string|null,lastSpace:string|null}} */
 export function loadUi(storage) {
-  const raw = readJsonWithLegacy(storage, KEYS.ui);
+  const raw = readJson(storage, KEYS.ui);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_UI };
   return {
     sidebarCollapsed: raw.sidebarCollapsed === true,

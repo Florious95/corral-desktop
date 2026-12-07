@@ -1,5 +1,5 @@
 /**
- * AgentMirror 桌面端 · 原生能力抽象层（Native Capabilities Adapter）
+ * Corral 桌面端 · 原生能力抽象层（Native Capabilities Adapter）
  *
  * 统一收敛桌面壳的原生交互，提供四项白名单能力闭集：
  * 1. window: close, minimize, toggleMaximize, isMaximized, maximize, unmaximize, toggleFullscreen, isFullscreen, setFullscreen, startDragging
@@ -74,7 +74,7 @@ export function resetSwiftStateForTests() {
 
 if (typeof window !== 'undefined' && !window.__nativeEventListenerRegistered) {
   window.__nativeEventListenerRegistered = true;
-  window.addEventListener('agentmirror:native', (e) => {
+  window.addEventListener('corral:native', (e) => {
     const detail = e?.detail;
     if (detail && typeof detail === 'object') {
       // 1. Version check: only v1 supported
@@ -93,10 +93,10 @@ if (typeof window !== 'undefined' && !window.__nativeEventListenerRegistered) {
         if (typeof detail.payload.geometryGeneration === 'number') {
           currentGeneration = detail.payload.geometryGeneration;
         }
-        window.dispatchEvent(new CustomEvent('agentmirror:window-state-updated', { detail: detail.payload }));
+        window.dispatchEvent(new CustomEvent('corral:window-state-updated', { detail: detail.payload }));
       }
       if (detail.event === 'window.resizeSettled') {
-        window.dispatchEvent(new CustomEvent('agentmirror:window-resize-settled'));
+        window.dispatchEvent(new CustomEvent('corral:window-resize-settled'));
       }
     }
   });
@@ -289,15 +289,13 @@ export function resetNativeEngineForTests() {
 }
 
 export const UI_SNAPSHOT_ALLOWED_KEYS = new Set([
-  'am.workspace.v2',
-  'am.workspace.v1',
-  'am.panes',
-  'am.activePane',
-  'am.fav',
-  'am.selected',
-  'am.collapsed',
-  'am.spacesOpen',
-  'am.agentsOpen',
+  'corral.workspace.v2',
+  'corral.workspace.v1',
+  'corral.fav',
+  'corral.selected',
+  'corral.collapsed',
+  'corral.spacesOpen',
+  'corral.agentsOpen',
 ]);
 
 export function filterUiSnapshot(raw) {

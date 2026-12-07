@@ -6,15 +6,15 @@ import { bookkeep, unbook, bookOf, geomTrace } from '../term/geomTrace.js';
 export { ClientState } from '../../deps/corral-core/web/js/client.js';
 
 /** Desktop extensions only; core owns transport, listing, replay and pending. */
-const LOCAL_AUTH_PLACEHOLDER = 'agentmirror-local-anonymous';
+const LOCAL_AUTH_PLACEHOLDER = 'corral-local-anonymous';
 
 export class Client extends CoreClient {
   constructor(opts = {}) {
     const local = isLocalUrl(opts.url);
     const hasToken = typeof opts.token === 'string' && opts.token.length > 0;
-    // The pinned core requires a non-empty token at construction time. Keep
-    // the zero-config loopback compatibility path on a private placeholder,
-    // but never discard a configured token: the real local daemon requires an
+    // The pinned core requires a non-empty token at construction time. A
+    // tokenless loopback device is constructed with a private placeholder that
+    // is never sent, but never discard a configured token: the real local daemon requires an
     // auth frame before it accepts list or session requests.
     const anonymous = local && !hasToken;
     super(anonymous ? { ...opts, token: LOCAL_AUTH_PLACEHOLDER } : opts);

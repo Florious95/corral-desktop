@@ -67,7 +67,7 @@ fn normalize_upload_url(url: &str) -> String {
 fn upload_once<F>(url: &str, token: &str, filename: &str, mime: &str, bytes: &[u8], mut log: F) -> Result<String, String>
 where F: FnMut(&str, Option<u16>, Option<&str>, Option<&str>) {
     if bytes.is_empty() { return Err("invalid_file: empty image".to_string()); }
-    let boundary = format!("AgentMirrorBoundary{}", unix_ms());
+    let boundary = format!("CorralBoundary{}", unix_ms());
     let body = multipart(filename, mime, bytes, &boundary);
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))

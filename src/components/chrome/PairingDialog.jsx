@@ -181,7 +181,7 @@ export default function PairingDialog({ open, payload, onCancel, onCopied, onSav
                 autoComplete="off"
                 spellCheck={false}
                 value={token}
-                placeholder="粘贴 agentmirrord 配对 Token"
+                placeholder="粘贴 Corral 会话服务配对 Token"
                 onChange={(e) => { setToken(e.target.value); setCopyState(''); }}
               />
             </>
