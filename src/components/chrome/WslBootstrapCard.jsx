@@ -14,6 +14,23 @@ const NATIVE_CODE = /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/;
  * service_port_occupied_502 与 App 的 502 文案统一走组件内的 502 分支。
  */
 const ERROR_COPY = {
+  wsl_external_systemd_service: {
+    title: 'WSL 中已有独立的 systemd 会话服务',
+    subtitle: 'Corral 未停止或覆盖已有服务。请由管理员确认并停用、移除旧的 systemd 服务及其端口转发，再点击「重试检测」。',
+  },
+  wsl_external_service: {
+    title: 'WSL 中已有非 Corral 管理的会话服务',
+    subtitle: 'Corral 未停止或覆盖已有服务。请先确认它的用途并自行停止，再点击「重试检测」。',
+  },
+  wsl_service_ownership_unknown: {
+    title: '无法确认 WSL 会话服务的归属',
+    subtitle: '为避免影响现有服务，Corral 未执行升级。请检查 WSL 的服务状态后点击「重试检测」。',
+  },
+  wsl_service_windows_unreachable: {
+    title: 'WSL 服务已启动，但从 Windows 无法连接',
+    subtitle: 'WSL 内的会话服务正常响应，但 Windows 无法连接本机 9900 端口。请检查 Windows 的端口转发或 WSL 的 localhost 转发，再点击「重试检测」。',
+    commandHint: 'netsh interface portproxy show all',
+  },
   service_port_occupied: {
     title: '端口 9900 已被其他程序占用',
     subtitle: '本机 9900 端口已有其他程序在监听，Corral 会话服务无法启动。请关闭该程序后点击「重试检测」。',
