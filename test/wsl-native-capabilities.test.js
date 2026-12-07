@@ -162,6 +162,17 @@ test('bundles the canonical nodeprobe titles corpus', async () => {
   );
 });
 
+test('WSL reports neutral installer errors and Corral shell labels', async () => {
+  const source = await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8');
+  for (const code of ['wsl_service_resource_unavailable', 'wsl_service_install_failed',
+    'wsl_service_install_verification_failed', 'wsl_service_not_installed']) {
+    assert.ok(source.includes(`"${code}"`), `missing ${code}`);
+  }
+  for (const label of ['corral-wsl-install', 'corral-wsl-token']) {
+    assert.ok(source.includes(`"${label}"`), `missing ${label}`);
+  }
+});
+
 test('native token bridge uses the registered Corral pairing command', async () => {
   const source = await readFile(new URL('../src/core/nativeCapabilities.js', import.meta.url), 'utf8');
   const rust = await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8');

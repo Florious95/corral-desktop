@@ -346,19 +346,20 @@ fn base64_encode(value: &[u8]) -> String {
 
 #[cfg(windows)]
 fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
+    const RESOURCE_UNAVAILABLE: &str = "wsl_service_resource_unavailable";
     let resource = app
         .path()
         .resolve(AGENTMIRRORD_RESOURCE, BaseDirectory::Resource)
-        .map_err(|_| "agentmirrord_resource_unavailable".to_string())?;
+        .map_err(|_| RESOURCE_UNAVAILABLE.to_string())?;
     let nodeprobe_resource = app
         .path()
         .resolve(NODEPROBE_RESOURCE, BaseDirectory::Resource)
-        .map_err(|_| "nodeprobe_resource_unavailable".to_string())?;
+        .map_err(|_| RESOURCE_UNAVAILABLE.to_string())?;
     if !resource_is_usable(&resource) {
-        return Err("agentmirrord_resource_unavailable".to_string());
+        return Err(RESOURCE_UNAVAILABLE.to_string());
     }
     if !resource_is_usable(&nodeprobe_resource) {
-        return Err("nodeprobe_resource_unavailable".to_string());
+        return Err(RESOURCE_UNAVAILABLE.to_string());
     }
 
     let list_output = run_wsl(&["-l", "-v"])?;
@@ -369,15 +370,15 @@ fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
         .ok_or_else(|| "ubuntu_not_installed".to_string())?;
     let windows_path = resource
         .to_str()
-        .ok_or_else(|| "agentmirrord_resource_unavailable".to_string())?;
+        .ok_or_else(|| RESOURCE_UNAVAILABLE.to_string())?;
     let linux_path_output = run_wsl(&["-d", &ubuntu.name, "-e", "wslpath", "-u", windows_path])?;
-    let linux_path = wsl_stdout(linux_path_output, "agentmirrord_resource_unavailable")?;
+    let linux_path = wsl_stdout(linux_path_output, RESOURCE_UNAVAILABLE)?;
     if !linux_path.starts_with('/') || linux_path.contains("\n") {
-        return Err("agentmirrord_resource_unavailable".to_string());
+        return Err(RESOURCE_UNAVAILABLE.to_string());
     }
     let nodeprobe_windows_path = nodeprobe_resource
         .to_str()
-        .ok_or_else(|| "nodeprobe_resource_unavailable".to_string())?;
+        .ok_or_else(|| RESOURCE_UNAVAILABLE.to_string())?;
     let nodeprobe_path_output = run_wsl(&[
         "-d",
         &ubuntu.name,
@@ -387,9 +388,9 @@ fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
         nodeprobe_windows_path,
     ])?;
     let nodeprobe_linux_path =
-        wsl_stdout(nodeprobe_path_output, "nodeprobe_resource_unavailable")?;
+        wsl_stdout(nodeprobe_path_output, RESOURCE_UNAVAILABLE)?;
     if !nodeprobe_linux_path.starts_with('/') || nodeprobe_linux_path.contains("\n") {
-        return Err("nodeprobe_resource_unavailable".to_string());
+        return Err(RESOURCE_UNAVAILABLE.to_string());
     }
 
     let script = install_script();
@@ -400,18 +401,18 @@ fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
         "sh",
         "-c",
         &script,
-        "agentmirrord-install",
+        "corral-wsl-install",
         &linux_path,
         &nodeprobe_linux_path,
     ])?;
     if !output.status.success() {
-        return Err("agentmirrord_install_failed".to_string());
+        return Err("wsl_service_install_failed".to_string());
     }
 
     if bundled_service_current(&ubuntu.name) {
         Ok(())
     } else {
-        Err("agentmirrord_install_verification_failed".to_string())
+        Err("wsl_service_install_verification_failed".to_string())
     }
 }
 
@@ -642,7 +643,7 @@ fn write_wsl_service_token(distribution: &str, token: &str) -> Result<(), String
         "sh",
         "-c",
         TOKEN_WRITE_SCRIPT,
-        "agentmirrord-token",
+        "corral-wsl-token",
         token,
     ])
     .map_err(|_| "token_file_write_failed".to_string())?;
@@ -784,9 +785,7 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
             return Err("ubuntu_not_installed".to_string());
         };
         if !bundled_service_current(&ubuntu.name) {
-            return Err(format!(
-                "service_not_installed: {service} not found or out of date in WSL Ubuntu"
-            ));
+            return Err("wsl_service_not_installed".to_string());
         }
         let managed_running = service_process_ready(&ubuntu.name);
         let http_status = service_http_status();
