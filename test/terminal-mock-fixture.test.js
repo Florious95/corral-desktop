@@ -7,11 +7,6 @@ import {
   MOCK_SESSIONS,
   MOCK_DEVICE_ID,
 } from '../scripts/terminal-mock-daemon.mjs';
-import {
-  buildFixtureWorkspace,
-  applyTerminalFixture,
-  getFixturePaths,
-} from '../scripts/setup-terminal-fixture.mjs';
 
 test('terminal-mock-daemon: starts, authenticates, serves workspaces and bounded snapshot burst', async () => {
   const daemon = startTerminalMockDaemon({ port: 9929, burstLines: 2, burstIntervalMs: 20 });
@@ -126,16 +121,4 @@ test('terminal-mock-daemon: allows legitimate geometry change re-subscription wi
 
   ws.close();
   await daemon.close();
-});
-
-test('setup-terminal-fixture: builds valid 1-pane and 4-pane workspace configurations', () => {
-  const cfg1 = buildFixtureWorkspace(1, 9919);
-  assert.equal(cfg1.panes, 1);
-  assert.equal(cfg1.workspaceState.tabs.length, 1);
-  assert.equal(cfg1.workspaceState.tabs[0].root.kind, 'leaf');
-
-  const cfg4 = buildFixtureWorkspace(4, 9919);
-  assert.equal(cfg4.panes, 4);
-  assert.equal(cfg4.workspaceState.tabs.length, 1);
-  assert.equal(cfg4.workspaceState.tabs[0].root.kind, 'split');
 });

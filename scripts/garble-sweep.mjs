@@ -18,7 +18,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from '/Volumes/nvme/Projects/tmux桌面端/node_modules/ws/index.js';
 
 export const DEFAULT_TIMEOUT_MS = 8000;
-export const DEVICES_KEY = 'agentmirror.desktop.v1.devices';
+export const DEVICES_KEY = 'corral.desktop.v1.devices';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WT = join(here, '..');
@@ -28,7 +28,7 @@ const WS_PKG_OK = true;
 
 export function loadPairing() {
   const store = JSON.parse(readFileSync(
-    `${homedir()}/Library/Application Support/com.agentmirror.desktop/devices.json`,
+    `${homedir()}/Library/Application Support/com.corral.desktop/devices.json`,
     'utf8',
   ));
   const devs = Array.isArray(store) ? store : (store.devices ?? []);

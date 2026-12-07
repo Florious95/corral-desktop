@@ -76,7 +76,7 @@ export default function AddDeviceDialog({ open, onSubmit, onAdd, onCancel }) {
           onPaste={onPaste}
         >
           <div className="chr-dialog-title">添加设备</div>
-          <div className="chr-dialog-sub">填写 agentmirrord 打印的地址与配对 Token</div>
+          <div className="chr-dialog-sub">填写 Corral 会话服务打印的地址与配对 Token</div>
           <div className="add-hint">粘贴配对二维码里的 JSON 可自动填充</div>
 
           <label className="chr-label" htmlFor="add-name">

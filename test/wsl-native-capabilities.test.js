@@ -297,8 +297,10 @@ test('WslBootstrapCard renders respective guidance text and command hints for ev
 
   // 3. 未安装会话服务指引与命令代码块
   assert.match(cardJsx, /!envStatus\.service_installed/);
-  assert.match(cardJsx, /WSL 2 中未安装 Agent 会话服务/);
-  assert.match(cardJsx, /go install github\.com\/Florious95\/corral-core\/server\/cmd\/agentmirrord@latest/);
+  assert.match(cardJsx, /WSL 2 中尚未安装 Corral 会话服务/);
+  // The bundled installer is the only supported recovery; the public go-install recipe cannot build this release.
+  assert.doesNotMatch(cardJsx, /go install/);
+  assert.match(cardJsx, /重试检测」将自动安装内置服务/);
 
   // 4. 重试按钮无死锁（无 disabled 属性，允许随时重试）
   assert.match(cardJsx, /className="app-empty-btn wsl-retry-btn"/);

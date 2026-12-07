@@ -13,7 +13,6 @@ on:
       - 'scripts/verify-agentmirrord-resource.mjs'
       - 'src/**'
       - 'test/**'
-      - 'native/**'
       - 'scripts/**'
       - 'package.json'
       - 'package-lock.json'

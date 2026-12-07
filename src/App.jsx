@@ -21,7 +21,6 @@ import Toast from './components/chrome/Toast.jsx';
 import SettingsDialog from './components/chrome/SettingsDialog.jsx';
 import { loadSettings, saveSetting } from './core/settings.js';
 import { watchFullscreen } from './lib/fullscreen.js';
-import { createSurfaceGeometryWatcher } from './lib/surfaceGeometry.js';
 import { createInputAckGate, submitPaneEnter, ACK_TIMEOUT, ACK_CLEARED } from './term/inputAckGate.js';
 import Sidebar from './components/sidebar/Sidebar.jsx';
 import SplitPanes from './components/terminal/SplitPanes.jsx';
@@ -156,7 +155,7 @@ export default function App({ seedDevices } = {}) {
   const dm = dmRef.current;
 
   /* ——— UI 本地态 ——— */
-  const [favs, setFavs] = useState(() => LS.read('am.fav', []));
+  const [favs, setFavs] = useState(() => LS.read('corral.fav', []));
   const [workspace, setWorkspace] = useState(() => loadWorkspaceFromStorage());
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -176,11 +175,11 @@ export default function App({ seedDevices } = {}) {
     }
   }, [activeKey, workspace.activeTabId]);
 
-  const [selected, setSelected] = useState(() => LS.read('am.selected', 'all'));
-  const [collapsed, setCollapsed] = useState(() => LS.read('am.collapsed', false));
+  const [selected, setSelected] = useState(() => LS.read('corral.selected', 'all'));
+  const [collapsed, setCollapsed] = useState(() => LS.read('corral.collapsed', false));
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
-  const [spacesOpen, setSpacesOpen] = useState(() => LS.read('am.spacesOpen', true));
-  const [agentsOpen, setAgentsOpen] = useState(() => LS.read('am.agentsOpen', true));
+  const [spacesOpen, setSpacesOpen] = useState(() => LS.read('corral.spacesOpen', true));
+  const [agentsOpen, setAgentsOpen] = useState(() => LS.read('corral.agentsOpen', true));
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState(() => loadSettings());
@@ -201,7 +200,6 @@ export default function App({ seedDevices } = {}) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('terminal:theme-change', { detail: { isDark } }));
       }
-      void nativeCapabilities.window.setTheme(isDark).catch(() => {});
     };
 
     applyTheme();
@@ -325,33 +323,18 @@ export default function App({ seedDevices } = {}) {
     return () => { if (typeof off === 'function') off(); };
   }, []);
 
-  const surfaceWatcherRef = useRef(null);
-  useEffect(() => {
-    const watcher = createSurfaceGeometryWatcher();
-    surfaceWatcherRef.current = watcher;
-    return () => {
-      watcher.dispose();
-      surfaceWatcherRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    surfaceWatcherRef.current?.disarm();
-    surfaceWatcherRef.current?.schedule();
-  }, [collapsed, workspace.tabs, nativeFullscreen]);
-
-  useEffect(() => { LS.write('am.fav', favs) }, [favs]);
+  useEffect(() => { LS.write('corral.fav', favs) }, [favs]);
   useEffect(() => {
     workspaceRevisionRef.current += 1;
     saveWorkspaceToStorage(workspace);
   }, [workspace]);
-  useEffect(() => { LS.write('am.selected', selected) }, [selected]);
+  useEffect(() => { LS.write('corral.selected', selected) }, [selected]);
   useEffect(() => {
     dragCtrl.current?.cancel('sidebar-toggle');
-    LS.write('am.collapsed', collapsed);
+    LS.write('corral.collapsed', collapsed);
   }, [collapsed]);
-  useEffect(() => { LS.write('am.spacesOpen', spacesOpen) }, [spacesOpen]);
-  useEffect(() => { LS.write('am.agentsOpen', agentsOpen) }, [agentsOpen]);
+  useEffect(() => { LS.write('corral.spacesOpen', spacesOpen) }, [spacesOpen]);
+  useEffect(() => { LS.write('corral.agentsOpen', agentsOpen) }, [agentsOpen]);
 
   /* ——— 派生模型：AggregatedWorkspace[] → Space[] / Agent[] ——— */
   const localById = useMemo(() => {
@@ -1489,7 +1472,7 @@ export default function App({ seedDevices } = {}) {
               <div className="app-empty">
                 <div className="app-empty-icon"><TerminalIcon size={20} /></div>
                 <div className="app-empty-title">还没有添加设备</div>
-                <div className="app-empty-sub">连接一台运行 agentmirrord 的机器，开始镜像它的 Agent</div>
+                <div className="app-empty-sub">连接一台运行 Corral 会话服务的机器，开始镜像它的 Agent</div>
                 <button type="button" className="app-empty-btn" onClick={() => setAddDeviceOpen(true)}>
                   添加设备
                 </button>

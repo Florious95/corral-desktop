@@ -1,4 +1,4 @@
-# AgentMirror 桌面端 · 客户端连接契约
+# Corral 桌面端 · 客户端连接契约
 
 > 面向实现。读完本文即可接线,不必再读 `docs/protocol.md` 原文。
 > 上游只读,禁止修改:`/Volumes/nvme/Projects/远程Agent安卓/`。
@@ -121,7 +121,7 @@ Cursor TUI 将真实终端游标停在底部左下角，同时在自己的 follo
 
 **必须保留的两条行为(照抄 web 版,有单测护着):**
 - `_report()` 用 **120ms debounce** 合并 resize —— 服务端每次真 reflow 都回一帧 snapshot,不合并会闪烁重画。
-  macOS 在明确的布局提交/原生 resize 结束边界取消尾随等待，先提交舞台矩形，再 `fit({immediate:true,sync:true})`；仍由同宽门禁发送唯一 subscribe，不额外发送网络 resize（2026-09-23）。
+  macOS 在分屏树提交边界（`terminal:layout-settled`）取消尾随等待，先提交舞台矩形，再 `fit({immediate:true,sync:true})`；仍由同宽门禁发送唯一 subscribe，不额外发送网络 resize（2026-09-23）。
 - 首帧之后的 `fit()` 把**本地** `term.resize` 也推迟到同一 120ms：列宽来回抖时若回到原几何，daemon `resize` 会 no-op 不补快照；先本地 reflow 旧内容就会钉死错乱（裁定 2026-08-23）。
 - `onScroll` 边界:`line <= 0 && this._lastScrollLine > 0` → 触发 `onHistoryBoundary()` → 拉更早历史。
 
@@ -433,19 +433,19 @@ core `client.js` 已实现,DeviceManager 只需转发状态:
 
 ## 4. 持久化 schema(localStorage)
 
-`src/core/storage.js`。键前缀 `agentmirror.desktop.v1.`,单个 key 一个 JSON。
+`src/core/store.js`。键前缀 `corral.desktop.v1.`,单个 key 一个 JSON。
 
 ```jsonc
-// agentmirror.desktop.v1.devices
+// corral.desktop.v1.devices
 [{ "id": "uuid", "name": "MacBook", "url": "ws://192.168.1.5:9900/ws", "token": "…" }]
 
-// agentmirror.desktop.v1.checkedDevices
+// corral.desktop.v1.checkedDevices
 ["uuid-a", "uuid-b"]
 
-// agentmirror.desktop.v1.favorites   —— 收藏的是 Space
+// corral.desktop.v1.favorites   —— 收藏的是 Space
 ["uuid-a::/Users/me/proj/x"]
 
-// agentmirror.desktop.v1.ui
+// corral.desktop.v1.ui
 {
   "sidebarCollapsed": false,
   "panes": ["uuid-a::/tmp/tmux-501/default%3"],   // 分裂列,uid 数组,顺序即列序

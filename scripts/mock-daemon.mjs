@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Mock agentmirrord (CLIENT-CONTRACT §5) — no tmux, no Go binary.
+ * Mock Corral session daemon (CLIENT-CONTRACT §5) — no tmux, no Go binary.
  *
  * Used by `node --test test/core-devices.test.js` and for local smoke runs:
  *   node scripts/mock-daemon.mjs           # PORT=9911 TOKEN=mock-token DELTA_MS=800

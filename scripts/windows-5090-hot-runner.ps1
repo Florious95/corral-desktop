@@ -52,7 +52,7 @@ $sourceExe = [System.IO.Path]::GetFullPath($ExecutablePath)
 $resolvedRoot = [System.IO.Path]::GetFullPath($TestRunRoot).TrimEnd('\') + '\'
 $resolvedArtifacts = [System.IO.Path]::GetFullPath($ArtifactDir)
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if ($resolvedRoot -notmatch '(?i)agentmirror[-_](?:e2e|test)[-_]') {
+if ($resolvedRoot -notmatch '(?i)corral[-_](?:e2e|test)[-_]') {
     throw "Refusing a non-disposable test root: $resolvedRoot"
 }
 if ($resolvedRoot -match '(?i)\\(?:Program Files|Program Files \(x86\))(?:\\|$)') {
@@ -117,7 +117,7 @@ $cdpProcess = $null
 $seenServicePids = [System.Collections.Generic.HashSet[int]]::new()
 $preexistingServicePids = @()
 $final = [ordered]@{
-    schema = 'agentmirror.windows-5090.hot-runner.v1'
+    schema = 'corral.windows-5090.hot-runner.v1'
     runId = $runId
     sourceExecutablePath = $sourceExe
     portableExecutablePath = $portableExe

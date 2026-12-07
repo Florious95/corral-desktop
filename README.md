@@ -1,6 +1,6 @@
-# AgentMirror desktop
+# Corral desktop
 
-Tauri v2 + React + xterm macOS client. Protocol/UI contracts are in
+Tauri v2 + React + xterm Windows client. Protocol/UI contracts are in
 [CLIENT-CONTRACT](docs/CLIENT-CONTRACT.md) and [UI-SPEC](docs/UI-SPEC.md).
 
 ```sh

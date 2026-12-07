@@ -198,7 +198,7 @@ async function main() {
     listingFrame = frames.find((frame) => frame.direction === 'in' && frame.type === 'listing') || null;
   }
   const receipt = {
-    schema: 'agentmirror.windows-5090.startup.v1',
+    schema: 'corral.windows-5090.startup.v1',
     processStartUtc,
     debugPort: port,
     expectedRows,
@@ -229,7 +229,7 @@ async function main() {
 
 main().catch((error) => {
   const receipt = {
-    schema: 'agentmirror.windows-5090.startup.v1',
+    schema: 'corral.windows-5090.startup.v1',
     verdict: 'NOT-RUN',
     reason: error.message,
     capturedAtUtc: new Date().toISOString(),

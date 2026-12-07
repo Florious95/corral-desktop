@@ -5,8 +5,8 @@
  * 纯函数计算几何坐标，增删节点时兄弟节点自动吸收提升。
  */
 
-export const STORAGE_KEY = 'am.workspace.v1';
-export const MULTI_WORKSPACE_STORAGE_KEY = 'am.workspace.v2';
+export const STORAGE_KEY = 'corral.workspace.v1';
+export const MULTI_WORKSPACE_STORAGE_KEY = 'corral.workspace.v2';
 export const SPLIT_GAP_PX = 6;
 export const MIN_PANE_W = 120;
 export const MIN_PANE_H = 60;
@@ -1078,7 +1078,7 @@ export function deserializeWorkspace(jsonStr) {
 }
 
 /**
- * 从旧版 am.panes / am.activePane 迁移为左到右等宽 x 树
+ * 把 pane key 列表构建为左到右等宽 x 树
  * 首叶 ratio = 1/n，余 n-1 递归，使得所有列绝对等宽
  */
 export function migrateLegacyPanes(paneKeys, activeKey) {
@@ -1144,34 +1144,12 @@ export function loadWorkspaceFromStorage(storage = (typeof localStorage !== 'und
       }
     }
   } catch {
-    // 忽略异常，降级到迁移或默认
-  }
-
-  // 尝试读取旧键迁移
-  try {
-    const oldPanesRaw = storage.getItem('am.panes');
-    const oldActiveRaw = storage.getItem('am.activePane');
-    if (oldPanesRaw) {
-      const oldPanes = JSON.parse(oldPanesRaw);
-      const oldActive = oldActiveRaw ? JSON.parse(oldActiveRaw) : null;
-      const migrated = migrateLegacyPanes(oldPanes, oldActive);
-      if (validateWorkspaceState(migrated)) {
-        const multi = createMultiWorkspace({
-          tabs: [{ id: 'tab-1', uid: 'tab-1', name: '', root: migrated.root, activeUid: migrated.activeUid, pinned: false }],
-          activeTabId: 'tab-1',
-        });
-        saveWorkspaceToStorage(multi, storage);
-        return multi;
-      }
-    }
-  } catch {
-    // 忽略
+    // 忽略异常，降级到默认
   }
 
   return createMultiWorkspace();
 }
 
-import { backupUiSnapshot } from '../core/store.js';
 
 /**
  * 持久化到 Storage
@@ -1185,7 +1163,6 @@ export function saveWorkspaceToStorage(state, storage = (typeof localStorage !==
         storage.setItem(MULTI_WORKSPACE_STORAGE_KEY, serialized);
       }
       storage.setItem(STORAGE_KEY, serialized);
-      try { backupUiSnapshot(storage); } catch (_) {}
     }
   } catch {
     // 隐私模式或配额满时静默忽略

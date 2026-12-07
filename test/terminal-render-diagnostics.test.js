@@ -18,7 +18,7 @@ class MockElement {
 
 test('Anti-False-Green: TerminalView never reports firstPaintRendered when open() was not called', async () => {
   const previousWindow = globalThis.window;
-  globalThis.window = { __AGENTMIRROR_TEST_HOOKS__: {}, dispatchEvent() {} };
+  globalThis.window = { __CORRAL_TEST_HOOKS__: {}, dispatchEvent() {} };
 
   const container = new MockElement();
   let firstPaintCalled = false;
@@ -41,7 +41,7 @@ test('Anti-False-Green: TerminalView never reports firstPaintRendered when open(
   assert.equal(firstPaintCalled, false, 'onFirstPaint callback must NOT fire when term is not opened in DOM');
   assert.equal(view.isFirstPaintRendered, false, 'isFirstPaintRendered getter must stay false');
 
-  const hooks = globalThis.window.__AGENTMIRROR_TEST_HOOKS__;
+  const hooks = globalThis.window.__CORRAL_TEST_HOOKS__;
   const diag = hooks.getRenderDiagnostics ? hooks.getRenderDiagnostics() : { firstPaintRendered: false, activePanesCount: 0 };
   assert.equal(diag.firstPaintRendered, false);
   assert.equal(diag.activePanesCount, 0, 'activePanesCount must be 0 because term.element is not connected');
@@ -55,7 +55,7 @@ test('Anti-False-Green: TerminalView never reports firstPaintRendered when open(
 
 test('TerminalView reports firstPaintRendered only after open() mounts to DOM and snapshot parses', async () => {
   const previousWindow = globalThis.window;
-  globalThis.window = { __AGENTMIRROR_TEST_HOOKS__: {}, dispatchEvent() {} };
+  globalThis.window = { __CORRAL_TEST_HOOKS__: {}, dispatchEvent() {} };
 
   const container = new MockElement();
   const screenEl = new MockElement();
@@ -88,7 +88,7 @@ test('TerminalView reports firstPaintRendered only after open() mounts to DOM an
   assert.equal(firstPaintInfo.ref, 'opened-view');
   assert.equal(firstPaintInfo.renderer, 'dom');
 
-  const hooks = globalThis.window.__AGENTMIRROR_TEST_HOOKS__;
+  const hooks = globalThis.window.__CORRAL_TEST_HOOKS__;
   const diag = hooks.getRenderDiagnostics();
   assert.equal(diag.firstPaintRendered, true);
   assert.equal(diag.activePanesCount, 1);
