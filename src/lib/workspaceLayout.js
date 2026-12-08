@@ -220,11 +220,19 @@ export function dropNode(root, sourceUid, targetUid, edge = 'right') {
   return splitLeaf(clean, targetUid, sourceUid, { axis, ratio: 0.5, insertAfter });
 }
 
+function validRatio(ratio) {
+  return (Number.isFinite(ratio) && ratio > 0 && ratio < 1) ? ratio : 0.5;
+}
+
+/** ⌊room × ratio⌋; the epsilon keeps a ratio such as 1/3 that lands a hair under a whole pixel on that pixel. */
+function share(room, ratio) {
+  return Math.floor(room * validRatio(ratio) + 1e-6);
+}
+
 /**
- * 递归计算子树满足内部所有叶子最小尺寸约束所必需的最小外框尺寸（Issue #272 精修）
- *
- * 遵循递归叶子下限与数量/比例推演（单叶宽 >= MIN_PANE_W (120px)，单叶高 >= MIN_PANE_H (60px)）
- * 无论分屏嵌套多深，任何方向上的叶子窗格均不能被压缩低于阈值。
+ * 子树在某轴上的结构最小外框（与原生 SplitLayout.minimumExtent 一致）：
+ * 叶 120×60；同轴 split = 两子下限 + gap；异轴取较大者。与子 ratio 无关——
+ * 偏好比例在可行空间内由 projectLayout 夹限，不反推放大下限。
  *
  * @param {Object|null} node
  * @param {'x'|'y'} axis
@@ -233,34 +241,29 @@ export function dropNode(root, sourceUid, targetUid, edge = 'right') {
  */
 export function getSubtreeMinSize(node, axis, gap = SPLIT_GAP_PX) {
   if (!node) return 0;
-  const minLeaf = axis === 'x' ? MIN_PANE_W : MIN_PANE_H;
-  if (node.kind === 'leaf') return minLeaf;
-  if (node.kind === 'split') {
-    const minFirst = getSubtreeMinSize(node.first, axis, gap);
-    const minSecond = getSubtreeMinSize(node.second, axis, gap);
-    if (node.axis === axis) {
-      const countBased = minFirst + gap + minSecond;
-      const r = (Number.isFinite(node.ratio) && node.ratio > 0 && node.ratio < 1) ? node.ratio : 0.5;
-      const ratioBased = Math.max(
-        Math.ceil(minFirst / r),
-        Math.ceil(minSecond / (1 - r))
-      ) + gap;
-      return Math.max(countBased, ratioBased);
-    }
-    return Math.max(minFirst, minSecond);
-  }
-  return minLeaf;
+  if (node.kind !== 'split') return axis === 'x' ? MIN_PANE_W : MIN_PANE_H;
+  const minFirst = getSubtreeMinSize(node.first, axis, gap);
+  const minSecond = getSubtreeMinSize(node.second, axis, gap);
+  return node.axis === axis ? minFirst + gap + minSecond : Math.max(minFirst, minSecond);
+}
+
+/** 子树在某轴上自身占用的 gap 总宽：该轴每个 split 一条，取切分最多的那一行/列（原生 SplitLayout.gutters）。 */
+function getSubtreeGutters(node, axis, gap) {
+  if (!node || node.kind !== 'split') return 0;
+  const inFirst = getSubtreeGutters(node.first, axis, gap);
+  const inSecond = getSubtreeGutters(node.second, axis, gap);
+  return node.axis === axis ? inFirst + gap + inSecond : Math.max(inFirst, inSecond);
 }
 
 /**
  * 纯数学几何投影：将二叉分屏树投影为屏幕绝对像素矩形 Map 及分屏拖动手柄列表
  *
- * 切分规则（UI-SPEC §4 & 顾问报告 §4，Issue #271 / #272）：
+ * 切分规则（与原生 SplitLayout.project 一致）：
  * usable = size - gap;
- * first = Math.floor(usable * ratio);
- * second = usable - first;
- * 第二块起点 = x + first + gap;
- * 间隙手柄 = { x: x + first, w: gap } 或 { y: y + first, h: gap };
+ * room = usable - 两子树在该轴上自身的 gap（ratio 只分配窗格本身的空间，1:1:…:1 链在任意宽度下等宽 ±1px）；
+ * first = ⌊room × ratio⌋ + 第一子树的 gap，second = usable - first；
+ * 两子树结构下限都放得下时，把 first 夹在 [minFirst, usable - minSecond]，舍入永不让叶低于 120×60；
+ * 第二块起点 = x + first + gap；间隙手柄 = { x: x + first, w: gap } 或 { y: y + first, h: gap }；
  * 余数全部归第二块，零裂缝、零重叠。
  *
  * @param {Object|null} node
@@ -276,6 +279,8 @@ export function getSubtreeMinSize(node, axis, gap = SPLIT_GAP_PX) {
  *     parentRect: { x: number, y: number, w: number, h: number },
  *     minFirst: number,
  *     minSecond: number,
+ *     firstGutters: number,
+ *     secondGutters: number,
  *   }>
  * }}
  */
@@ -294,24 +299,18 @@ export function projectLayout(node, rect, gap = SPLIT_GAP_PX) {
       const isX = n.axis === 'x';
       const size = isX ? r.w : r.h;
       const usable = Math.max(0, size - gap);
-      const ratio = (Number.isFinite(n.ratio) && n.ratio > 0 && n.ratio < 1) ? n.ratio : 0.5;
+      const ratio = validRatio(n.ratio);
 
       const minFirst = getSubtreeMinSize(n.first, n.axis, gap);
       const minSecond = getSubtreeMinSize(n.second, n.axis, gap);
+      const firstGutters = getSubtreeGutters(n.first, n.axis, gap);
+      const secondGutters = getSubtreeGutters(n.second, n.axis, gap);
 
-      let firstSize = Math.floor(usable * ratio);
-      let secondSize = usable - firstSize;
-
-      // 避免浮点数或 4 位小数四舍五入下切导致叶窗格低于门限（如 119px，严格保证 >= 120px / 60px）
+      let firstSize = Math.min(share(Math.max(0, usable - firstGutters - secondGutters), ratio) + firstGutters, usable);
       if (usable >= minFirst + minSecond) {
-        if (firstSize < minFirst) {
-          firstSize = minFirst;
-          secondSize = usable - firstSize;
-        } else if (secondSize < minSecond) {
-          secondSize = minSecond;
-          firstSize = usable - secondSize;
-        }
+        firstSize = Math.min(Math.max(firstSize, minFirst), usable - minSecond);
       }
+      const secondSize = usable - firstSize;
 
       let firstRect;
       let resizerRect;
@@ -335,6 +334,8 @@ export function projectLayout(node, rect, gap = SPLIT_GAP_PX) {
         parentRect: { x: r.x, y: r.y, w: r.w, h: r.h },
         minFirst,
         minSecond,
+        firstGutters,
+        secondGutters,
       });
 
       recurse(n.first, firstRect, `${path}.first`);
@@ -357,7 +358,8 @@ export function project(node, rect, gap = 1) {
  * 1. 消除鼠标抓取点吸中问题：使用 firstPx = startFirstPx + (currentCoord - startCoord)；
  * 2. 轴向垂直移动时（如 X 轴分割仅在 Y 轴移动），delta = 0，严格保持 startFirstPx 与 startRatio，零浮点漂移；
  * 3. 基于最终整数像素尺寸变化决定是否变更/提交，消除硬编码阈值；
- * 4. (firstPx + 0.5) / usable 内部取值 + 极限边界定向取整，避免 4 位小数舍入导致 119px。
+ * 4. 比例由 ratioForFirstExtent 按 projectLayout 的同一 room（扣除两子树自身 gap）反算，
+ *    极限边界定向取整，避免 4 位小数舍入导致 119px，且再次投影正好落在释放点。
  *
  * @param {Object} resizer - projectLayout 输出的 resizer 对象
  * @param {number} currentCoord - 当前指针轴向坐标（e.clientX 或 e.clientY）
@@ -401,30 +403,39 @@ export function computeSplitRatioFromDelta(resizer, currentCoord, startCoord, st
     return { ratio: startRatio, firstPx: startFirstPx, changed: false };
   }
 
-  let roundedRatio;
-  if (clampedFirst <= minFirst) {
-    // 左/上极限：向上取整，保证 Math.floor(usable * ratio) 严格 >= minFirst（绝非 119px）
-    roundedRatio = Math.ceil((minFirst / usable) * 10000) / 10000;
-  } else if (clampedFirst >= maxFirst) {
-    // 右/下极限：向下取整，保证 usable - Math.floor(usable * ratio) 严格 >= minSecond
-    roundedRatio = Math.floor((maxFirst / usable) * 10000) / 10000;
-  } else {
-    // 区间内部 (firstPx + 0.5) / usable
-    const rawRatio = (clampedFirst + 0.5) / usable;
-    roundedRatio = Math.round(rawRatio * 10000) / 10000;
-    if (Math.floor(usable * roundedRatio) < clampedFirst) {
-      roundedRatio = Math.ceil((clampedFirst / usable) * 10000) / 10000;
-    } else if (Math.floor(usable * roundedRatio) > clampedFirst) {
-      roundedRatio = Math.floor((clampedFirst / usable) * 10000) / 10000;
-    }
+  const finalRatio = ratioForFirstExtent(resizer, clampedFirst, usable, minFirst, maxFirst);
+  if (finalRatio === null) {
+    return { ratio: startRatio, firstPx: startFirstPx, changed: false };
   }
-
-  const finalRatio = Math.max(0.01, Math.min(0.99, roundedRatio));
   return {
     ratio: finalRatio,
     firstPx: clampedFirst,
     changed: finalRatio !== startRatio,
   };
+}
+
+/**
+ * projectLayout 的逆变换（原生 SplitLayout.ratio(dragging:)）：ratio 只分配去掉两子树自身 gap 后的空间，
+ * 四位小数、0.01…0.99；极限处定向取整保证叶不低于下限，区间内部取整到使 projectLayout 正好落在 first。
+ * 两子树 gap 已占满可用空间时返回 null（无可调空间）。
+ */
+function ratioForFirstExtent(resizer, first, usable, minFirst, maxFirst) {
+  const firstGutters = resizer.firstGutters || 0;
+  const room = usable - firstGutters - (resizer.secondGutters || 0);
+  if (room <= 0) return null;
+  const target = first - firstGutters;
+  let ratio;
+  if (first <= minFirst) {
+    ratio = Math.ceil((target / room) * 10000) / 10000;
+  } else if (first >= maxFirst) {
+    ratio = Math.floor((target / room) * 10000) / 10000;
+  } else {
+    ratio = Math.round(((target + 0.5) / room) * 10000) / 10000;
+    const projected = share(room, ratio);
+    if (projected < target) ratio = Math.ceil((target / room) * 10000) / 10000;
+    else if (projected > target) ratio = Math.floor((target / room) * 10000) / 10000;
+  }
+  return Math.max(0.01, Math.min(0.99, ratio));
 }
 
 /**
@@ -462,24 +473,7 @@ export function computeSplitRatioFromCoord(resizer, clientCoord, stageCoord, gap
 
   const maxFirst = usable - minSecond;
   const clampedFirst = Math.max(minFirst, Math.min(maxFirst, targetFirst));
-
-  let roundedRatio;
-  if (clampedFirst <= minFirst) {
-    // 左/上极限：向上取整，保证 Math.floor(usable * ratio) 严格 >= minFirst（绝非 119px）
-    roundedRatio = Math.ceil((minFirst / usable) * 10000) / 10000;
-  } else if (clampedFirst >= maxFirst) {
-    // 右/下极限：向下取整，保证 usable - Math.floor(usable * ratio) 严格 >= minSecond
-    roundedRatio = Math.floor((maxFirst / usable) * 10000) / 10000;
-  } else {
-    roundedRatio = Math.round((clampedFirst / usable) * 10000) / 10000;
-    if (Math.floor(usable * roundedRatio) < minFirst) {
-      roundedRatio = Math.ceil((minFirst / usable) * 10000) / 10000;
-    } else if (usable - Math.floor(usable * roundedRatio) < minSecond) {
-      roundedRatio = Math.floor((maxFirst / usable) * 10000) / 10000;
-    }
-  }
-
-  return Math.max(0.01, Math.min(0.99, roundedRatio));
+  return ratioForFirstExtent(resizer, clampedFirst, usable, minFirst, maxFirst) ?? validRatio(resizer.ratio);
 }
 
 /* ——— 状态转换 Actions ——— */
