@@ -181,8 +181,9 @@ test('W3 add shares against the durable focus under preview, obeys accept/no-fit
   assert.equal(active(accepted).activeUid,B);
   assert.equal(accepted.tabs[0].root,s.tabs[0].root);
   assert.deepEqual(w.addSessionToActiveTab(accepted,B,()=>true),accepted);
-  assert.deepEqual(owned(w.closeWorkspacePane(accepted,B)),[[B],[A,C]]);
-  assert.deepEqual(owned(w.closeWorkspacePane(w.switchWorkspaceTab(accepted,'source'),B)),[[B],[A,C]],'last durable pane not removable');
+  const removedLocally = w.closeWorkspacePane(accepted,B);
+  assert.deepEqual(owned(removedLocally),[[B],[A,C]]);
+  assert.deepEqual(owned(w.closeWorkspacePane(w.switchWorkspaceTab(removedLocally,'source'),B)),[[B],[A,C]],'last durable pane not removable');
   assert.deepEqual(owned(w.closeWorkspacePane(s,D)),owned(s),'local preview dismissal only');
   const blank = w.createWorkspaceTab(s,{id:'blank'});
   assert.deepEqual(owned(w.addSessionToActiveTab(blank,B,()=>true)),[[B],[A,C],[B]]);

@@ -75,7 +75,8 @@ test('H1/H2 existing wire: deselection retires only A, no offline wire or stale 
   const marks=Object.fromEntries(Object.entries(seen).map(([key,value])=>[key,value.length]));
   for (const [type,payload] of [
     ['auth_ack',{ok:true}],['listing',{req_id:1,seq:5,workspaces:[catalog(rows([R2]))]}],
-    ['close_session_result',{req_id:aclose.reqId,ok:true}],['create_agent_result',{req_id:acreate.reqId,ok:true,ref:R2}],
+    ['close_session_result',{req_id:aclose.reqId,ok:true}],
+    ['create_agent_result',{req_id:acreate.reqId,ok:true,ref:R2,name:'must-not-replay',naming:'cli'}],
     ['input_ack',{req_id:atext.reqId,ok:true}],['error',{code:'unsupported_type',reason:'unknown frame type'}],
     ['presence_update',{ref:R,has_mobile:true,mobile_count:1,desktop_count:0}],
   ]) late.message?.({data:encodeControl(type,payload)});
