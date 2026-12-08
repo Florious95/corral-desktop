@@ -28,7 +28,9 @@ test('agent lifecycle UI is capability-driven and uses typed request state', () 
   assert.match(app, /getAgentLaunchers/);
   assert.match(app, /dm\.createAgent\(/);
   assert.match(app, /dm\.closeSession\(/);
-  assert.match(app, /awaitingListing/);
+  // Close completion is DeviceManager's two-fact outcome, not a row leaving the list.
+  assert.match(app, /onCloseOutcome: \(o\) => onCloseOutcomeRef\.current\?\.\(o\)/);
+  assert.doesNotMatch(app, /awaitingListing|agentByKey\.has\(closePending/);
   assert.match(app, /removeSessionFromWorkspace/);
   assert.doesNotMatch(app, /globalThis\.confirm|window\.confirm/);
   assert.match(dialog, /launchers\.map/);

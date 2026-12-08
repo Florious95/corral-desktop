@@ -22,6 +22,9 @@ import { safeRandomUUID } from '../lib/uuid.js';
 import * as store from './store.js';
 
 const MODEL_DEBOUNCE_MS = 100;
+const CLOSE_TIMEOUT_MS = 10000;
+const isUnsupported = (code, reason) => code === 'unsupported_type' || code === 'unknown frame type'
+  || /unsupported_type|unknown frame type/.test(String(reason || ''));
 
 /** Client-side workspace aggregate (§0.2): the server no longer computes it. */
 const VALID_STATUSES = new Set(['working', 'idle']);
@@ -129,6 +132,8 @@ export class DeviceManager {
    * @param {(e:{deviceId:string,uid:string,frame:Object})=>void} [opts.onBinary]
    * @param {(e:{deviceId:string,reqId:number,ok:boolean,reason:string|null})=>void} [opts.onInputResult]
    * @param {(e:{deviceId:string,kind:string,reqId:number,payload:Object})=>void} [opts.onLifecycleResult]
+   * @param {(e:{deviceId:string,reqId:number,uid:string,outcome:'closed'|'failed'|'unsupported'|'timeout'|'disconnected',reason:string|null})=>void} [opts.onCloseOutcome]
+   *        one call per closeSession(); 'closed' only after this close's ok result AND this host's catalog lost the ref
    * @param {(deviceId:string)=>void} [opts.onCapabilityChange]
    * @param {(e:{deviceId:string,code:string,message:string})=>void} [opts.onError]
    */
@@ -146,6 +151,8 @@ export class DeviceManager {
     this.onBinary = opts.onBinary || (() => {});
     this.onInputResult = opts.onInputResult || (() => {});
     this.onLifecycleResult = opts.onLifecycleResult || (() => {});
+    this.onCloseOutcome = opts.onCloseOutcome || (() => {});
+    this.closeTimeoutMs = opts.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
     this.onCapabilityChange = opts.onCapabilityChange || (() => {});
     this.onError = opts.onError || (() => {});
     this.onPresenceUpdate = opts.onPresenceUpdate || (() => {});
@@ -175,6 +182,8 @@ export class DeviceManager {
     this._level2 = new Map();    // deviceId -> { cwd, seq, sessions: Map<ref, {...}>, lastSeen }
     this._listingFresh = new Map(); // deviceId -> boolean: 本代 listing 首帧是否已有效就绪
     this._launchers = new Map(); // deviceId -> auth_ack.agent_launchers
+    this._closes = new Map();    // `${deviceId}::${reqId}` -> { deviceId, reqId, uid, ref, ok, removed, timer }
+    this._creates = new Set();   // `${deviceId}::${reqId}` awaiting create_agent_result on the live connection
     this._sessionDetails = new Map(); // uid -> { name, title, cwd, rows, cols, status, provider }
     this._localHostIdentity = null; // { host_id, name, port } from /pair/whoami
     this._connected = false;
@@ -224,9 +233,13 @@ export class DeviceManager {
     if (patch.token !== undefined) d.token = patch.token;
     this._persistDevices();
     if (reconnect) {
+      // The replacement connection keeps mirroring what the open panes show.
+      const subscriptions = [...(this._clients.get(id)?.activeSubscriptions || [])];
       this._kill(id);
       this._status.delete(id);
       if (this._connected) this._spawn(id);
+      const next = this._clients.get(id);
+      for (const [ref, dims] of next ? subscriptions : []) next.activeSubscriptions.set(ref, { ...dims });
     }
     this._emitDevices();
     this._scheduleModel();
@@ -597,14 +610,25 @@ export class DeviceManager {
     const reqId = client?.createAgent({
       workspace, anchor_ref: anchorRef, provider, name, bypass,
     });
-    return reqId === null || reqId === undefined ? null : { deviceId, reqId };
+    if (reqId === null || reqId === undefined) return null;
+    this._creates.add(`${deviceId}::${reqId}`);
+    return { deviceId, reqId };
   }
 
-  /** Request termination of exactly one uid; wire addressing stays bare ref. */
+  /**
+   * Request termination of exactly one uid; wire addressing stays bare ref.
+   * The outcome arrives once through onCloseOutcome. This request belongs to
+   * the connection it was written on: losing that connection fails it closed.
+   */
   closeSession(uid) {
     const t = this._route(uid);
     const reqId = t?.client.closeSession(t.ref);
-    return reqId === null || reqId === undefined ? null : { deviceId: t.deviceId, reqId };
+    if (reqId === null || reqId === undefined) return null;
+    const close = { deviceId: t.deviceId, reqId, uid, ref: t.ref, ok: false, removed: false };
+    close.timer = setTimeout(() => this._settleClose(close, 'timeout'), this.closeTimeoutMs);
+    close.timer.unref?.();
+    this._closes.set(`${t.deviceId}::${reqId}`, close);
+    return { deviceId: t.deviceId, reqId };
   }
 
   /** Shared Ctrl+V / file-picker chain: upload once, then leave a preview. */
@@ -717,8 +741,9 @@ export class DeviceManager {
       token,
       wsFactory: this.wsFactory,
       backoff: this.backoff,
-      onStateChange: (s) => this._onState(deviceId, s),
-      onFrame: (type, payload) => this._onFrame(deviceId, type, payload),
+      // A replaced or removed connection's late events must not reach its successor.
+      onStateChange: (s) => { if (this._clients.get(deviceId) === client) this._onState(deviceId, s); },
+      onFrame: (type, payload) => { if (this._clients.get(deviceId) === client) this._onFrame(deviceId, type, payload); },
       onBinary: (frame) => this.onBinary({ deviceId, uid: `${deviceId}::${frame.ref}`, frame }),
       onLocalError: (code, message) => this.onError({ deviceId, code, message }),
       onInputResult: (reqId, ok, reason) => this.onInputResult({ deviceId, reqId, ok, reason }),
@@ -753,6 +778,11 @@ export class DeviceManager {
     if (lvl && state === ClientState.READY) lvl.seq = null;
     const ok = state === ClientState.READY;
     if (!ok) {
+      // Requests written on the lost connection can no longer be answered on it.
+      for (const close of [...this._closes.values()]) {
+        if (close.deviceId === deviceId) this._settleClose(close, 'disconnected');
+      }
+      for (const key of [...this._creates]) if (key.startsWith(`${deviceId}::`)) this._creates.delete(key);
       this._listingFresh.set(deviceId, false);
       const client = this._clients.get(deviceId);
       if (client) {
@@ -841,15 +871,24 @@ export class DeviceManager {
           this.onError({ deviceId, code: 'auth', message });
         }
         return;
-      case 'listing':
+      case 'listing': {
         this._listingFresh.set(deviceId, true);
         this._recordListingSessions(deviceId, payload);
+        const listed = new Set((payload.workspaces || []).flatMap((w) => (w.sessions || []).map((s) => s.ref)));
+        // A reply to a list sent before the close describes the catalog before it.
+        this._closeEvidence(deviceId, (ref) => !listed.has(ref), payload.req_id);
         this._scheduleModel();
         return;
-      case 'list_delta':
+      }
+      case 'list_delta': {
         this._recordDeltaSessions(deviceId, payload);
+        // Mirrors the core apply order: removed_refs wins over added/changed.
+        const removed = new Set(payload.removed_refs || []);
+        const present = new Set([...(payload.added_sessions || []), ...(payload.changed_sessions || [])].map((s) => s.ref));
+        this._closeEvidence(deviceId, (ref) => (removed.has(ref) ? true : present.has(ref) ? false : undefined));
         this._scheduleModel();
         return;
+      }
       case 'presence_update': {
         const uid = `${deviceId}::${payload.ref}`;
         this.onPresenceUpdate({
@@ -864,11 +903,20 @@ export class DeviceManager {
         return;
       }
       case 'create_agent_result':
+        this._creates.delete(`${deviceId}::${payload.req_id}`);
         this.onLifecycleResult({ deviceId, kind: type, reqId: payload.req_id, payload });
         return;
-      case 'close_session_result':
-        this.onLifecycleResult({ deviceId, kind: type, reqId: payload.req_id, payload });
+      case 'close_session_result': {
+        const close = this._closes.get(`${deviceId}::${payload.req_id}`);
+        if (!close) return; // stale, duplicate, or another request's number
+        if (payload.ok !== true) {
+          this._settleClose(close, isUnsupported(payload.code, payload.reason) ? 'unsupported' : 'failed', payload.reason || null);
+        } else {
+          close.ok = true;
+          if (close.removed) this._settleClose(close, 'closed');
+        }
         return;
+      }
       case 'level2_frame':
       case 'level2_heartbeat': {
         const lvl = this._level2.get(deviceId);
@@ -887,11 +935,39 @@ export class DeviceManager {
         }
         return;
       }
-      case 'error':
+      case 'error': {
+        // An unnumbered rejection answers this host's close only when it is the
+        // host's single outstanding lifecycle request (another host never counts).
+        const closes = [...this._closes.values()].filter((c) => c.deviceId === deviceId);
+        const creating = [...this._creates].some((key) => key.startsWith(`${deviceId}::`));
+        if (isUnsupported(payload.code, payload.reason) && closes.length === 1 && !creating) {
+          this._settleClose(closes[0], 'unsupported', payload.reason || payload.code);
+          return;
+        }
         this.onError({ deviceId, code: payload.code, message: payload.reason || payload.code });
         return;
+      }
       default:
     }
+  }
+
+  /** Latest same-host catalog fact per pending close: true = ref gone, false = ref present again. */
+  _closeEvidence(deviceId, isGone, listReqId) {
+    for (const close of [...this._closes.values()]) {
+      if (close.deviceId !== deviceId || listReqId < close.reqId) continue;
+      const gone = isGone(close.ref);
+      if (gone === undefined) continue;
+      close.removed = gone;
+      if (close.ok && gone) this._settleClose(close, 'closed');
+    }
+  }
+
+  _settleClose(close, outcome, reason = null) {
+    const key = `${close.deviceId}::${close.reqId}`;
+    if (this._closes.get(key) !== close) return;
+    this._closes.delete(key);
+    clearTimeout(close.timer);
+    this.onCloseOutcome({ deviceId: close.deviceId, reqId: close.reqId, uid: close.uid, outcome, reason });
   }
 
   _setStatus(deviceId, patch) {
