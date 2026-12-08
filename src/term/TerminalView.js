@@ -18,7 +18,7 @@
 import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 
 import { attachWebglRenderer, webglSurfaceOk } from './webglRenderer.js';
-import { resolveTerminalTheme, DARK_TERMINAL_THEME, LIGHT_TERMINAL_THEME } from './theme.js';
+import { resolveTerminalTheme, detectDarkMode, terminalMinimumContrastRatio, DARK_TERMINAL_THEME, LIGHT_TERMINAL_THEME } from './theme.js';
 import { isCtrlV, isCtrlShiftV, isCtrlC, isCtrlShiftC, isCmdV } from './clipboard.js';
 import { nativeCapabilities } from '../core/nativeCapabilities.js';
 import { getFontMetrics, terminalLineHeight } from './fontMetrics.js';
@@ -147,6 +147,7 @@ export class TerminalView {
       // xterm uses Option on macOS and Shift elsewhere to select in mouse mode.
       macOptionClickForcesSelection: true,
       theme,
+      minimumContrastRatio: terminalMinimumContrastRatio(detectDarkMode(opts)),
     });
     this._lastDims = null;
     this._lastScrollLine = null;
@@ -272,7 +273,8 @@ export class TerminalView {
     this.container.addEventListener('wheel', this._onWheel, { passive: true });
     if (typeof window !== 'undefined' && window.matchMedia && !this._customTheme) {
       this._themeMql = window.matchMedia('(prefers-color-scheme: dark)');
-      this._themeListener = (e) => this.setDark(e.matches);
+      // The app's data-theme wins over the OS: a forced light or dark theme must survive an OS change.
+      this._themeListener = () => this.setDark(detectDarkMode());
       this._themeMql.addEventListener?.('change', this._themeListener);
     }
     // 单一 textarea 唯一 paste 接缝（裁决 §5.2）
@@ -842,6 +844,7 @@ export class TerminalView {
 
   setDark(isDark) {
     this.setTheme(isDark ? DARK_TERMINAL_THEME : LIGHT_TERMINAL_THEME);
+    if (this.term?.options) this.term.options.minimumContrastRatio = terminalMinimumContrastRatio(isDark);
   }
 
   /**
