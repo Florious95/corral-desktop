@@ -32,8 +32,6 @@ import {
   createWorkspaceTab,
   switchWorkspaceTab,
   closeWorkspaceTab,
-  openSessionInActiveTab,
-  splitSessionInActiveTab,
   pinWorkspaceTab,
   reorderWorkspaceTabs,
   closeOtherWorkspaceTabs,
@@ -42,6 +40,10 @@ import {
   resetWorkspaceTabTitle,
   getAllWorkspaceSessions,
   smartOpenSession,
+  addSessionToActiveTab,
+  reconcileWorkspaceListing,
+  layoutFits,
+  isBlankTab,
   closeWorkspacePane,
   updateSplitRatio,
   removeSessionFromWorkspace,
@@ -54,11 +56,11 @@ import {
   closeOtherTabs,
   closeRightTabs,
   dropNode,
-  reorderTabs,
   findLeaf,
   removeNode,
 } from './lib/workspaceLayout.js';
-import { TabDragController } from './lib/tabDrag.js';
+import { TabDragController, resolveWorkspaceDrop } from './lib/tabDrag.js';
+import { resolveSidebarSelection, resolveNewAgentAnchor, isNewAgentShortcut } from './lib/workspaceIntents.js';
 import { projectLayoutAgents, focusedAgent } from './lib/layoutAgents.js';
 import { getAgentFavKey, isAgentFav, toggleAgentFav } from './lib/favorites.js';
 import { isSameSpaceKey } from './lib/wslPath.js';
@@ -92,6 +94,15 @@ const LS = {
   },
 };
 
+/** r2 goes through the frozen release reducer: own pin class only, identities and roots kept. */
+function reorderTabs(state, fromIndex, toIndex) {
+  const tabId = state?.tabs?.[fromIndex]?.id;
+  return tabId ? resolveWorkspaceDrop(state, { kind: 'tab', tabId }, { kind: 'strip', toIndex }, {}) : state;
+}
+
+const newTabId = () => `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+const deviceOfUid = (uid) => String(uid).slice(0, Math.max(0, String(uid).indexOf('::')));
+
 /** ws://10.10.10.87:9900/ws → "10.10.10.87:9900 · WebSocket" */
 function deviceSub(url) {
   try { return `${new URL(url).host} · WebSocket` } catch { return 'WebSocket' }
@@ -124,6 +135,10 @@ export default function App({ seedDevices } = {}) {
 
   const onErrorRef = useRef(null);
   const onCloseOutcomeRef = useRef(null);
+  const onWorkspaceCatalogRef = useRef(null);
+  // W2: each new link of a host may auto-open from its first nonempty catalog only.
+  const autoOpenArmedRef = useRef(new Set());
+  const catalogsRef = useRef(new Map()); // deviceId → last trusted catalog (Session[])
 
   if (dmRef.current === null) {
     dmRef.current = new DeviceManager({
@@ -131,10 +146,20 @@ export default function App({ seedDevices } = {}) {
       autoLocal: true,
       onModelChange: (ws) => setWorkspaces(ws),
       onDeviceChange: (ds) => {
+        const present = new Set(ds.map((d) => d.id));
+        for (const id of [...prevDevState.current.keys()]) {
+          if (!present.has(id)) {
+            prevDevState.current.delete(id);
+            ackGate.current.flush(ACK_CLEARED, id);
+          }
+        }
         for (const d of ds) {
           const prev = prevDevState.current.get(d.id);
           prevDevState.current.set(d.id, d.state);
-          if (prev && prev !== d.state) ackGate.current.flush();
+          // Host-scoped: another host's text→ACK→Enter survives this one's state change.
+          if (prev && prev !== d.state) ackGate.current.flush(ACK_CLEARED, d.id);
+          if (prev !== d.state && d.state === 'ready') autoOpenArmedRef.current.add(d.id);
+          else if (d.state !== 'ready') autoOpenArmedRef.current.delete(d.id);
         }
         setDevices(ds);
       },
@@ -147,6 +172,7 @@ export default function App({ seedDevices } = {}) {
       },
       onLifecycleResult: (r) => setLifecycleEvent({ ...r, nonce: `${Date.now()}-${Math.random()}` }),
       onCloseOutcome: (o) => onCloseOutcomeRef.current?.(o),
+      onWorkspaceCatalog: (e) => onWorkspaceCatalogRef.current?.(e),
       onCapabilityChange: () => setCapabilityRevision((v) => v + 1),
       // ⛔ message 由 DeviceManager 保证不含 token
       onError: (err) => onErrorRef.current?.(err),
@@ -166,6 +192,8 @@ export default function App({ seedDevices } = {}) {
   visibleLeavesRef.current = visibleLeaves;
 
   const liveAgentKeysRef = useRef(new Set());
+  // Listed sessions of checked, ready hosts: the only UIDs a user action may open or input to.
+  const liveUidsRef = useRef(new Set());
   const pendingPasteRef = useRef(new Map());
 
   // Issue #191: 切换活跃会话/窗格/Tab时立即重置/清空状态栏提示，2500ms 自动消失
@@ -224,6 +252,14 @@ export default function App({ seedDevices } = {}) {
   const [draggingUid, setDraggingUid] = useState(null);
   const workspaceRevisionRef = useRef(0);
 
+  /** Candidate tree judged against the current stage (120×60 leaves). */
+  const acceptsStage = useCallback((root) => {
+    const el = stageRef.current;
+    const w = el?.clientWidth || 0;
+    const h = el?.clientHeight || 0;
+    return w > 0 && h > 0 && layoutFits(root, { x: 0, y: 0, w, h });
+  }, []);
+
   const dragCtrl = useRef(null);
   if (!dragCtrl.current) {
     dragCtrl.current = new TabDragController({
@@ -238,14 +274,16 @@ export default function App({ seedDevices } = {}) {
           const revVal = snapshot ? snapshot.revision : startRevision;
           const expectedRoot = startRoot || snapshot?.root;
 
-          // 原子校验（顾问 R2）：
-          if (revVal !== undefined && workspaceRevisionRef.current !== revVal) {
-            return prev;
-          }
-          if (expectedRoot && prev?.root !== expectedRoot) {
-            return prev;
-          }
-          return splitSessionInActiveTab(prev, targetUid, sourceUid, edge);
+          // 原子校验（顾问 R2）：revision / root drift since the lift makes the release stale.
+          const stale = (revVal !== undefined && workspaceRevisionRef.current !== revVal)
+            || Boolean(expectedRoot && prev?.root !== expectedRoot);
+          // A Tab header resolves to its durable focused live session, never its Tab ID.
+          const source = snapshot?.source || { kind: 'agent', uid: sourceUid };
+          return resolveWorkspaceDrop(prev, source, { kind: 'stage', targetUid, edge }, {
+            liveUids: liveUidsRef.current,
+            accepting: acceptsStage,
+            stale,
+          });
         });
       },
       onReorderTabs: (fromIndex, toIndex, startRevision, sourceUid, startTabs) => {
@@ -280,8 +318,13 @@ export default function App({ seedDevices } = {}) {
       onStateChange: (state, info) => {
         setDraggingUid(state === 'dragging' ? info?.uid : null);
       },
-      onOpenTab: (uid) => {
-        setWorkspace((prev) => openSessionInActiveTab(prev, uid));
+      // r1 (Windows only): an Agent card released over the strip opens in the active Tab.
+      onOpenTab: (uid, snapshot) => {
+        setWorkspace((prev) => resolveWorkspaceDrop(prev, { kind: 'agent', uid }, { kind: 'strip', toIndex: null }, {
+          liveUids: liveUidsRef.current,
+          accepting: acceptsStage,
+          stale: snapshot?.revision !== undefined && workspaceRevisionRef.current !== snapshot.revision,
+        }));
       },
     });
   }
@@ -294,11 +337,16 @@ export default function App({ seedDevices } = {}) {
   }, []);
 
   const handleTabPointerDown = useCallback((e, tab, title) => {
-    dragCtrl.current?.start(e, tab, title);
+    // Only a non-active, non-blank header with a live focused session can drop on the stage.
+    const tabId = tab.id || tab.uid;
+    const uid = tab.activeUid;
+    const sessionUid = tabId !== workspaceRef.current.activeTabId && !isBlankTab(tab)
+      && uid && liveUidsRef.current.has(uid) ? uid : null;
+    dragCtrl.current?.start(e, tab, title, { kind: 'tab', sessionUid });
   }, []);
 
   const handleAgentPointerDown = useCallback((e, ag) => {
-    dragCtrl.current?.start(e, { uid: ag.key }, ag.title, { instant: true });
+    dragCtrl.current?.start(e, { uid: ag.key }, ag.title, { instant: true, kind: 'agent' });
   }, []);
 
   // 服务端删掉会话时的 190ms 退场动画：行先留着播动画，再卸载
@@ -313,6 +361,8 @@ export default function App({ seedDevices } = {}) {
     // let an empty local token create the anonymous compatibility client: it
     // opens the socket and sends `list` before the daemon can authenticate.
     if (nativeCapabilities.platform !== 'windows') dm.connectAll();
+    // Windows: checked hosts link now; a tokenless local waits for the WSL bootstrap's token.
+    else dm.connectAll({ deferTokenlessLocal: true });
     setDevices(dm.devices);
     setWorkspaces(dm.workspaces);
   }, [dm]);
@@ -431,6 +481,15 @@ export default function App({ seedDevices } = {}) {
     allAgents.filter((a) => a.fav && (a.state === 'working' || a.status === 'working')).length
   ), [allAgents]);
   liveAgentKeysRef.current = new Set(allAgents.map((a) => a.key));
+  const readyDeviceIds = useMemo(
+    () => new Set(devices.filter((d) => d.checked && d.state === 'ready').map((d) => d.id)),
+    [devices],
+  );
+  const liveUids = useMemo(
+    () => new Set(allAgents.filter((a) => readyDeviceIds.has(a.deviceId)).map((a) => a.key)),
+    [allAgents, readyDeviceIds],
+  );
+  liveUidsRef.current = liveUids;
 
   const activeSpaceKey = (activeKey && agentByKey.get(activeKey)?.spaceKey) || null;
 
@@ -491,7 +550,49 @@ export default function App({ seedDevices } = {}) {
     ...ghosts.filter((g) => !agentByKey.has(g.key) && matchSelected(g)),
   ], [allAgents, ghosts, agentByKey, matchSelected]);
 
+  /* ——— H3：侧栏选择。Space 真正离开投影才回落 All；Agent 行仅在可见时保留，不自动重选 ——— */
+  const [sidebarAgentUid, setSidebarAgentUid] = useState(null);
+  // Navigation (focus change) selects its row; refreshes and reappearance never do.
+  useEffect(() => { setSidebarAgentUid(activeKey || null); }, [activeKey]);
+  useEffect(() => {
+    // A checked host whose fresh catalog has not arrived yet has not removed anything.
+    const pending = (key) => {
+      const id = deviceOfUid(key);
+      return checkedDevices.some((d) => d.id === id) && !(readyDeviceIds.has(id) && catalogsRef.current.has(id));
+    };
+    const spaceKeys = new Set(spaces.map((sp) => sp.key));
+    if (spaces.some((sp) => isSameSpaceKey(sp.key, selected)) || (typeof selected === 'string' && pending(selected))) {
+      spaceKeys.add(selected);
+    }
+    const { spaceKey } = resolveSidebarSelection({ spaceKey: selected, agentUid: null }, spaceKeys, new Set());
+    const visible = new Set(allAgents
+      .filter((a) => (spaceKey === 'all' ? true : spaceKey === 'fav' ? a.fav : isSameSpaceKey(a.spaceKey, spaceKey)))
+      .map((a) => a.key));
+    if (sidebarAgentUid && pending(sidebarAgentUid)) visible.add(sidebarAgentUid);
+    const next = resolveSidebarSelection({ spaceKey: selected, agentUid: sidebarAgentUid }, spaceKeys, visible);
+    if (next.spaceKey !== selected) setSelected(next.spaceKey);
+    if (next.agentUid !== sidebarAgentUid) setSidebarAgentUid(next.agentUid);
+  }, [spaces, allAgents, selected, sidebarAgentUid, checkedDevices, readyDeviceIds]);
+
   const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
+  // B1/B3: an ownership change learns exact bindings from the last trusted catalogs.
+  // Every owner is passed as pending, so this never rebinds and never auto-opens.
+  const openKeysSig = openKeys.join('\n');
+  useEffect(() => {
+    const selectedDeviceIds = new Set(dm.devices.filter((d) => d.checked).map((d) => d.id));
+    setWorkspace((prev) => {
+      let next = prev;
+      for (const [deviceId, sessions] of catalogsRef.current) {
+        if (!selectedDeviceIds.has(deviceId) || !dm.isReady(deviceId)) continue;
+        next = reconcileWorkspaceListing(next, deviceId, sessions, {
+          selectedDeviceIds,
+          liveUids: new Set(),
+          pendingCloseUids: new Set(getAllWorkspaceSessions(next)),
+        }).state;
+      }
+      return next;
+    });
+  }, [dm, openKeysSig]);
   const knownLayoutAgentsRef = useRef(new Map());
   const layoutAgentByKey = useMemo(() => {
     const { byKey, known } = projectLayoutAgents(agentByKey, openKeys, knownLayoutAgentsRef.current);
@@ -527,6 +628,8 @@ export default function App({ seedDevices } = {}) {
 
   const anyDeviceOnline = devices.some((d) => d.state === 'ready');
   const localWslOnline = devices.some((d) => d.state === 'ready' && isLocalUrl(d.url));
+  // H1: no local heal/bootstrap/connect (and no WSL outage card) for an unchecked local device.
+  const localWslChecked = devices.some((d) => d.checked && isLocalUrl(d.url));
 
   /* ——— Windows WSL 2 自动环境自检与连接自愈状态机 ——— */
   const [wslState, setWslState] = useState('idle'); // 'idle' | 'checking' | 'installing' | 'starting' | 'unready' | 'error'
@@ -547,6 +650,10 @@ export default function App({ seedDevices } = {}) {
 
   const checkAndHealWsl = useCallback(() => {
     if (nativeCapabilities.platform !== 'windows') return Promise.resolve(false);
+    if (!dm.devices.some((d) => d.checked && isLocalUrl(d.url))) {
+      setWslState('idle');
+      return Promise.resolve(false);
+    }
     if (wslStartPromiseRef.current) return wslStartPromiseRef.current;
 
     const operation = (async () => {
@@ -593,7 +700,7 @@ export default function App({ seedDevices } = {}) {
       wslStartPromiseRef.current = null;
     });
     return wslStartPromiseRef.current;
-  }, [syncLocalTokenAndConnect]);
+  }, [dm, syncLocalTokenAndConnect]);
 
   useEffect(() => {
     const isWin = nativeCapabilities.platform === 'windows';
@@ -625,6 +732,17 @@ export default function App({ seedDevices } = {}) {
     }
   }, [wslState, devices]);
 
+  // Re-checking local starts its bootstrap check afresh (unchecking already stopped its link).
+  const previousLocalChecked = useRef(dm.devices.some((d) => d.checked && isLocalUrl(d.url)));
+  useEffect(() => {
+    const was = previousLocalChecked.current;
+    previousLocalChecked.current = localWslChecked;
+    if (nativeCapabilities.platform !== 'windows' || was === localWslChecked) return;
+    previousWslOnline.current = localWslChecked ? false : null;
+    if (localWslChecked) checkAndHealWsl();
+    else setWslState('idle');
+  }, [localWslChecked, checkAndHealWsl]);
+
   /* ——— level2：选中某个 Space 才订二级状态流（一台设备同时只能订一个 cwd） ——— */
   useEffect(() => {
     if (selected === 'all' || selected === 'fav') {
@@ -643,34 +761,44 @@ export default function App({ seedDevices } = {}) {
   }, [dm, selected]);
 
   /* ——— 会话动作 ——— */
-  const openAgent = useCallback((key) => {
+  const openAgent = useCallback((key, gesture = 'single') => {
     if (dragCtrl.current?.suppressClickUntil && Date.now() < dragCtrl.current.suppressClickUntil) {
       return;
     }
+    if (!liveUidsRef.current.has(key)) return;
     geomTrace('activate', { ref: key });
-    setWorkspace((prev) => smartOpenSession(prev, key));
+    setSidebarAgentUid(key);
+    const tabId = gesture === 'double' ? newTabId() : undefined;
+    setWorkspace((prev) => smartOpenSession(prev, key, { gesture, tabId }));
   }, []);
 
   const toggleFav = useCallback((agent) => {
     setFavs((prev) => toggleAgentFav(prev, agent.spaceKey, agent));
   }, []);
 
+  // K1 anchor: live sessions of ready hosts only; never another host's matching ref.
+  const newAgentAnchorRef = useRef(null);
   const openNewAgentDialog = useCallback((spaceKey) => {
-    const target = workspaces.find((w) => isSameSpaceKey(w.spaceKey, spaceKey));
-    const anchor = target?.sessions?.find((session) => `${target.deviceId}::${session.ref}` === activeKey)
-      || target?.sessions?.[0];
+    const sessions = workspaces.flatMap((w) => (readyDeviceIds.has(w.deviceId)
+      ? (w.sessions || []).map((s) => ({ uid: s.uid, deviceId: w.deviceId, ref: s.ref, cwd: s.cwd, name: s.name, spaceKey: w.spaceKey }))
+      : []));
+    const key = spaceKey === 'all' || spaceKey === 'fav' || !spaceKey
+      ? spaceKey
+      : (workspaces.find((w) => isSameSpaceKey(w.spaceKey, spaceKey))?.spaceKey || spaceKey);
+    const anchor = resolveNewAgentAnchor(key, activeKey, sessions);
     if (!anchor?.ref) {
       setToastMsg('该目录没有可用的 Agent 锚点');
       return;
     }
-    setNewAgentSpace(spaceKey);
-  }, [workspaces, activeKey]);
+    newAgentAnchorRef.current = anchor.uid;
+    setNewAgentSpace(anchor.spaceKey);
+  }, [workspaces, activeKey, readyDeviceIds]);
 
   const handleCreateAgent = useCallback(({ name, provider, bypass }) => {
     const target = newAgentTarget;
-    const anchor = target?.sessions?.find((session) => `${target.deviceId}::${session.ref}` === activeKey)
-      || target?.sessions?.[0];
-    const anchorRef = anchor?.ref;
+    // Revalidate the anchor chosen when the dialog opened; never silently retarget.
+    const anchor = target?.sessions?.find((session) => session.uid === newAgentAnchorRef.current);
+    const anchorRef = readyDeviceIds.has(target?.deviceId) ? anchor?.ref : null;
     if (!target || !anchorRef) {
       setToastMsg('该目录没有可用的 Agent 锚点');
       return;
@@ -697,7 +825,7 @@ export default function App({ seedDevices } = {}) {
       setToastMsg('创建请求超时，等待会话列表确认');
     }, LIFECYCLE_TIMEOUT_MS));
     setCreatePending(result);
-  }, [dm, newAgentTarget, activeKey]);
+  }, [dm, newAgentTarget, readyDeviceIds]);
 
   onErrorRef.current = ({ code, message }) => {
     setToastMsg(code === 'auth' ? message
@@ -724,6 +852,22 @@ export default function App({ seedDevices } = {}) {
       timeout: '关闭请求超时，状态待核',
       disconnected: '连接已断开，关闭状态待核',
     }[outcome]);
+  };
+
+  // One trusted catalog of a checked host: B1–B3 reconcile, then W2 at most once per link.
+  onWorkspaceCatalogRef.current = ({ deviceId, sessions, pendingCloseUids }) => {
+    catalogsRef.current.set(deviceId, sessions);
+    const armed = sessions.length > 0 && autoOpenArmedRef.current.delete(deviceId);
+    const selectedDeviceIds = new Set(dm.devices.filter((d) => d.checked).map((d) => d.id));
+    const live = new Set(dm.workspaces.flatMap((w) => (dm.isReady(w.deviceId) ? w.sessions.map((x) => x.uid) : [])));
+    setWorkspace((prev) => {
+      const { state, autoOpenUid } = reconcileWorkspaceListing(prev, deviceId, sessions, {
+        selectedDeviceIds,
+        liveUids: live,
+        pendingCloseUids,
+      });
+      return armed && autoOpenUid ? smartOpenSession(state, autoOpenUid, { gesture: 'single' }) : state;
+    });
   };
 
   const submitCloseAgent = useCallback((agent) => {
@@ -795,6 +939,16 @@ export default function App({ seedDevices } = {}) {
     setToastMsg('Agent 已创建');
   }, [createPending, agentByKey]);
 
+  // H1: a create whose host is no longer checked and ready cannot be confirmed; it is never replayed.
+  useEffect(() => {
+    if (!createPending || readyDeviceIds.has(createPending.deviceId)) return;
+    const timerKey = `create:${createPending.deviceId}:${createPending.reqId}`;
+    clearTimeout(lifecycleTimerRef.current.get(timerKey));
+    lifecycleTimerRef.current.delete(timerKey);
+    setCreatePending(null);
+    setToastMsg('连接已断开，创建状态待核');
+  }, [createPending, readyDeviceIds]);
+
   useEffect(() => () => {
     for (const timer of lifecycleTimerRef.current.values()) clearTimeout(timer);
     lifecycleTimerRef.current.clear();
@@ -850,6 +1004,45 @@ export default function App({ seedDevices } = {}) {
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [handleCreateTab]);
+
+  // K1: Windows Ctrl+N opens the existing New Agent dialog for the selected Space
+  // (All/Favorites: the focused session's). Capture phase, so the terminal never sees it.
+  const openNewAgentDialogRef = useRef(openNewAgentDialog);
+  openNewAgentDialogRef.current = openNewAgentDialog;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  useEffect(() => {
+    if (nativeCapabilities.platform !== 'windows') return undefined;
+    const handleNewAgentKey = (e) => {
+      const el = document.activeElement;
+      const editing = !!el && !el.classList?.contains('xterm-helper-textarea')
+        && Boolean(el.matches?.('input, textarea, select') || el.isContentEditable);
+      const modal = Boolean(el?.closest?.('[role="dialog"]') || document.querySelector('[aria-modal="true"]'));
+      if (!isNewAgentShortcut({
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey,
+        repeat: e.repeat,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
+        editing,
+        modal,
+      })) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openNewAgentDialogRef.current(selectedRef.current);
+    };
+    window.addEventListener('keydown', handleNewAgentKey, true);
+    return () => window.removeEventListener('keydown', handleNewAgentKey, true);
+  }, []);
+
+  // W3: commit on the Tab the menu was opened for; a stale menu or lost source does nothing.
+  const handleAddToActiveTab = useCallback((uid, tabId) => {
+    if (!liveUidsRef.current.has(uid)) return;
+    setWorkspace((prev) => (prev.activeTabId !== tabId ? prev : addSessionToActiveTab(prev, uid, acceptsStage)));
+  }, [acceptsStage]);
 
   const handleClosePane = useCallback((uid) => {
     setWorkspace((prev) => closeWorkspacePane(prev, uid));
@@ -1049,7 +1242,7 @@ export default function App({ seedDevices } = {}) {
       isVisible={dimensions?.isVisible !== undefined ? dimensions.isVisible : true}
       fontFamily={settings['terminal.fontFamily']}
       fontSize={settings['terminal.fontSize']}
-      focused={activeAgent ? agent.key === activeAgent.key : false}
+      focused={activeAgent ? agent.key === activeAgent.key && liveUids.has(agent.key) : false}
       onText={(text) => handlePaneText(agent.key, text)}
       onKey={(key) => handlePaneKey(agent.key, key)}
       onBytes={(bytes) => handlePaneBytes(agent.key, bytes)}
@@ -1058,7 +1251,7 @@ export default function App({ seedDevices } = {}) {
       onPaste={(event) => handlePanePaste(agent.key, event)}
       onForceTextPaste={() => handlePaneForceText(agent.key)}
     />
-  ), [clientFor, activeAgent, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
+  ), [clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
 
   /* ——— 设备 ——— */
   const handleAddDevice = useCallback(({ name, url, token }) => {
@@ -1147,6 +1340,7 @@ export default function App({ seedDevices } = {}) {
     setMenu({
       kind,
       id,
+      tabId: workspaceRef.current.activeTabId,
       x: Math.min(e.clientX, window.innerWidth - MENU_W - 8),
       y: Math.min(e.clientY, window.innerHeight - MENU_H - 8),
     });
@@ -1176,7 +1370,17 @@ export default function App({ seedDevices } = {}) {
     if (menu.kind === 'agent') {
       const agent = agentByKey.get(menu.id);
       if (!agent) return [];
+      // W3: only a live UID absent from the active Tab whose candidate tree fits.
+      const canAdd = liveUids.has(agent.key) && menu.tabId === workspace.activeTabId
+        && addSessionToActiveTab(workspace, agent.key, acceptsStage) !== workspace;
       return [
+        canAdd ? {
+          key: 'add-to-tab',
+          label: '添加到当前标签页',
+          icon: icon(PlusIcon),
+          color: 'var(--text)',
+          onClick: () => { closeMenu(); handleAddToActiveTab(agent.key, menu.tabId); },
+        } : null,
         {
           key: 'fav',
           label: agent.fav ? '取消收藏' : '收藏',
@@ -1195,7 +1399,7 @@ export default function App({ seedDevices } = {}) {
           disabled: closePending?.uid === agent.key,
           onClick: () => { closeMenu(); closeAgent(agent); },
         },
-      ];
+      ].filter(Boolean);
     }
 
     if (menu.kind === 'tab') {
@@ -1286,6 +1490,9 @@ export default function App({ seedDevices } = {}) {
     menu,
     spaces,
     agentByKey,
+    liveUids,
+    acceptsStage,
+    handleAddToActiveTab,
     workspace,
     visibleLeaves,
     closeMenu,
@@ -1335,7 +1542,7 @@ export default function App({ seedDevices } = {}) {
             onAgentMenu={handleAgentMenu}
             onOpenAgent={openAgent}
             onAgentPointerDown={handleAgentPointerDown}
-            activeUid={workspace.activeUid}
+            activeUid={sidebarAgentUid}
             deviceLabel={deviceLabel}
             anyDeviceOnline={anyDeviceOnline}
             onToggleDevices={() => setDevicesOpen((v) => !v)}
@@ -1381,7 +1588,7 @@ export default function App({ seedDevices } = {}) {
           </header>
 
           <div className="main-stage-container">
-            {isWindows && !anyDeviceOnline && wslState !== 'idle' ? (
+            {isWindows && !anyDeviceOnline && wslState !== 'idle' && localWslChecked ? (
               <WslBootstrapCard
                 state={wslState}
                 envStatus={wslEnvStatus}

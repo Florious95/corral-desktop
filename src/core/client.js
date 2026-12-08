@@ -68,6 +68,13 @@ export class Client extends CoreClient {
       handleFrame.call(this, type, payload);
       if (type === 'listing' || type === 'list_delta') this.catalogSeq = this.lastSeq;
     };
+    // An explicit stop retires the current socket at once: its late open, frames
+    // or close can no longer repopulate the catalog or settle anything.
+    const disconnect = this.disconnect;
+    this.disconnect = () => {
+      disconnect.call(this);
+      this.ws = null;
+    };
     const handleClose = this.handleClose;
     this.handleClose = (event) => {
       const activeRefs = new Set([...this.activeSubscriptions.keys(), ...this.presenceByRef.keys()]);

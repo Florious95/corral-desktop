@@ -8,6 +8,7 @@ import {
   getLeaves,
   computeSplitRatioFromCoord,
   computeSplitRatioFromDelta,
+  projectResidentRects,
   SPLIT_GAP_PX,
   MIN_PANE_W,
   MIN_PANE_H,
@@ -60,6 +61,10 @@ export default function SplitPanes({
   const [localPreviewRoot, setLocalPreviewRoot] = useState(null);
   const [activeResizerPath, setActiveResizerPath] = useState(null);
   const resizerDragRef = useRef(null);
+  // Divider lifecycle for the panes' geometry send path (D1): 'preview' while held
+  // (no wire traffic), then one 'settled' or 'cancel' signal after the committed layout renders.
+  const [divider, setDivider] = useState({ phase: null, seq: 0 });
+  const signalDivider = useCallback((phase) => setDivider((d) => ({ phase, seq: d.seq + 1 })), []);
 
   // 终止并清理当前拖拽手柄状态（供取消、失焦、Resize、Escape 或跨 Tab 切出时安全复位）
   const cancelDrag = useCallback(() => {
@@ -72,7 +77,14 @@ export default function SplitPanes({
     resizerDragRef.current = null;
     setActiveResizerPath(null);
     setLocalPreviewRoot(null);
-  }, []);
+    signalDivider('cancel');
+  }, [signalDivider]);
+
+  useLayoutEffect(() => {
+    if (divider.phase === 'settled' || divider.phase === 'cancel') {
+      stageRef.current?.dispatchEvent(new CustomEvent('terminal:divider', { detail: { phase: divider.phase } }));
+    }
+  }, [divider]);
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -133,17 +145,11 @@ export default function SplitPanes({
   // retain their eventual split geometry before they are revealed. Otherwise
   // a resident pane temporarily inherits the active tab's full-size fallback
   // and emits a needless resize when its split tab becomes active.
-  const residentRects = useMemo(() => {
-    const projected = new Map();
-    for (const tab of tabs || []) {
-      const tabRoot = tab?.root || (tab?.activeUid ? { kind: 'leaf', uid: tab.activeUid } : null);
-      if (!tabRoot) continue;
-      const tabLayout = projectLayout(tabRoot, effectiveRect, SPLIT_GAP_PX).panes;
-      for (const [uid, rect] of Object.entries(tabLayout)) projected.set(uid, rect);
-    }
-    for (const [uid, pane] of Object.entries(layout)) projected.set(uid, pane);
-    return projected;
-  }, [tabs, effectiveRect, layout]);
+  // Visible rect wins; otherwise the first owning Tab in presentation order (W4).
+  const residentRects = useMemo(
+    () => projectResidentRects(tabs, currentTree, effectiveRect),
+    [tabs, currentTree, effectiveRect]
+  );
 
   // A committed split tree is final. Viewport changes retain their observer
   // debounce, but a completed drop need not wait for another quiet period.
@@ -282,7 +288,8 @@ export default function SplitPanes({
       rafId: null,
     };
     setActiveResizerPath(resizer.path);
-  }, [effectiveRoot, activeTabId, previewUid, tabs]);
+    signalDivider('preview');
+  }, [effectiveRoot, activeTabId, previewUid, tabs, signalDivider]);
 
   const handleResizerPointerMove = useCallback((e) => {
     const drag = resizerDragRef.current;
@@ -376,6 +383,7 @@ export default function SplitPanes({
     setLocalPreviewRoot(null);
 
     // 3. 只有整数像素尺寸产生真实变化（changed === true 且 finalRatio !== startRatio）才提交持久化
+    let committed = false;
     if (changed && finalRatio !== startRatio && onSplitResize) {
       onSplitResize({
         tabId: startTabId,
@@ -383,8 +391,32 @@ export default function SplitPanes({
         ratio: finalRatio,
         startRoot,
       });
+      committed = true;
     }
-  }, [effectiveRoot, onSplitResize, activeTabId, tabs, cancelDrag]);
+    signalDivider(committed ? 'settled' : 'cancel');
+  }, [effectiveRoot, onSplitResize, activeTabId, tabs, cancelDrag, signalDivider]);
+
+  // Keyboard separator: 1 logical px per arrow along its own axis, clamped; one commit per press.
+  const handleResizerKeyDown = useCallback((e, resizer) => {
+    const step = resizer.axis === 'x'
+      ? { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+      : { ArrowUp: -1, ArrowDown: 1 }[e.key];
+    if (!step || resizerDragRef.current || !onSplitResize) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const firstPx = resizer.axis === 'x'
+      ? resizer.rect.x - resizer.parentRect.x
+      : resizer.rect.y - resizer.parentRect.y;
+    const { ratio, changed } = computeSplitRatioFromDelta(resizer, step, 0, firstPx, resizer.ratio, SPLIT_GAP_PX);
+    if (!changed) return;
+    onSplitResize({
+      tabId: activeTabId || tabs.find((t) => t.root === effectiveRoot)?.id || 'tab-1',
+      path: resizer.path,
+      ratio,
+      startRoot: effectiveRoot,
+    });
+    signalDivider('settled');
+  }, [onSplitResize, activeTabId, tabs, effectiveRoot, signalDivider]);
 
   const handleResizerPointerCancel = useCallback((e) => {
     cancelDrag();
@@ -399,6 +431,7 @@ export default function SplitPanes({
       data-stage="terminal-stage"
       data-platform={nativeCapabilities.platform}
       data-multi-pane={visibleUids.length > 1 ? 'true' : undefined}
+      data-divider-phase={divider.phase === 'preview' ? 'preview' : undefined}
     >
       {isEmpty && (
         <div className="splitpanes-empty">
@@ -481,11 +514,12 @@ export default function SplitPanes({
           data-resizer-path={r.path}
           role="separator"
           aria-orientation={r.axis === 'x' ? 'vertical' : 'horizontal'}
-          aria-valuenow={Math.round(r.ratio * 100)}
-          aria-valuemin={10}
-          aria-valuemax={90}
+          aria-valuenow={r.axis === 'x' ? r.rect.x - r.parentRect.x : r.rect.y - r.parentRect.y}
+          aria-valuemin={r.minFirst}
+          aria-valuemax={(r.axis === 'x' ? r.parentRect.w : r.parentRect.h) - SPLIT_GAP_PX - r.minSecond}
           aria-label={`调节分屏比例 (${r.axis === 'x' ? '左右' : '上下'})`}
-          tabIndex={-1}
+          tabIndex={0}
+          onKeyDown={(e) => handleResizerKeyDown(e, r)}
           style={{
             position: 'absolute',
             left: `${r.rect.x}px`,

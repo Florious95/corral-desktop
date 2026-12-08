@@ -9,7 +9,10 @@
  * 5. 原子 Drop 提交：仅在 pointerup 瞬间原子提交树拓扑变更；终端实例保持平铺绝对定位保活（零 Unmount）。
  */
 
-import { project, findLeaf, dropNode, getLeaves, SPLIT_GAP_PX } from './workspaceLayout.js';
+import {
+  project, findLeaf, dropNode, getLeaves, SPLIT_GAP_PX,
+  isBlankTab, openSessionInActiveTab, splitSessionInActiveTab, reorderWorkspaceTabs,
+} from './workspaceLayout.js';
 
 export const HOLD_DELAY_MS = 180;
 export const TOLERANCE_PX = 6;
@@ -228,6 +231,67 @@ export function hitTestTabBar({ x, y, sourceUid, tabBarRect, tabRects }) {
   };
 }
 
+const STAGE_EDGES = new Set(['full', 'left', 'right', 'top', 'bottom']);
+
+/**
+ * Release reducer for lifted drags (G1/G2). A bare Tab ID never becomes a leaf.
+ *
+ * - `{kind:'tab',tabId}` on the stage moves/adds that Tab's durable focused live
+ *   session into the active tree (source Tab untouched); on the strip it reorders
+ *   within its own pin class only.
+ * - `{kind:'agent',uid}` on the stage uses the real-UID split path; on the strip it
+ *   is r1: openSessionInActiveTab on the active Tab.
+ *
+ * @param {Object} state
+ * @param {{kind:'tab',tabId:string}|{kind:'agent',uid:string}} source
+ * @param {{kind:'stage',targetUid:string|null,edge:string}|{kind:'strip',toIndex:number}|{kind:'none'}} hit
+ * @param {{liveUids:Set<string>, accepting:(root:Object)=>boolean, stale?:boolean}} opts
+ * @returns {Object} next state
+ */
+export function resolveWorkspaceDrop(state, source, hit, { liveUids, accepting, stale = false } = {}) {
+  if (!state || stale || !source || !hit) return state;
+  const tabs = state.tabs || [];
+  const live = (uid) => typeof uid === 'string' && liveUids?.has(uid) === true;
+
+  if (source.kind === 'tab') {
+    const from = tabs.findIndex((t) => (t.id || t.uid) === source.tabId);
+    if (from < 0) return state;
+    if (hit.kind === 'strip') {
+      const to = hit.toIndex;
+      if (!Number.isInteger(to) || to < 0 || to >= tabs.length || to === from) return state;
+      return reorderWorkspaceTabs(state, from, to);
+    }
+    const tab = tabs[from];
+    if (hit.kind !== 'stage' || source.tabId === state.activeTabId || isBlankTab(tab)) return state;
+    const uid = tab.activeUid;
+    if (!live(uid) || (tab.root && !findLeaf(tab.root, uid))) return state;
+    return dropOnStage(state, uid, hit, accepting);
+  }
+
+  if (source.kind !== 'agent' || !live(source.uid)) return state;
+  if (hit.kind === 'strip') return openSessionInActiveTab(state, source.uid);
+  if (hit.kind === 'stage') return dropOnStage(state, source.uid, hit, accepting);
+  return state;
+}
+
+function dropOnStage(state, uid, { targetUid = null, edge } = {}, accepting) {
+  const tab = (state.tabs || []).find((t) => (t.id || t.uid) === state.activeTabId);
+  if (!tab || !STAGE_EDGES.has(edge)) return state;
+  const base = tab.root || null;
+  let candidate;
+  if (edge === 'full') {
+    // Whole-stage only onto an empty stage.
+    if (base || state.previewUid || targetUid) return state;
+    candidate = { kind: 'leaf', uid };
+  } else {
+    if (state.previewUid || !base || !targetUid || targetUid === uid || !findLeaf(base, targetUid)) return state;
+    candidate = dropNode(base, uid, targetUid, edge);
+    if (!candidate || candidate === base) return state;
+  }
+  if (typeof accepting === 'function' && !accepting(candidate)) return state;
+  return splitSessionInActiveTab(state, targetUid, uid, edge);
+}
+
 /**
  * 创建高性能手势拖拽控制器
  */
@@ -257,6 +321,9 @@ export class TabDragController {
     this.pointerId = null;
     this.captureEl = null;
     this.sourceUid = null;
+    this.sourceKind = null;
+    this.sourceTabId = null;
+    this.sourceSessionUid = null;
     this.sourceTitle = '';
     this.startX = 0;
     this.startY = 0;
@@ -311,7 +378,13 @@ export class TabDragController {
 
     this.instantDrag = !!(options?.instant || options?.instantDrag);
     this.pointerId = e.pointerId;
+    // Strip identity (data-tab-uid) stays `sourceUid`. With an explicit kind the
+    // stage source is a real session: a Tab header's durable focused live session
+    // (`options.sessionUid`, none → no stage drop), or the dragged Agent's UID.
     this.sourceUid = tab.uid;
+    this.sourceKind = options?.kind === 'tab' || options?.kind === 'agent' ? options.kind : null;
+    this.sourceTabId = this.sourceKind === 'tab' ? (tab.id || tab.uid) : null;
+    this.sourceSessionUid = this.sourceKind === 'tab' ? (options.sessionUid || null) : tab.uid;
     this.sourceTitle = title || tab.uid;
     this.startX = e.clientX;
     this.startY = e.clientY;
@@ -424,11 +497,14 @@ export class TabDragController {
       const r = tabBarEl.getBoundingClientRect();
       this.cachedTabBarRect = { x: r.left, y: r.top, w: r.width, h: r.height };
       const tabEls = Array.from(tabBarEl.querySelectorAll('.tb-tab[data-tab-uid]'));
+      // Indices address the workspace Tab array (a hidden implicit blank has no header).
+      const order = (this.getTabs ? this.getTabs() : []).map((t) => t.id || t.uid);
       this.cachedTabRects = tabEls.map((el, i) => {
         const tr = el.getBoundingClientRect();
+        const uid = el.getAttribute('data-tab-uid');
         return {
-          uid: el.getAttribute('data-tab-uid'),
-          index: i,
+          uid,
+          index: order.includes(uid) ? order.indexOf(uid) : i,
           pinned: el.getAttribute('data-pinned') === 'true',
           rect: { x: tr.left, y: tr.top, w: tr.width, h: tr.height },
           el,
@@ -517,6 +593,11 @@ export class TabDragController {
 
     if (tabHit) {
       this._hideOverlay();
+      if (this._crossesPinClass(x)) {
+        this.lastHit = null;
+        this._resetTabTransforms();
+        return;
+      }
       this.lastHit = { ...tabHit, sourceUid: this.sourceUid };
       this._updateTabReorderPreview(tabHit.fromIndex, tabHit.toIndex);
       return;
@@ -524,11 +605,16 @@ export class TabDragController {
 
     this._resetTabTransforms();
 
+    if (!this.sourceSessionUid) {
+      this.lastHit = null;
+      this._hideOverlay();
+      return;
+    }
     const root = this.getRoot ? this.getRoot() : null;
     const paneHit = hitTestLeafPanes({
       x,
       y,
-      sourceUid: this.sourceUid,
+      sourceUid: this.sourceSessionUid,
       stageRect: this.cachedStageRect,
       leafRects: this.cachedLeafRects,
       root,
@@ -536,7 +622,7 @@ export class TabDragController {
     });
 
     if (paneHit && paneHit.type === 'edge') {
-      this.lastHit = { ...paneHit, sourceUid: this.sourceUid };
+      this.lastHit = { ...paneHit, sourceUid: this.sourceSessionUid };
       this._showOverlay(paneHit.previewRect);
       return;
     }
@@ -575,6 +661,20 @@ export class TabDragController {
         t.el.style.transition = 'transform 0.15s ease';
       }
     }
+  }
+
+  /** Windows refuses a header released over the other pin class (no clamping). */
+  _crossesPinClass(x) {
+    if (this.sourceKind === 'agent') return false;
+    const source = this.cachedTabRects.find((t) => t.uid === this.sourceUid);
+    const under = this.cachedTabRects.find((t) => x >= t.rect.x && x < t.rect.x + t.rect.w);
+    return !!(source && under && under.pinned !== source.pinned);
+  }
+
+  _source() {
+    if (this.sourceKind === 'tab') return { kind: 'tab', tabId: this.sourceTabId };
+    if (this.sourceKind === 'agent') return { kind: 'agent', uid: this.sourceSessionUid };
+    return undefined;
   }
 
   _resetTabTransforms() {
@@ -659,27 +759,30 @@ export class TabDragController {
         tabRects: this.cachedTabRects,
       });
 
+      const source = this._source();
       if (tabHit && tabHit.fromIndex !== tabHit.toIndex) {
-        this.onReorderTabs && this.onReorderTabs(
-          tabHit.fromIndex,
-          tabHit.toIndex,
-          { revision: this.startRevision, sourceUid: this.sourceUid, tabs: this.startTabs },
-          this.sourceUid,
-          this.startTabs
-        );
+        if (!this._crossesPinClass(x)) {
+          this.onReorderTabs && this.onReorderTabs(
+            tabHit.fromIndex,
+            tabHit.toIndex,
+            { revision: this.startRevision, sourceUid: this.sourceUid, tabs: this.startTabs, source },
+            this.sourceUid,
+            this.startTabs
+          );
+        }
       } else {
         const inTabBar = this.cachedTabBarRect &&
           x >= this.cachedTabBarRect.x && x <= this.cachedTabBarRect.x + this.cachedTabBarRect.w &&
           y >= this.cachedTabBarRect.y - 10 && y <= this.cachedTabBarRect.y + this.cachedTabBarRect.h + 10;
 
-        if (inTabBar && !wasInStartTabs) {
-          this.onOpenTab && this.onOpenTab(this.sourceUid);
-        } else {
+        if (inTabBar && !wasInStartTabs && this.sourceKind !== 'tab') {
+          this.onOpenTab && this.onOpenTab(this.sourceSessionUid, { revision: this.startRevision, source });
+        } else if (this.sourceSessionUid && !inTabBar) {
           const root = this.getRoot ? this.getRoot() : null;
           const paneHit = hitTestLeafPanes({
             x,
             y,
-            sourceUid: this.sourceUid,
+            sourceUid: this.sourceSessionUid,
             stageRect: this.cachedStageRect,
             leafRects: this.cachedLeafRects,
             root,
@@ -689,10 +792,10 @@ export class TabDragController {
           if (paneHit && paneHit.type === 'edge') {
             if (paneHit.edge === 'full' || (root && findLeaf(root, paneHit.targetUid))) {
               this.onDropSplit && this.onDropSplit(
-                this.sourceUid,
+                this.sourceSessionUid,
                 paneHit.targetUid,
                 paneHit.edge,
-                { revision: this.startRevision, sourceUid: this.sourceUid, root: this.startRoot },
+                { revision: this.startRevision, sourceUid: this.sourceSessionUid, root: this.startRoot, source },
                 this.startRoot
               );
             }
@@ -728,6 +831,9 @@ export class TabDragController {
 
     this.instantDrag = false;
     this.sourceUid = null;
+    this.sourceKind = null;
+    this.sourceTabId = null;
+    this.sourceSessionUid = null;
     this.sourceTitle = '';
     this.lastHit = null;
 
@@ -845,6 +951,9 @@ export class TabDragController {
 
     this.instantDrag = false;
     this.sourceUid = null;
+    this.sourceKind = null;
+    this.sourceTabId = null;
+    this.sourceSessionUid = null;
     this.sourceTitle = '';
     this.lastHit = null;
 

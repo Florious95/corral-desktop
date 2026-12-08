@@ -5,6 +5,8 @@
  * 纯函数计算几何坐标，增删节点时兄弟节点自动吸收提升。
  */
 
+import { windowsToWsl } from './wslPath.js';
+
 export const STORAGE_KEY = 'corral.workspace.v1';
 export const MULTI_WORKSPACE_STORAGE_KEY = 'corral.workspace.v2';
 export const SPLIT_GAP_PX = 6;
@@ -718,10 +720,16 @@ export function isPureColumnsTree(node) {
  */
 export function closeWorkspacePane(state, uid) {
   if (!uid || !state) return state;
+  // A shown preview is the only visible pane: closing it returns to the durable tree.
+  if (state.previewUid) {
+    return uid === state.previewUid ? syncActiveTabFields({ ...state, previewUid: null }) : state;
+  }
 
   const tabs = state.tabs || [];
   const currentTab = tabs.find((t) => (t.id || t.uid) === state.activeTabId) || tabs[0];
   if (!currentTab || !findLeaf(currentTab.root, uid)) return state;
+  // The pane-close gesture never empties a Tab; closing the Tab does that.
+  if (getLeaves(currentTab.root).length <= 1) return state;
 
   // 1. 从当前 Tab 的 root 树中移除该 leaf
   const newRoot = removeNode(currentTab.root, uid);
@@ -776,14 +784,20 @@ export function removeSessionFromWorkspace(state, uid) {
       root,
       activeUid,
       isBlank: !root && !activeUid,
+      // A Tab emptied by a confirmed close is a deliberate, explicit blank.
+      isImplicitBlank: false,
     };
   });
   if (!changed) return state;
-  return syncActiveTabFields({
+  const next = {
     ...state,
     previewUid: state.previewUid === uid ? null : state.previewUid,
     tabs,
-  });
+  };
+  if (Array.isArray(state.sessionBindings)) {
+    next.sessionBindings = state.sessionBindings.filter((b) => b?.uid !== uid);
+  }
+  return syncActiveTabFields(next);
 }
 
 /**
@@ -1028,10 +1042,14 @@ export function serializeWorkspace(state) {
         isCustomTitle: !!t.isCustomTitle,
         pinned: !!t.pinned,
         isBlank: isBlankTab(t),
+        isImplicitBlank: isBlankTab(t) && t.isImplicitBlank === true,
         activeUid: t.activeUid ? String(t.activeUid) : null,
         root: sanitizeNode(t.root),
       })),
     };
+    // One binding per durably owned UID; a preview-only binding is not saved.
+    const bindings = [...bindingMap(state.sessionBindings, durableUids(state)).values()];
+    if (bindings.length > 0) whitelist.sessionBindings = bindings;
     return JSON.stringify(whitelist);
   }
 
@@ -1054,10 +1072,13 @@ export function deserializeWorkspace(jsonStr) {
     const parsed = JSON.parse(jsonStr);
     if (!validateWorkspaceState(parsed)) return null;
     if (parsed.version === 2) {
-      return createMultiWorkspace({
+      const state = createMultiWorkspace({
         tabs: parsed.tabs,
         activeTabId: parsed.activeTabId,
       });
+      // Optional bindings: malformed, orphan or conflicting entries are dropped, never the layout.
+      const bindings = [...bindingMap(parsed.sessionBindings, durableUids(state)).values()];
+      return bindings.length > 0 ? { ...state, sessionBindings: bindings } : state;
     }
     return {
       ...parsed,
@@ -1222,7 +1243,8 @@ export function createMultiWorkspace({ tabs = null, activeTabId = null } = {}) {
             activeUid: activeUid ? String(activeUid) : null,
             pinned: !!t.pinned,
             isBlank,
-            isImplicitBlank: t.isImplicitBlank === true || (tabId === 'tab-1' && !hasSession),
+            // Only a recorded implicit provenance survives; a legacy blank is explicit.
+            isImplicitBlank: isBlank && t.isImplicitBlank === true,
           };
         })
     : [initialTab];
@@ -1329,7 +1351,7 @@ export function openSessionInActiveTab(state, sessionUid) {
 
   // 2. 若当前工作台为空：创建根叶子
   if (!currentTab.root) {
-    const updatedTab = { ...currentTab, root: { kind: 'leaf', uid: sessionUid }, activeUid: sessionUid, isBlank: false };
+    const updatedTab = { ...currentTab, root: { kind: 'leaf', uid: sessionUid }, activeUid: sessionUid, isBlank: false, isImplicitBlank: false };
     const updatedTabs = tabs.map((t) => ((t.id || t.uid) === (currentTab.id || currentTab.uid) ? updatedTab : t));
     return syncActiveTabFields({ ...state, previewUid: null, tabs: updatedTabs });
   }
@@ -1349,72 +1371,225 @@ export function openSessionInActiveTab(state, sessionUid) {
 }
 
 /**
- * 智能会话切换与虚空接纳槽引擎（三大铁律权威实现）
+ * Open a clicked live Agent (W1).
  *
- * 1. 第一铁律：全局唯一性与自动导航跳转（单实例与去重）
- *    - 无论用户当前处于哪个 Tab（包括空白卡、普通卡、分屏卡），只要点击的会话已在某个 Tab 中打开：
- *      -> 立即跳转到该 Tab 并聚焦该窗格！绝不重复打开，绝不无反应。
- * 2. 第三铁律：显式空白卡是唯一的固化槽（Commit / Pin）
- *    - 只有用户主动点击 `+` 新增了空白选项卡（且当前处于该空白卡）时：
- *      -> 点击左侧未打开过的会话，该会话才正式【固化入驻】该选项卡，转为常驻 Tab。
- * 3. 第二铁律：虚空接纳槽与右侧即时预览（快速浏览、不改 TabBar）
- *    - 当前处于非空白 Tab，用户点击未打开过的会话：
- *      -> 绝不修改、替换当前已固化的 Tab，TabBar 也绝不增加新 Tab 挤占位置！
- *      -> 激活【虚空预览槽（previewUid）】：右侧工作区立刻呈现该会话供操作，上方 TabBar 纹丝不动！
+ * 1. Already in the active Tab → focus it there; else owned → the first owning
+ *    Tab in visual order, focus its exact leaf.
+ * 2. A blank active Tab is filled durably by either gesture.
+ * 3. Single click previews over the active Tab without touching its tree, title, order or pin.
+ * 4. Double click creates one regular, unpinned Tab right after the pinned prefix.
+ * Every durable outcome clears the superseded preview.
  *
  * @param {Object} state 多工作台状态
  * @param {string} sessionUid
+ * @param {{gesture?:'single'|'double', tabId?:string}} [opts] tabId: id of the Tab a double click creates
  * @returns {Object}
  */
-export function smartOpenSession(state, sessionUid) {
+export function smartOpenSession(state, sessionUid, { gesture = 'single', tabId = null } = {}) {
   if (!sessionUid || !state) return state;
 
   const tabs = state.tabs || [];
-
-  // -------------------------------------------------------------
-  // 第一铁律：全局唯一性与自动导航跳转（单实例去重与定位）
-  // -------------------------------------------------------------
-  // 遍历所有 Tab，检查该 sessionUid 是否已经在某个 Tab（包括单会话或多分屏）中打开
-  const targetTab = tabs.find((t) => {
-    if (!t) return false;
-    if (t.root && findLeaf(t.root, sessionUid)) return true;
-    return !t.root && t.activeUid === sessionUid;
-  });
-
-  if (targetTab) {
-    // 立即清空虚空槽，切换到该 Tab，并聚焦该窗格
-    const switched = switchWorkspaceTab({ ...state, previewUid: null }, targetTab.id || targetTab.uid);
+  const currentTab = tabs.find((t) => (t.id || t.uid) === state.activeTabId) || tabs[0];
+  const owner = currentTab && ownsSession(currentTab, sessionUid)
+    ? currentTab
+    : tabs.find((t) => ownsSession(t, sessionUid));
+  if (owner) {
+    const switched = switchWorkspaceTab({ ...state, previewUid: null }, owner.id || owner.uid);
     return focusWorkspacePane(switched, sessionUid);
   }
 
-  // -------------------------------------------------------------
-  // 该 sessionUid 尚未在任何 Tab 中打开
-  // -------------------------------------------------------------
-  const currentTab = tabs.find((t) => (t.id || t.uid) === state.activeTabId) || tabs[0];
-
-  // 第三铁律：显式空白卡是唯一的固化槽（Commit / Pin）
-  // 只有当前激活的 Tab 是空白卡时，该会话才正式固化入驻成为常驻 Tab
   if (currentTab && isBlankTab(currentTab)) {
     const updatedTab = {
       ...currentTab,
       root: { kind: 'leaf', uid: sessionUid },
       activeUid: sessionUid,
       isBlank: false,
+      isImplicitBlank: false,
     };
     const updatedTabs = tabs.map((t) => ((t.id || t.uid) === (currentTab.id || currentTab.uid) ? updatedTab : t));
-    return syncActiveTabFields({
-      ...state,
-      previewUid: null,
-      tabs: updatedTabs,
-    });
+    return syncActiveTabFields({ ...state, previewUid: null, tabs: updatedTabs });
   }
 
-  // 第二铁律：虚空接纳槽与右侧即时预览（快速浏览、不改 TabBar）
-  // 当前处于非空白 Tab，点击未打开会话：右侧立刻展示终端供操作，顶栏 TabBar 纹丝不动！
+  if (gesture !== 'double') {
+    return syncActiveTabFields({ ...state, previewUid: sessionUid });
+  }
+
+  const ids = new Set(tabs.map((t) => t.id || t.uid));
+  let id = tabId;
+  for (let n = tabs.length + 1; !id || ids.has(id); n += 1) id = `tab-${n}`;
+  const newTab = {
+    id,
+    uid: id,
+    name: '',
+    isCustomTitle: false,
+    root: { kind: 'leaf', uid: sessionUid },
+    activeUid: sessionUid,
+    pinned: false,
+    isBlank: false,
+    isImplicitBlank: false,
+  };
+  const at = tabs.filter((t) => t.pinned).length;
   return syncActiveTabFields({
     ...state,
-    previewUid: sessionUid,
+    previewUid: null,
+    activeTabId: id,
+    tabs: [...tabs.slice(0, at), newTab, ...tabs.slice(at)],
   });
+}
+
+/**
+ * 「添加到当前标签页」(W3): fill a blank active Tab, else split right of its
+ * durable focused leaf (first leaf when that is invalid). The source Tab and
+ * any other owner stay unchanged. Already present or non-fitting → unchanged.
+ *
+ * @param {Object} state
+ * @param {string} uid
+ * @param {(root:Object)=>boolean} accepting judges the candidate against the current stage
+ * @returns {Object}
+ */
+export function addSessionToActiveTab(state, uid, accepting) {
+  if (!uid || !state) return state;
+  const tabs = state.tabs || [];
+  const currentTab = tabs.find((t) => (t.id || t.uid) === state.activeTabId) || tabs[0];
+  if (!currentTab || ownsSession(currentTab, uid)) return state;
+  const base = treeOf(currentTab);
+  let root = { kind: 'leaf', uid };
+  if (base) {
+    const anchor = currentTab.activeUid && findLeaf(base, currentTab.activeUid) ? currentTab.activeUid : getLeaves(base)[0];
+    root = dropNode(base, uid, anchor, 'right');
+  }
+  if (!root || root === base || !findLeaf(root, uid)) return state;
+  if (typeof accepting === 'function' && !accepting(root)) return state;
+  const updatedTab = { ...currentTab, root, activeUid: uid, isBlank: false, isImplicitBlank: false };
+  const updatedTabs = tabs.map((t) => (t === currentTab ? updatedTab : t));
+  return syncActiveTabFields({ ...state, previewUid: null, tabs: updatedTabs });
+}
+
+/**
+ * Resident pane rectangles (W4): a visible UID uses its visible rect; any other
+ * owned UID prewarms at its rect in the first owning Tab in presentation order.
+ *
+ * @param {Object[]} tabs
+ * @param {Object|null} visibleRoot
+ * @param {{x:number,y:number,w:number,h:number}} rect
+ * @returns {Map<string,{x:number,y:number,w:number,h:number}>}
+ */
+export function projectResidentRects(tabs, visibleRoot, rect) {
+  const rects = new Map();
+  for (const tab of tabs || []) {
+    const panes = projectLayout(treeOf(tab), rect, SPLIT_GAP_PX).panes;
+    for (const [uid, r] of Object.entries(panes)) if (!rects.has(uid)) rects.set(uid, r);
+  }
+  for (const [uid, r] of Object.entries(projectLayout(visibleRoot, rect, SPLIT_GAP_PX).panes)) rects.set(uid, r);
+  return rects;
+}
+
+/** Every leaf of `root` keeps the shipped 120×60 minimum inside `rect`. */
+export function layoutFits(root, rect, gap = SPLIT_GAP_PX) {
+  if (!root || !rect) return false;
+  const panes = projectLayout(root, rect, gap).panes;
+  return getLeaves(root).every((uid) => panes[uid] && panes[uid].w >= MIN_PANE_W && panes[uid].h >= MIN_PANE_H);
+}
+
+/**
+ * Reconcile one host's complete trusted catalog with the layout (B1–B3), then
+ * name the session W2 may auto-open. Pure: the caller dispatches
+ * `smartOpenSession(state, autoOpenUid, { gesture: 'single' })` at most once.
+ *
+ * @param {Object} state
+ * @param {string} deviceId
+ * @param {{uid:string,deviceId:string,ref:string,cwd:string,name:string}[]} sessions catalog in wire order
+ * @param {{selectedDeviceIds:Set<string>, liveUids:Set<string>, pendingCloseUids:Set<string>}} sets
+ * @returns {{state:Object, autoOpenUid:string|null}}
+ */
+export function reconcileWorkspaceListing(state, deviceId, sessions, { selectedDeviceIds, liveUids, pendingCloseUids } = {}) {
+  const unchanged = { state, autoOpenUid: null };
+  if (!state || !deviceId || !selectedDeviceIds?.has(deviceId) || !Array.isArray(sessions)) return unchanged;
+  const prefix = `${deviceId}::`;
+  const listed = new Map(); // uid → { cwd, name }, wire order
+  for (const s of sessions) {
+    const uid = typeof s?.uid === 'string' ? s.uid : (typeof s?.ref === 'string' ? prefix + s.ref : '');
+    if (!uid.startsWith(prefix) || uid.length === prefix.length || listed.has(uid)) continue;
+    if (s.deviceId !== undefined && s.deviceId !== deviceId) continue;
+    listed.set(uid, { cwd: windowsToWsl(s.cwd), name: typeof s.name === 'string' ? s.name : '' });
+  }
+  if (listed.size === 0) return unchanged;
+  const pending = pendingCloseUids || new Set();
+  const tuple = (b) => (b.cwd && b.name ? JSON.stringify([b.cwd, b.name]) : null);
+  const group = (map, key, uid) => { if (!map.has(key)) map.set(key, new Set()); map.get(key).add(uid); };
+
+  // B1: exact matches learn or invalidate their binding.
+  const owned = ownedSessions(state);
+  const bindings = bindingMap(state.sessionBindings, null);
+  for (const uid of owned) {
+    const seen = listed.get(uid);
+    if (!seen) continue;
+    if (tuple(seen)) bindings.set(uid, { uid, deviceId, cwd: seen.cwd, name: seen.name });
+    else bindings.delete(uid);
+  }
+
+  // B2: one transaction against the owners and catalog entering it; no chains.
+  const ownersByTuple = new Map();
+  for (const uid of owned) {
+    const b = bindings.get(uid);
+    const key = uid.startsWith(prefix) && b?.deviceId === deviceId ? tuple(b) : null;
+    if (key) group(ownersByTuple, key, uid);
+  }
+  const listedByTuple = new Map();
+  for (const [uid, seen] of listed) {
+    const key = tuple(seen);
+    if (key) group(listedByTuple, key, uid);
+  }
+  const swaps = new Map();
+  for (const [key, olds] of ownersByTuple) {
+    const news = listedByTuple.get(key);
+    if (olds.size !== 1 || news?.size !== 1) continue;
+    const [oldUid] = olds;
+    const [newUid] = news;
+    if (listed.has(oldUid) || owned.has(newUid) || pending.has(oldUid) || pending.has(newUid)) continue;
+    swaps.set(oldUid, newUid);
+  }
+
+  let next = state;
+  if (swaps.size > 0) {
+    const swap = (uid) => swaps.get(uid) || uid;
+    const tabs = (state.tabs || []).map((tab) => {
+      let root = tab.root || null;
+      for (const [from, to] of swaps) root = replaceLeaf(root, from, to);
+      const activeUid = tab.activeUid ? swap(tab.activeUid) : tab.activeUid;
+      return root === (tab.root || null) && activeUid === tab.activeUid ? tab : { ...tab, root, activeUid };
+    });
+    for (const [from, to] of swaps) {
+      const b = bindings.get(from);
+      bindings.delete(from);
+      bindings.set(to, { ...b, uid: to });
+    }
+    next = syncActiveTabFields({ ...state, tabs, previewUid: state.previewUid ? swap(state.previewUid) : null });
+  }
+
+  // B3: a binding lives exactly as long as an owner (durable or the preview).
+  const nextOwned = ownedSessions(next);
+  const kept = [...bindings.values()].filter((b) => nextOwned.has(b.uid));
+  if (!sameBindings(kept, state.sessionBindings)) next = { ...next, sessionBindings: kept };
+
+  // W2: only H's first session in wire order, only through W1(single).
+  const first = listed.keys().next().value;
+  let autoOpenUid = null;
+  if (liveUids?.has(first)) {
+    const tab = (next.tabs || []).find((t) => (t.id || t.uid) === next.activeTabId);
+    const visible = next.previewUid || next.activeUid || getLeaves(next.root)[0] || null;
+    const host = visible ? visible.slice(0, visible.indexOf('::')) : null;
+    if (tab && isBlankTab(tab) && !next.previewUid) {
+      autoOpenUid = tab.isImplicitBlank === true ? first : null;
+    } else if (visible && liveUids.has(visible)) {
+      autoOpenUid = null;
+    } else if (visible && host !== deviceId && selectedDeviceIds.has(host)) {
+      autoOpenUid = null; // wait for the visible session's own host
+    } else {
+      autoOpenUid = first;
+    }
+  }
+  return { state: next, autoOpenUid };
 }
 
 /**
@@ -1430,7 +1605,7 @@ export function splitSessionInActiveTab(state, targetUid, sessionUid, edge = 'ri
   const baseRoot = currentTab.root || (state.previewUid ? { kind: 'leaf', uid: state.previewUid } : null);
 
   if (!baseRoot || edge === 'full') {
-    const updatedTab = { ...currentTab, root: { kind: 'leaf', uid: sessionUid }, activeUid: sessionUid, isBlank: false };
+    const updatedTab = { ...currentTab, root: { kind: 'leaf', uid: sessionUid }, activeUid: sessionUid, isBlank: false, isImplicitBlank: false };
     const updatedTabs = tabs.map((t) => ((t.id || t.uid) === (currentTab.id || currentTab.uid) ? updatedTab : t));
     return syncActiveTabFields({ ...state, previewUid: null, tabs: updatedTabs });
   }
@@ -1655,3 +1830,62 @@ export function resetWorkspaceTabTitle(state, tabIdOrUid) {
   });
 }
 
+
+/* ——— ownership and session bindings ——— */
+
+function treeOf(tab) {
+  if (!tab) return null;
+  if (tab.root) return tab.root;
+  return tab.activeUid && !isBlankTab(tab) ? { kind: 'leaf', uid: tab.activeUid } : null;
+}
+
+function ownsSession(tab, uid) {
+  if (!tab || !uid) return false;
+  return tab.root ? findLeaf(tab.root, uid) : tab.activeUid === uid;
+}
+
+/** UIDs owned by a Tab leaf (durable owners). */
+function durableUids(state) {
+  const set = new Set();
+  for (const tab of state?.tabs || []) for (const uid of getLeaves(treeOf(tab))) set.add(uid);
+  return set;
+}
+
+/** Durable owners plus the current preview. */
+function ownedSessions(state) {
+  const set = durableUids(state);
+  if (state?.previewUid) set.add(state.previewUid);
+  return set;
+}
+
+/** Valid `{uid,deviceId,cwd,name}` with a canonical absolute cwd and nonempty name, else null. */
+function bindingOf(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const { uid, deviceId, cwd, name } = entry;
+  if (typeof uid !== 'string' || typeof deviceId !== 'string' || typeof cwd !== 'string' || typeof name !== 'string') return null;
+  if (!deviceId || !uid.startsWith(`${deviceId}::`) || uid.length === deviceId.length + 2) return null;
+  if (!name || !cwd || windowsToWsl(cwd) !== cwd) return null;
+  return { uid, deviceId, cwd, name };
+}
+
+/** uid → binding; malformed, unowned (when `owned` given) or conflicting entries are ignored. */
+function bindingMap(list, owned) {
+  const out = new Map();
+  const conflicted = new Set();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const b = bindingOf(raw);
+    if (!b || (owned && !owned.has(b.uid))) continue;
+    const prev = out.get(b.uid);
+    if (prev && (prev.deviceId !== b.deviceId || prev.cwd !== b.cwd || prev.name !== b.name)) conflicted.add(b.uid);
+    out.set(b.uid, b);
+  }
+  for (const uid of conflicted) out.delete(uid);
+  return out;
+}
+
+function sameBindings(a, b) {
+  const prev = Array.isArray(b) ? b : [];
+  return a.length === prev.length && a.every((x, i) => (
+    x.uid === prev[i]?.uid && x.deviceId === prev[i]?.deviceId && x.cwd === prev[i]?.cwd && x.name === prev[i]?.name
+  ));
+}

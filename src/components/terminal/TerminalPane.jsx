@@ -13,8 +13,17 @@ import { parseAnsi } from './ansi.js';
 import { MOBILE_GRID, PRESENCE_MODE } from '../../core/presence.js';
 import { computeGridDimensions, terminalLineHeight } from '../../term/fontMetrics.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
+import { settledWorkspaceResize } from '../../term/workspaceGrid.js';
 
 export { MOBILE_GRID, PRESENCE_MODE };
+
+/** A dialog, menu or text editor outside the terminal stage keeps the keyboard (H2). */
+function focusHeldElsewhere() {
+  const el = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!el || el.closest?.('.terminal-stage')) return false;
+  return Boolean(el.closest?.('[role="dialog"], [role="menu"]')
+    || el.matches?.('input, textarea, select, [contenteditable="true"]'));
+}
 
 /** scrollback 请求没等到回复时的兜底解锁（ms）。不解锁的话历史面板会永久卡在 pending。 */
 const SCROLLBACK_TIMEOUT_MS = 10000;
@@ -200,6 +209,28 @@ export default function TerminalPane({
           ok: false,
           skipped: 'gate_none',
           grid_cols: gate.grid ? gate.grid.cols : null,
+          ...bookOf(target),
+        });
+        return;
+      }
+      // An already subscribed grid changes on the wire only once settled (D1/W4):
+      // never while a divider is held, never to the same grid.
+      const ready = clientRef.current?.isReady === true;
+      if (!force && gate.sent && ready && !settledWorkspaceResize({
+        phase: host.closest?.('.terminal-stage')?.getAttribute('data-divider-phase') === 'preview' ? 'preview' : 'settled',
+        ready,
+        subscribed: true,
+        desktopOwns: currentMode === PRESENCE_MODE.TAKEOVER,
+        lastSent: gate.sent,
+        next: { rows: act.rows, cols: act.cols },
+      })) {
+        geomTrace('subscribe', {
+          ref: target,
+          rows: act.rows,
+          cols: act.cols,
+          reason,
+          ok: false,
+          skipped: 'not_settled',
           ...bookOf(target),
         });
         return;
@@ -440,14 +471,17 @@ export default function TerminalPane({
       view.lastFit.container_width_px = effectiveW;
       view.lastFit.container_height_px = effectiveH;
     }
-    if (focused || pendingFocusRef.current) {
+    if (pendingFocusRef.current || (focused && !focusHeldElsewhere())) {
       view.focus();
       pendingFocusRef.current = false;
     }
 
+    const dividerHeld = () => host.closest('.terminal-stage')?.getAttribute('data-divider-phase') === 'preview';
     const ro = new ResizeObserver(() => {
       // 1. 若窗格处于后台隐藏态，直接忽略，避免切 Tab 时触发虚假重排
       if (host.closest('.is-hidden')) return;
+      // A held divider only previews: the grid stays until release (D1).
+      if (dividerHeld()) return;
 
       // 2. 真实物理尺寸防抖守卫：只有当物理宽高发生真实改变（>= 2px）时才允许触发 fit
       const curW = host.clientWidth;
@@ -488,6 +522,24 @@ export default function TerminalPane({
     };
     const stage = host.closest('.terminal-stage');
     stage?.addEventListener('terminal:layout-settled', handleLayoutSettled);
+
+    // Divider released/cancelled: measure the committed layout once; a changed
+    // grid (including one held back during the preview) goes out exactly once.
+    const handleDivider = (ev) => {
+      const phase = ev?.detail?.phase;
+      if ((phase !== 'settled' && phase !== 'cancel') || host.closest('.is-hidden')) return;
+      const curW = host.clientWidth;
+      const curH = host.clientHeight;
+      if (curW > 0 && curH > 0
+          && (Math.abs(curW - lastWidthRef.current) >= 2 || Math.abs(curH - lastHeightRef.current) >= 2)) {
+        lastWidthRef.current = curW;
+        lastHeightRef.current = curH;
+        if (!view.isFitCurrent?.()) view.fit({ immediate: true, sync: true });
+      }
+      const act = gate.nextAction();
+      if (act.type === 'subscribe' && gate.sent) sendIfNeeded(act, 'divider_settle');
+    };
+    stage?.addEventListener('terminal:divider', handleDivider);
 
     const handleReflow = (ev) => {
       const targetUid = ev?.detail?.uid;
@@ -554,6 +606,7 @@ export default function TerminalPane({
       }
       ro.disconnect();
       stage?.removeEventListener('terminal:layout-settled', handleLayoutSettled);
+      stage?.removeEventListener('terminal:divider', handleDivider);
       host.removeEventListener('wheel', onWheel, { capture: true });
       wheel.dispose();
       clearTimeout(g.timer);
@@ -570,11 +623,13 @@ export default function TerminalPane({
     // client / subscribeBinary 走 ref，身份变化不重挂；要换连接实例请由 App 用 React key 强制重挂。
   }, [agent.key, agent.ref, target, loadHistory]);
 
+  // Only a live focused pane holds the keyboard; becoming live again never steals it
+  // from a dialog or editor (H2).
   useEffect(() => {
     const v = viewRef.current;
     if (!v) return;
-    if (focused) v.focus();
-    else v.blur();
+    if (!focused) v.blur();
+    else if (!focusHeldElsewhere()) v.focus();
   }, [focused]);
 
   // 动态响应终端字体与字号变更（Issue #193）

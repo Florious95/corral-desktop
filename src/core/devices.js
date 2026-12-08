@@ -128,7 +128,8 @@ function labelSpaces(spaces) {
  * @post every callback payload carries deviceId; tokens never leave this module
  *      except an explicit createPairingPayload() QR handoff
  * @err connection/auth failures surface as device state + lastError, not throws
- * @inv checked=false filters the model only — the connection stays up
+ * @inv while running, exactly the checked devices hold a link; an unchecked device keeps
+ *      only its subscription intent (no socket, catalog or pending request)
  */
 export class DeviceManager {
   /**
@@ -148,6 +149,9 @@ export class DeviceManager {
    * @param {number} [opts.lifecycleTimeoutMs] deadline for a close/create answer (default 10 s)
    * @param {(deviceId:string)=>void} [opts.onCapabilityChange]
    * @param {(e:{deviceId:string,code:string,message:string})=>void} [opts.onError]
+   * @param {(e:{deviceId:string,sessions:{uid:string,deviceId:string,ref:string,cwd:string,name:string}[],pendingCloseUids:Set<string>})=>void} [opts.onWorkspaceCatalog]
+   *        once per accepted full listing / applied delta of a checked host, after close evidence;
+   *        sessions in wire order, pendingCloseUids = closes unresolved entering that catalog
    */
   constructor(opts = {}) {
     this.storage = opts.storage !== undefined ? opts.storage : globalThis.localStorage;
@@ -168,6 +172,7 @@ export class DeviceManager {
     this.onCapabilityChange = opts.onCapabilityChange || (() => {});
     this.onError = opts.onError || (() => {});
     this.onPresenceUpdate = opts.onPresenceUpdate || (() => {});
+    this.onWorkspaceCatalog = opts.onWorkspaceCatalog || (() => {});
 
     // No checkedDevices key yet (first run / older data) → everything is checked.
     const explicit = store.hasCheckedDevices(this.storage);
@@ -199,6 +204,7 @@ export class DeviceManager {
     this._sessionDetails = new Map(); // uid -> { name, title, cwd, rows, cols, status, provider }
     this._localHostIdentity = null; // { host_id, name, port } from /pair/whoami
     this._connected = false;
+    this._deferTokenlessLocal = false;
     this._modelTimer = null;
   }
 
@@ -284,12 +290,22 @@ export class DeviceManager {
     return true;
   }
 
-  /** Display filter only — the connection stays up so re-checking is instant. */
+  /**
+   * Persist the selection. While running, unchecking retires only this device's
+   * link, catalog and pending requests (its subscription intent stays for the
+   * panes that still own it); checking starts one fresh link that lists and
+   * resumes that intent once. Stopped: the preference only.
+   */
   setChecked(id, checked) {
     const d = this._devices.find((x) => x.id === id);
-    if (!d || d.checked === checked) return false;
-    d.checked = checked === true;
+    const next = checked === true;
+    if (!d || d.checked === next) return false;
+    d.checked = next;
     store.saveCheckedDevices(this._devices.filter((x) => x.checked).map((x) => x.id), this.storage);
+    if (this._connected) {
+      if (next) this._resume(id);
+      else this._retire(id);
+    }
     this._emitDevices();
     this._scheduleModel();
     return true;
@@ -297,11 +313,17 @@ export class DeviceManager {
 
   // ---- connections ----
 
-  connectAll() {
+  /**
+   * Link every checked device (an explicit empty selection links none).
+   * `deferTokenlessLocal`: a loopback device without a token waits for one
+   * (updateDevice) instead of opening an anonymous connection.
+   */
+  connectAll({ deferTokenlessLocal = false } = {}) {
     this._connected = true;
+    if (deferTokenlessLocal) this._deferTokenlessLocal = true;
     for (const d of this._devices) {
       if (!this._clients.has(d.id)) this._spawn(d.id);
-      else this._clients.get(d.id).connect(); // no-op unless STOPPED
+      else if (d.checked) this._clients.get(d.id).connect(); // no-op unless STOPPED
     }
   }
 
@@ -311,11 +333,11 @@ export class DeviceManager {
     this._emitDevices();
   }
 
-  /** Retry a device that gave up (bad token, explicit stop). */
+  /** Retry a checked device that gave up (bad token, explicit stop). */
   reconnect(id) {
+    if (!this._devices.some((d) => d.id === id && d.checked)) return false;
     const c = this._clients.get(id);
     if (!c) {
-      if (!this._devices.some((d) => d.id === id)) return false;
       this._spawn(id);
       return true;
     }
@@ -741,6 +763,7 @@ export class DeviceManager {
     return client ? { deviceId, ref: uid.slice(sep + 2), client } : null;
   }
 
+  /** New Client for the device; only a checked device connects (an unchecked one holds intent). */
   _spawn(deviceId) {
     const d = this._devices.find((x) => x.id === deviceId);
     if (!d) return;
@@ -748,6 +771,11 @@ export class DeviceManager {
     const token = typeof d.token === 'string' ? d.token : '';
     if (!local && token.length === 0) {
       this._status.set(deviceId, { state: ClientState.STOPPED, lastError: 'token required' });
+      this._emitDevices();
+      return;
+    }
+    if (local && token.length === 0 && this._deferTokenlessLocal) {
+      this._status.set(deviceId, { state: ClientState.STOPPED, lastError: null });
       this._emitDevices();
       return;
     }
@@ -776,6 +804,31 @@ export class DeviceManager {
     this._launchers.set(deviceId, []);
     this._listingFresh.set(deviceId, false);
     this._status.set(deviceId, { state: ClientState.STOPPED, lastError: null });
+    if (d.checked) client.connect();
+  }
+
+  /** Uncheck while running: stop this link and forget its catalog; keep subscription intent. */
+  _retire(deviceId) {
+    const client = this._clients.get(deviceId);
+    if (!client) return;
+    // STOPPED fails this host's closes/creates and pending inputs (via _onState / core).
+    client.disconnect();
+    client.sessionsByRef.clear();
+    client.workspaces = [];
+    const prefix = `${deviceId}::`;
+    for (const uid of [...this._sessionDetails.keys()]) {
+      if (uid.startsWith(prefix)) this._sessionDetails.delete(uid);
+    }
+  }
+
+  /** Check while running: one fresh link (list + replay of still-owned subscriptions). */
+  _resume(deviceId) {
+    const client = this._clients.get(deviceId);
+    if (!client) {
+      this._spawn(deviceId);
+      return;
+    }
+    this._setStatus(deviceId, { lastError: null, authRejected: false });
     client.connect();
   }
 
@@ -890,20 +943,24 @@ export class DeviceManager {
         }
         return;
       case 'listing': {
+        const pending = this._pendingCloseUids(deviceId);
         this._listingFresh.set(deviceId, true);
         this._recordListingSessions(deviceId, payload);
         const listed = new Set((payload.workspaces || []).flatMap((w) => (w.sessions || []).map((s) => s.ref)));
         // A reply to a list sent before the close describes the catalog before it.
         this._closeEvidence(deviceId, (ref) => !listed.has(ref), payload.req_id);
+        this._emitCatalog(deviceId, pending);
         this._scheduleModel();
         return;
       }
       case 'list_delta': {
+        const pending = this._pendingCloseUids(deviceId);
         this._recordDeltaSessions(deviceId, payload);
         // Mirrors the core apply order: removed_refs wins over added/changed.
         const removed = new Set(payload.removed_refs || []);
         const present = new Set([...(payload.added_sessions || []), ...(payload.changed_sessions || [])].map((s) => s.ref));
         this._closeEvidence(deviceId, (ref) => (removed.has(ref) ? true : present.has(ref) ? false : undefined));
+        this._emitCatalog(deviceId, pending);
         this._scheduleModel();
         return;
       }
@@ -977,6 +1034,31 @@ export class DeviceManager {
       }
       default:
     }
+  }
+
+  _pendingCloseUids(deviceId) {
+    return new Set([...this._closes.values()].filter((c) => c.deviceId === deviceId).map((c) => c.uid));
+  }
+
+  /** This host's complete accepted catalog, wire order; cwd = session dir, else its parent dir. */
+  _emitCatalog(deviceId, pendingCloseUids) {
+    const client = this._clients.get(deviceId);
+    if (!client || !this._devices.some((d) => d.id === deviceId && d.checked)) return;
+    const parent = new Map();
+    for (const w of client.workspaces || []) for (const s of w.sessions || []) parent.set(s.ref, w.cwd);
+    const sessions = [...(client.sessionsByRef?.values() || [])].map((s) => {
+      const uid = `${deviceId}::${s.ref}`;
+      const detail = this._sessionDetails.get(uid);
+      const name = detail?.name ?? s.name;
+      return {
+        uid,
+        deviceId,
+        ref: s.ref,
+        cwd: windowsToWsl(detail?.cwd || s.cwd || parent.get(s.ref) || ''),
+        name: typeof name === 'string' ? name : '',
+      };
+    });
+    this.onWorkspaceCatalog({ deviceId, sessions, pendingCloseUids });
   }
 
   /** Latest same-host catalog fact per pending close: true = ref gone, false = ref present again. */
