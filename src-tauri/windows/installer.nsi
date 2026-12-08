@@ -184,6 +184,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
 ;    only if a previous installation was detected
 Var ReinstallPageCheck
+Var CorralInPlaceUpgrade
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
   ; Uninstall previous WiX installation if exists.
@@ -255,6 +256,22 @@ Function PageReinstall
     !endif
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
   ${Else}
+    Abort
+  ${EndIf}
+
+  ; Corral: upgrade an older NSIS install of this app in place, as /UPDATE and
+  ; passive upgrades already do, instead of running its uninstaller. That
+  ; uninstaller shows its own window and icon (0.1.15: the NSIS default), and
+  ; 0.1.15's uninstall hook stops services in every WSL distribution.
+  ; Section Install still asks before closing a running app. Only the recorded
+  ; install directory qualifies, and the directory page is skipped below, so the
+  ; files are replaced where the previous version lives.
+  ReadRegStr $0 SHCTX "${MANUPRODUCTKEY}" ""
+  ${If} $R0 = 1
+  ${AndIf} $WixMode <> 1
+  ${AndIf} $PassiveMode <> 1
+  ${AndIf} $0 == $INSTDIR
+    StrCpy $CorralInPlaceUpgrade 1
     Abort
   ${EndIf}
 
@@ -345,30 +362,6 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
-    ; Corral: the previous NSIS uninstaller runs silently below, so it would close a
-    ; running app without asking. Ask here, in this installer's window, instead.
-    ; Only $0 is used: on Cancel this page stays open and is left again with the
-    ; radio and version state in $R0-$R2 intact.
-    ${If} $WixMode <> 1
-    ${AndIf} $PassiveMode <> 1
-      !if "${INSTALLMODE}" == "currentUser"
-        nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
-      !else
-        nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
-      !endif
-      Pop $0
-      ${If} $0 = 0
-        ; The language string keeps a literal double-brace product_name placeholder.
-        ; This file is a template that would render one, so build the needle here.
-        StrCpy $0 "{"
-        nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "$0{product_name}}" "${PRODUCTNAME}"
-        Pop $0
-        MessageBox MB_OKCANCEL $0 IDOK corral_app_close_ok
-        Abort
-        corral_app_close_ok:
-      ${EndIf}
-    ${EndIf}
-
     HideWindow
     ClearErrors
 
@@ -380,10 +373,6 @@ Function PageLeaveReinstall
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
-      ; Corral: run the previous uninstaller silently. Its own window would show its
-      ; own icon in the taskbar (0.1.15 shipped the NSIS default), not this release's.
-      ; Silent mode keeps the app data, as its unchecked default did.
-      StrCpy $R1 "$R1 /S"
       StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
       ExecWait '$R1' $0
     ${EndIf}
@@ -413,8 +402,13 @@ Function PageLeaveReinstall
 FunctionEnd
 
 ; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+; Corral: also skipped for an in-place upgrade, which keeps the previous $INSTDIR.
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrInPlaceUpgrade
 !insertmacro MUI_PAGE_DIRECTORY
+Function SkipIfPassiveOrInPlaceUpgrade
+  ${IfThen} $PassiveMode = 1 ${|} Abort ${|}
+  ${IfThen} $CorralInPlaceUpgrade = 1 ${|} Abort ${|}
+FunctionEnd
 
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
