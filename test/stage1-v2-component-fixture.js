@@ -5,6 +5,8 @@ import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { transformSync } from 'rolldown/utils';
+import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
+import { TerminalView as ProductionTerminalView } from '../src/term/TerminalView.js';
 
 let current;
 const same = (a,b) => a && b && a.length===b.length && a.every((x,i)=>Object.is(x,b[i]));
@@ -100,8 +102,19 @@ export function override(init) {
 export function event(props={}) {
   return {button:0,key:'',pointerId:1,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},...props};
 }
+// Only xterm's DOM renderer is suppressed here; resize, reset, ANSI parsing and
+// the active buffer are the installed xterm implementation, not fixture strings.
+class BufferTerminal extends Terminal { open(){} }
 export class TerminalView {
-  constructor(host,opts){this.container=host;this.opts=opts;this.lastFit={};host.view=this;}
+  constructor(host,opts){
+    if(host.realBuffer) {
+      const view=new ProductionTerminalView(host,{...opts,TerminalCtor:BufferTerminal,disableWebgl:true,
+        initialCols:Math.floor(host.clientWidth/8),initialRows:Math.floor(host.clientHeight/14),cellMetrics:{w:8,h:14}});
+      host.view=view;
+      return view;
+    }
+    this.container=host;this.opts=opts;this.lastFit={};host.view=this;
+  }
   open(){
     if(this.container.exactGrid) this.measure();
     else this.opts.onResize?.(this.opts.initialRows||24,this.opts.initialCols||80);
