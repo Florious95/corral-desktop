@@ -57,7 +57,7 @@ async function requireProtectedEnvironment(api) {
     branch_policies[0].name === 'main', 'Only the main branch may deploy to windows-release');
 }
 
-export async function stageRelease(api, identity, dir) {
+export async function stageRelease(api, identity, dir, notes = '') {
   const { source, tag, names } = identity;
   const files = await Promise.all(names.map(async (name) => [name, await readFile(join(dir, name))]));
   const checksums = Buffer.from(files.map(([name, bytes]) => `${sha256(bytes)}  ${name}\n`).join(''));
@@ -73,7 +73,8 @@ export async function stageRelease(api, identity, dir) {
     tag_name: tag, target_commitish: source, name: `Corral ${tag.slice('windows-v'.length)} for Windows`, draft: true,
     body: 'Corral desktop for Windows x64.\n\n- NSIS setup executable and MSI installer.\n' +
       '- Portable ZIP: extract the whole archive before opening `Corral.exe`.\n' +
-      '- Includes the bundled WSL2 session service.\n\nVerify downloads against `SHA256SUMS`.',
+      '- Includes the bundled WSL2 session service.\n\nVerify downloads against `SHA256SUMS`.' +
+      (notes.trim() ? `\n\n${notes.trim()}` : ''),
   } });
   checkDraft(draft, identity);
   const uploads = [...files, [CHECKSUMS, checksums]];
@@ -140,7 +141,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     requireThat(GITHUB_REF === 'refs/heads/main', 'Release dispatch must target main');
     const identity = releaseIdentity(version, RELEASE_SOURCE, GITHUB_SHA);
     const api = ghApi(GITHUB_REPOSITORY, GH_TOKEN);
-    if (mode === 'stage') console.log(JSON.stringify(await stageRelease(api, identity, 'release')));
+    if (mode === 'stage') console.log(JSON.stringify(await stageRelease(api, identity, 'release', process.env.RELEASE_NOTES)));
     else if (mode === 'publish') console.log(await publishRelease(api, identity, DRAFT_ID, ACCEPTED_SHA256));
     else throw new Error('Expected version, stage or publish');
   }

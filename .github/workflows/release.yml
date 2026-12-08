@@ -129,6 +129,14 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: |
+            ## What's new
+
+            - Upgrading from 0.1.15 repairs legacy root-owned WSL pairing files when safe, without changing your existing token.
+            - NSIS upgrades Corral in place without launching the old uninstaller or flashing its taskbar icon.
+            - Antigravity sessions in WSL now show when they are working or idle if the service can verify their session state.
+            - Light terminals use a 4.5:1 minimum text contrast. A forced theme stays selected when Windows changes appearance.
+            - Nested splits divide space evenly and respect pane minimum sizes. Dragging agents from the sidebar now previews and uses the correct drop zone.
         run: |
           $result = node scripts/windows-release.mjs stage
           if ($LASTEXITCODE -ne 0) { throw 'Draft staging failed' }

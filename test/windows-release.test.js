@@ -30,6 +30,7 @@ test('candidate creates a draft and uploads exact bytes without creating a publi
   const { draft, files, manifest, acceptedSha } = draftFixture();
   for (const [name, bytes] of files) await writeFile(join(dir, name), bytes);
   const pending = new Map();
+  const notes = "## What's new\n\n- Candidate release notes";
   let created, reread;
   const api = async (path, options = {}) => {
     if (path === tagRef && !options.method) return null;
@@ -38,6 +39,8 @@ test('candidate creates a draft and uploads exact bytes without creating a publi
       assert.equal(options.data.draft, true);
       assert.equal(options.data.target_commitish, sha);
       assert.equal(options.data.tag_name, identity.tag);
+      assert.ok(options.data.body.endsWith(`\n\n${notes}`));
+      assert.match(options.data.body, /Verify downloads against `SHA256SUMS`/);
       created = true;
       return draft;
     }
@@ -55,7 +58,7 @@ test('candidate creates a draft and uploads exact bytes without creating a publi
     reread = expected;
     created = false;
     for (const [name, bytes] of [...files, ['SHA256SUMS', manifest]]) pending.set(name, bytes);
-    return stageRelease(api, identity, dir);
+    return stageRelease(api, identity, dir, `${notes}\n`);
   };
   assert.deepEqual(await stage(draft), { id: 12, checksumsSha256: acceptedSha });
   assert.equal(pending.size, 0);

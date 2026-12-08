@@ -1,6 +1,6 @@
 [package]
 name = "corral-desktop"
-version = "0.1.16"
+version = "0.1.17"
 description = "Corral desktop client"
 authors = ["Corral contributors"]
 license = "Apache-2.0"
