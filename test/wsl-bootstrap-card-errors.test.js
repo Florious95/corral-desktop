@@ -41,9 +41,16 @@ test('WSL card: every neutral wsl.rs error code maps to Chinese copy and never s
     ['wsl_service_start_failed: The system cannot find the file specified. (os error 2)', 'WSL 会话服务连接失败', /未能在 WSL 2 中启动/],
     ['wsl_service_wait_failed', 'WSL 会话服务连接失败', /未能在 WSL 2 中启动/],
     ['ubuntu_not_installed', 'WSL 会话服务连接失败', /尚未安装 Ubuntu 发行版/],
-    ['token_file_invalid', 'WSL 会话服务连接失败', /无法读取或写入 WSL 中的会话服务配对令牌/],
-    ['token_file_write_failed', 'WSL 会话服务连接失败', /无法读取或写入 WSL 中的会话服务配对令牌/],
-    ['token_generation_failed', 'WSL 会话服务连接失败', /无法读取或写入 WSL 中的会话服务配对令牌/],
+    ['token_file_invalid', 'WSL 会话服务连接失败', /令牌为空或格式无效/],
+    ['token_file_not_found', 'WSL 会话服务连接失败', /找不到配对令牌/],
+    ['token_file_unavailable', 'WSL 会话服务连接失败', /无法从 WSL 读取配对令牌/],
+    ['token_file_write_failed', 'WSL 会话服务连接失败', /无法在 WSL 中创建配对令牌/],
+    ['token_generation_failed', 'WSL 会话服务连接失败', /Windows 未能生成新的配对令牌/],
+    ['token_file_unsafe', 'WSL 会话服务连接失败', /路径或归属不安全/],
+    ['token_file_permission_denied', 'WSL 会话服务连接失败', /没有访问 Corral 配置的权限/],
+    ['token_ownership_repair_required', 'WSL 会话服务连接失败', /旧版留下的 root 归属/],
+    ['token_ownership_repair_failed', 'WSL 会话服务连接失败', /无法自动修复旧配对配置的归属/],
+    ['token_repair_python_unavailable', 'WSL 会话服务连接失败', /在 PowerShell 执行/],
     ['wsl_unavailable', 'WSL 会话服务连接失败', /WSL 2 命令执行失败或超时/],
     ['wsl_task_failed', 'WSL 会话服务连接失败', /WSL 2 命令执行失败或超时/],
     ['unsupported_service_command', 'WSL 会话服务连接失败', /无法启动 Corral 会话服务/],
@@ -55,6 +62,10 @@ test('WSL card: every neutral wsl.rs error code maps to Chinese copy and never s
     assert.doesNotMatch(card.html, /[a-z]+_[a-z_]+/, `${code} leaked a raw code`);
   }
   assert.equal(render('ubuntu_not_installed').hint, 'wsl --install -d Ubuntu');
+  assert.equal(render('token_repair_python_unavailable').hint, 'wsl -d &lt;发行版&gt; -- sudo apt install python3');
+  assert.equal(render('wsl_timeout').hint, 'wsl --shutdown');
+  assert.match(render('wsl_timeout').subtitle, /都没有正在运行的任务/);
+  assert.match(render('token_file_invalid').subtitle, /会话服务已停止.*备份并删除/);
 });
 
 test('WSL card: no error code string in wsl.rs ever reaches the user raw', async () => {
@@ -135,6 +146,7 @@ test('a Tauri Err(String) rejection reaches the card as its code, not the generi
           check_wsl_environment: 'wsl_external_systemd_service',
           install_wsl_service: 'wsl_service_install_failed',
           start_wsl_service: 'wsl_service_windows_unreachable',
+          get_wsl_pairing_token: 'token_file_not_found',
         }[cmd];
       },
     },
@@ -145,6 +157,7 @@ test('a Tauri Err(String) rejection reaches the card as its code, not the generi
       [() => nativeCapabilities.wsl.checkEnvironment(), 'wsl_external_systemd_service'],
       [() => nativeCapabilities.wsl.installService(), 'wsl_service_install_failed'],
       [() => nativeCapabilities.wsl.startService('agentmirrord'), 'wsl_service_windows_unreachable'],
+      [() => nativeCapabilities.wsl.readServiceToken(), 'token_file_not_found'],
     ]) {
       const err = await run().then(() => assert.fail('expected rejection'), (e) => e);
       assert.ok(err instanceof Error, code);
@@ -153,7 +166,7 @@ test('a Tauri Err(String) rejection reaches the card as its code, not the generi
       assert.equal(errorMsg, code);
       assert.notEqual(render(errorMsg).subtitle, 'WSL 检测异常');
     }
-    assert.deepEqual(calls, ['check_wsl_environment', 'install_wsl_service', 'start_wsl_service']);
+    assert.deepEqual(calls, ['check_wsl_environment', 'install_wsl_service', 'start_wsl_service', 'get_wsl_pairing_token']);
   } finally {
     if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow;
     resetNativeEngineForTests();

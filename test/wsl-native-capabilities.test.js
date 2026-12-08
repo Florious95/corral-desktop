@@ -177,8 +177,8 @@ test('native token bridge uses the registered Corral pairing command', async () 
   const source = await readFile(new URL('../src/core/nativeCapabilities.js', import.meta.url), 'utf8');
   const rust = await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8');
   const commands = await readFile(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
-  assert.match(source, /invoke\('get_wsl_pairing_token'\)/);
-  assert.doesNotMatch(source, /invoke\('read_wsl_service_token'\)/);
+  assert.match(source, /invokeWsl\('get_wsl_pairing_token'\)/);
+  assert.doesNotMatch(source, /invoke(?:Wsl)?\('read_wsl_service_token'\)/);
   assert.match(rust, /pub async fn get_wsl_pairing_token\(\)/);
   assert.match(rust, /let verify_script = format!\(/);
   assert.ok(rust.includes('test -x \\\"$HOME/.local/bin/nodeprobe\\\"'));

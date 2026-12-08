@@ -495,10 +495,8 @@ fn normalize_service_token(output: &[u8]) -> Result<String, String> {
     let token = std::str::from_utf8(output)
         .map_err(|_| "token_file_invalid".to_string())?
         .trim();
-    if token.is_empty() {
-        return Err("token_file_not_found".to_string());
-    }
-    if token.len() > 256
+    if token.is_empty()
+        || token.len() > 256
         || token
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())
@@ -665,67 +663,115 @@ fn service_start_args<'a>(distribution: &'a str, service: &'a str, token: &'a st
 }
 
 #[cfg(any(windows, test))]
+const TOKEN_PATH_GUARD: &str = include_str!("wsl-token-path.sh");
+#[cfg(windows)]
+const TOKEN_REPAIR_SCRIPT: &str = include_str!("wsl-token-repair.py");
+
+#[cfg(any(windows, test))]
 const TOKEN_READ_SCRIPT: &str = r#"set -eu
-path="$HOME/.config/corral/token"
-if test -s "$path"; then head -c 257 "$path"; fi
+corral_token_path
+test -e "$path" || exit 81
+head -c 257 -- "$path"
+"#;
+
+#[cfg(any(windows, test))]
+const TOKEN_WRITE_SCRIPT: &str = r#"set -eu
+corral_token_path
+test ! -e "$path" || exit 86
+umask 077
+mkdir -p -- "$dir"
+corral_token_path
+tmp=$(mktemp "$dir/.token.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s\n' "$1" > "$tmp"
+chmod 600 -- "$tmp"
+# Publish only if absent. A concurrent successful writer wins without rotation.
+if ! ln -T -- "$tmp" "$path"; then
+    test ! -e "$path" || exit 86
+    exit 1
+fi
 "#;
 
 #[cfg(windows)]
-const TOKEN_WRITE_SCRIPT: &str = r#"set -eu
-token="$1"
-path="$HOME/.config/corral/token"
-mkdir -p "$(dirname "$path")"
-tmp="$path.tmp.$$"
-trap 'rm -f "$tmp"' EXIT
-umask 077
-printf '%s\n' "$token" > "$tmp"
-chmod 600 "$tmp"
-mv -f -- "$tmp" "$path"
-test -s "$path"
-"#;
+fn token_command(distribution: &str, body: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    let script = format!("{TOKEN_PATH_GUARD}\n{body}");
+    let mut command = vec!["-d", distribution, "-e", "sh", "-c", &script, "corral-wsl-token"];
+    command.extend_from_slice(args);
+    run_wsl(&command)
+}
+
+#[cfg(windows)]
+fn token_path_error(status: Option<i32>, otherwise: &str) -> String {
+    match status {
+        Some(82) => "token_ownership_repair_required",
+        Some(83) => "token_file_unsafe",
+        Some(84) => "token_file_permission_denied",
+        _ => otherwise,
+    }.to_string()
+}
 
 #[cfg(windows)]
 fn read_wsl_service_token_for_start(distribution: &str) -> Result<Option<String>, String> {
-    let output = run_wsl(&["-d", distribution, "-e", "sh", "-c", TOKEN_READ_SCRIPT])
-        .map_err(|_| "token_file_unavailable".to_string())?;
-    if !output.status.success() {
-        return Err("token_file_unavailable".to_string());
-    }
-    match normalize_service_token(&output.stdout) {
-        Ok(token) => Ok(Some(token)),
-        Err(error) if error == "token_file_not_found" => Ok(None),
-        Err(error) => Err(error),
+    let output = token_command(distribution, TOKEN_READ_SCRIPT, &[])?;
+    match output.status.code() {
+        Some(0) => normalize_service_token(&output.stdout).map(Some),
+        Some(81) => Ok(None),
+        code => Err(token_path_error(code, "token_file_unavailable")),
     }
 }
 
 #[cfg(windows)]
 fn write_wsl_service_token(distribution: &str, token: &str) -> Result<(), String> {
-    let output = run_wsl(&[
-        "-d",
-        distribution,
-        "-e",
-        "sh",
-        "-c",
-        TOKEN_WRITE_SCRIPT,
-        "corral-wsl-token",
-        token,
-    ])
-    .map_err(|_| "token_file_write_failed".to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err("token_file_write_failed".to_string())
+    let output = token_command(distribution, TOKEN_WRITE_SCRIPT, &[token])?;
+    match output.status.code() {
+        Some(0 | 86) => Ok(()),
+        code => Err(token_path_error(code, "token_file_write_failed")),
     }
 }
 
 #[cfg(windows)]
-fn ensure_wsl_service_token(distribution: &str) -> Result<String, String> {
-    if let Some(token) = read_wsl_service_token_for_start(distribution)? {
+fn repair_wsl_token_ownership(distribution: &str) -> Result<(), String> {
+    const REPAIR_FAILED: &str = "token_ownership_repair_failed";
+    if !run_wsl(&["-d", distribution, "-e", "/usr/bin/test", "-x", "/usr/bin/python3"])?.status.success() {
+        return Err("token_repair_python_unavailable".to_string());
+    }
+    let output = run_wsl(&["-d", distribution, "-e", "sh", "-c", r#"printf '%s\n' "$(id -u)" "$(id -g)" "$HOME""#])?;
+    let identity = std::str::from_utf8(&output.stdout).map_err(|_| REPAIR_FAILED.to_string())?;
+    let fields: Vec<_> = identity.lines().collect();
+    let [uid, gid, home] = fields.as_slice() else { return Err(REPAIR_FAILED.to_string()); };
+    if !output.status.success() || !uid.parse::<u32>().is_ok_and(|uid| uid > 0)
+        || gid.parse::<u32>().is_err() || !home.starts_with('/') || home.chars().any(char::is_control) {
+        return Err("token_file_unsafe".to_string());
+    }
+    // No login shell or user code under root. The helper independently checks
+    // the passwd home and chowns only pinned, verified Corral inodes.
+    let repaired = run_wsl(&[
+        "-d", distribution, "-u", "root", "-e", "/usr/bin/python3", "-I", "-S", "-c",
+        TOKEN_REPAIR_SCRIPT, uid, gid, home,
+    ])?;
+    if repaired.status.success() {
+        Ok(())
+    } else {
+        Err(token_path_error(repaired.status.code(), REPAIR_FAILED))
+    }
+}
+
+#[cfg(windows)]
+fn ensure_wsl_service_token(distribution: &str, managed_running: bool) -> Result<String, String> {
+    let mut existing = read_wsl_service_token_for_start(distribution);
+    if matches!(&existing, Err(error) if error == "token_ownership_repair_required") {
+        repair_wsl_token_ownership(distribution)?;
+        existing = read_wsl_service_token_for_start(distribution);
+    }
+    if let Some(token) = existing? {
         return Ok(token);
     }
-    let token = generate_service_token()?;
-    write_wsl_service_token(distribution, &token)?;
-    Ok(token)
+    if managed_running {
+        // A live daemon still holds its original token, not a newly written one.
+        return Err("token_file_not_found".to_string());
+    }
+    write_wsl_service_token(distribution, &generate_service_token()?)?;
+    read_wsl_service_token_for_start(distribution)?.ok_or_else(|| "token_file_write_failed".to_string())
 }
 
 #[cfg(windows)]
@@ -814,20 +860,8 @@ fn wait_for_service_ready(
 }
 
 #[cfg(windows)]
-fn service_token_ready(distribution: &str, expected: &str) -> bool {
-    let output = run_wsl(&["-d", distribution, "-e", "sh", "-c", TOKEN_READ_SCRIPT]);
-    output
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| normalize_service_token(&output.stdout).ok())
-        .is_some_and(|token| token == expected)
-}
-
-#[cfg(windows)]
 fn verify_service_token(distribution: &str, expected: &str) -> Result<(), String> {
-    // ensure_wsl_service_token completed the atomic write before the launch.
-    // Repeating a slow WSL invocation 40 times cannot make that write more durable.
-    if service_token_ready(distribution, expected) {
+    if read_wsl_service_token_for_start(distribution)?.as_deref() == Some(expected) {
         Ok(())
     } else {
         Err("service_token_not_ready".to_string())
@@ -871,7 +905,7 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
             Some(_) if !managed_running => return Err("service_port_occupied".to_string()),
             _ => {}
         }
-        let token = ensure_wsl_service_token(&ubuntu.name)?;
+        let token = ensure_wsl_service_token(&ubuntu.name, managed_running)?;
         if http_status == Some(200) {
             return Ok(());
         }
@@ -931,7 +965,8 @@ mod tests {
         http_status_code, install_script, normalize_service_token,
         parse_wsl_table, service_binary,
         service_start_args, WslEnvironmentStatus, CREATE_NO_WINDOW, NODEPROBE_SHA256,
-        PI_PROBE_SOURCE, SERVICE_START_SCRIPT, TITLES_TSV, TOKEN_READ_SCRIPT,
+        PI_PROBE_SOURCE, SERVICE_START_SCRIPT, TITLES_TSV, TOKEN_PATH_GUARD, TOKEN_READ_SCRIPT,
+        TOKEN_WRITE_SCRIPT,
     };
 
     #[test]
@@ -1105,14 +1140,16 @@ mod tests {
     }
 
     #[test]
-    fn token_reader_uses_only_the_managed_path_and_is_bounded() {
-        assert!(TOKEN_READ_SCRIPT.contains("path=\"$HOME/.config/corral/token\""));
+    fn token_scripts_use_a_common_guard_and_parse() {
         assert!(TOKEN_READ_SCRIPT.contains("head -c 257"));
-        let syntax = hidden_command("sh")
-            .args(["-n", "-c", TOKEN_READ_SCRIPT])
-            .status()
-            .expect("shell is available");
-        assert!(syntax.success(), "token read script must parse");
+        for body in [TOKEN_READ_SCRIPT, TOKEN_WRITE_SCRIPT] {
+            assert!(body.contains("corral_token_path"));
+            let syntax = hidden_command("sh")
+                .args(["-n", "-c", &format!("{TOKEN_PATH_GUARD}\n{body}")])
+                .status()
+                .expect("shell is available");
+            assert!(syntax.success(), "token script must parse");
+        }
     }
 
     #[test]
@@ -1172,7 +1209,7 @@ mod tests {
         );
         assert_eq!(
             normalize_service_token(b""),
-            Err("token_file_not_found".to_string())
+            Err("token_file_invalid".to_string())
         );
         assert_eq!(
             normalize_service_token(b"bad token\n"),
@@ -1182,5 +1219,6 @@ mod tests {
             normalize_service_token(&vec![b'a'; 257]),
             Err("token_file_invalid".to_string())
         );
+        assert_eq!(normalize_service_token(b"abcdef0123456789\r\n").unwrap(), "abcdef0123456789");
     }
 }
