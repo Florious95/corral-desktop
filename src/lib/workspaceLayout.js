@@ -757,6 +757,7 @@ export function closeWorkspacePane(state, uid) {
 
 /**
  * 从所有工作台移除已由服务端关闭的会话；不发送任何协议帧。
+ * 与本地关闭分屏不同：兄弟子树原样提升，保留其内部 ratio，不做均分。
  */
 export function removeSessionFromWorkspace(state, uid) {
   if (!uid || !state) return state;
@@ -770,15 +771,11 @@ export function removeSessionFromWorkspace(state, uid) {
     const leaves = getLeaves(root);
     const activeUid = tab.activeUid === uid || !leaves.includes(tab.activeUid)
       ? (leaves[0] || null) : tab.activeUid;
-    let finalRoot = root;
-    if (root && isPureColumnsTree(root) && leaves.length >= 2) {
-      finalRoot = buildEqualRatioColumnsTree(leaves.map((key) => ({ kind: 'leaf', uid: key })));
-    }
     return {
       ...tab,
-      root: finalRoot,
+      root,
       activeUid,
-      isBlank: !finalRoot && !activeUid,
+      isBlank: !root && !activeUid,
     };
   });
   if (!changed) return state;

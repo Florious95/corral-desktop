@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { DeviceManager } from './core/devices.js';
+import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED } from './core/devices.js';
 import { isLocalUrl } from './core/local.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
@@ -59,6 +59,7 @@ import {
   removeNode,
 } from './lib/workspaceLayout.js';
 import { TabDragController } from './lib/tabDrag.js';
+import { projectLayoutAgents, focusedAgent } from './lib/layoutAgents.js';
 import { getAgentFavKey, isAgentFav, toggleAgentFav } from './lib/favorites.js';
 import { isSameSpaceKey } from './lib/wslPath.js';
 import { nativeCapabilities } from './core/nativeCapabilities.js';
@@ -112,9 +113,6 @@ export default function App({ seedDevices } = {}) {
   const [createPending, setCreatePending] = useState(null);
   const [closePending, setClosePending] = useState(null);
   const closePendingRef = useRef(null);
-  closePendingRef.current = closePending;
-  const activeCloseRef = useRef(null);
-  const [dismissedUids, setDismissedUids] = useState(new Set());
   const [closeConfirmAgent, setCloseConfirmAgent] = useState(null);
   const lifecycleTimerRef = useRef(new Map());
   const handledLifecycleNonceRef = useRef(null);
@@ -125,6 +123,7 @@ export default function App({ seedDevices } = {}) {
   };
 
   const onErrorRef = useRef(null);
+  const onCloseOutcomeRef = useRef(null);
 
   if (dmRef.current === null) {
     dmRef.current = new DeviceManager({
@@ -147,6 +146,7 @@ export default function App({ seedDevices } = {}) {
         if (!r.ok && r.reason !== ACK_TIMEOUT && r.reason !== ACK_CLEARED) toastInputFail(r.reason);
       },
       onLifecycleResult: (r) => setLifecycleEvent({ ...r, nonce: `${Date.now()}-${Math.random()}` }),
+      onCloseOutcome: (o) => onCloseOutcomeRef.current?.(o),
       onCapabilityChange: () => setCapabilityRevision((v) => v + 1),
       // ⛔ message 由 DeviceManager 保证不含 token
       onError: (err) => onErrorRef.current?.(err),
@@ -359,10 +359,7 @@ export default function App({ seedDevices } = {}) {
   const multiDevice = isMultiDeviceEnv && (activeDevices.length > 1 || distinctWorkspaceDevices > 1);
 
   const spaces = useMemo(() => workspaces.map((w) => {
-    const rawSessions = w.sessions || [];
-    const sessions = dismissedUids.size > 0
-      ? rawSessions.filter((s) => !dismissedUids.has(s.uid))
-      : rawSessions;
+    const sessions = w.sessions || [];
     const workingCount = sessions.filter((s) => s.state === 'working' || s.status === 'working').length;
     const hasWorking = workingCount > 0;
     const hasIdle = sessions.some((s) => s.state === 'idle' || s.status === 'idle');
@@ -381,7 +378,7 @@ export default function App({ seedDevices } = {}) {
       state,
       sessions,
     };
-  }), [workspaces, localById, urlById, dismissedUids]);
+  }), [workspaces, localById, urlById]);
 
   const newAgentTarget = useMemo(
     () => workspaces.find((w) => isSameSpaceKey(w.spaceKey, newAgentSpace)) || null,
@@ -398,7 +395,6 @@ export default function App({ seedDevices } = {}) {
     const out = [];
     for (const w of workspaces) {
       for (const s of w.sessions || []) {
-        if (dismissedUids.has(s.uid)) continue;
         // 服务端协议中，s.name 是权威提取的准确会话展示名（如 "桌面端leader"）；
         // s.title 仅作为底层的 OSC 窗口外壳兜底。
         const sessionName = s.name || s.title || '';
@@ -424,7 +420,7 @@ export default function App({ seedDevices } = {}) {
       }
     }
     return out;
-  }, [workspaces, localById, urlById, favSet, dismissedUids]);
+  }, [workspaces, localById, urlById, favSet]);
 
   const agentByKey = useMemo(() => new Map(allAgents.map((a) => [a.key, a])), [allAgents]);
   const favCount = useMemo(() => allAgents.reduce((count, agent) => count + (agent.fav ? 1 : 0), 0), [allAgents]);
@@ -461,7 +457,8 @@ export default function App({ seedDevices } = {}) {
     });
   }, [settings.directoryTracking, activeKey, activeSpaceKey]);
 
-  // 服务端删会话 → 标记 closing → CLOSE_MS 后真正卸载并剔出分裂列
+  // 行从列表消失 → 标记 closing → CLOSE_MS 后卸载侧栏行。消失不是关闭：
+  // 列表抖动、筛选、重连都会让行消失，工作台布局只由确认的远端关闭修改。
   const prevAgents = useRef([]);
   const ghostTimers = useRef(new Map());
   useEffect(() => {
@@ -480,9 +477,6 @@ export default function App({ seedDevices } = {}) {
         ghostTimers.current.delete(a.key);
         setGhosts((g) => g.filter((x) => x.key !== a.key));
         setClosing((c) => { const next = { ...c }; delete next[a.key]; return next });
-        setWorkspace((prev) => removeSessionFromWorkspace(prev, a.key));
-        shims.current.delete(a.key);
-        pendingPasteRef.current.delete(a.key);
       }, CLOSE_MS));
     }
   }, [allAgents]);
@@ -497,13 +491,20 @@ export default function App({ seedDevices } = {}) {
     ...ghosts.filter((g) => !agentByKey.has(g.key) && matchSelected(g)),
   ], [allAgents, ghosts, agentByKey, matchSelected]);
 
+  const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
+  const knownLayoutAgentsRef = useRef(new Map());
+  const layoutAgentByKey = useMemo(() => {
+    const { byKey, known } = projectLayoutAgents(agentByKey, openKeys, knownLayoutAgentsRef.current);
+    knownLayoutAgentsRef.current = known;
+    return byKey;
+  }, [agentByKey, openKeys]);
+
   const panes = useMemo(
-    () => visibleLeaves.map((k) => agentByKey.get(k)).filter(Boolean),
-    [visibleLeaves, agentByKey],
+    () => visibleLeaves.map((k) => layoutAgentByKey.get(k)).filter(Boolean),
+    [visibleLeaves, layoutAgentByKey],
   );
 
-  const activeAgent = (activeKey && agentByKey.get(activeKey)) || panes[0] || null;
-  const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
+  const activeAgent = focusedAgent(activeKey, layoutAgentByKey, panes);
 
   /* ——— 设备派生 ——— */
   const popoverDevices = useMemo(() => devices.map((d) => ({
@@ -698,46 +699,37 @@ export default function App({ seedDevices } = {}) {
     setCreatePending(result);
   }, [dm, newAgentTarget, activeKey]);
 
-  const handleUnsupportedClose = useCallback((closingUid, deviceId, reqId) => {
-    const targetUid = closingUid || activeCloseRef.current?.uid || closePendingRef.current?.uid;
-    const targetDeviceId = deviceId || activeCloseRef.current?.deviceId || closePendingRef.current?.deviceId;
-    const targetReqId = reqId || activeCloseRef.current?.reqId || closePendingRef.current?.reqId;
+  onErrorRef.current = ({ code, message }) => {
+    setToastMsg(code === 'auth' ? message
+      : code === CLOSE_MAYBE_UNSUPPORTED ? '远端可能不支持关闭 Agent；本地工作区保持不变，关闭状态待核'
+        : `${code}：${message}`);
+  };
 
-    if (targetDeviceId && targetReqId) {
-      const timerKey = `close:${targetDeviceId}:${targetReqId}`;
-      clearTimeout(lifecycleTimerRef.current.get(timerKey));
-      lifecycleTimerRef.current.delete(timerKey);
+  // DeviceManager reports each close once. Only 'closed' (this request's ok
+  // result + its own host's catalog dropping the ref) edits the workspace.
+  onCloseOutcomeRef.current = ({ deviceId, reqId, uid, outcome, reason }) => {
+    if (closePendingRef.current?.deviceId === deviceId && closePendingRef.current.reqId === reqId) {
+      closePendingRef.current = null;
+      setClosePending(null);
     }
-    activeCloseRef.current = null;
-    closePendingRef.current = null;
-    setClosePending(null);
-
-    if (targetUid) {
-      setDismissedUids((prev) => new Set([...prev, targetUid]));
-      setWorkspace((prev) => removeSessionFromWorkspace(prev, targetUid));
-      shims.current.delete(targetUid);
-      pendingPasteRef.current.delete(targetUid);
+    if (outcome === 'closed') {
+      setWorkspace((prev) => removeSessionFromWorkspace(prev, uid));
+      shims.current.delete(uid);
+      pendingPasteRef.current.delete(uid);
     }
-    setToastMsg('服务端当前不支持远端销毁会话，已从工作台移出');
-  }, []);
-
-  onErrorRef.current = ({ deviceId, code, message }) => {
-    const isUnsupported = code === 'unsupported_type'
-      || code === 'unknown frame type'
-      || message?.includes('unsupported_type')
-      || message?.includes('unknown frame type');
-
-    if (isUnsupported && (activeCloseRef.current || closePendingRef.current)) {
-      handleUnsupportedClose();
-      return;
-    }
-    setToastMsg(code === 'auth' ? message : `${code}：${message}`);
+    setToastMsg({
+      closed: 'Agent 已关闭',
+      failed: `Agent 关闭失败：${reason || '未知原因'}`,
+      unsupported: '远端不支持关闭 Agent；本地工作区保持不变',
+      timeout: '关闭请求超时，状态待核',
+      disconnected: '连接已断开，关闭状态待核',
+    }[outcome]);
   };
 
   const submitCloseAgent = useCallback((agent) => {
     setCloseConfirmAgent(null);
     if (!agent?.key) return;
-    if (activeCloseRef.current || closePending) {
+    if (closePendingRef.current) {
       setToastMsg('已有关闭请求处理中');
       return;
     }
@@ -746,25 +738,9 @@ export default function App({ seedDevices } = {}) {
       setToastMsg('关闭请求未发送：设备未连接');
       return;
     }
-    const pendingObj = { ...result, uid: agent.key, agent };
-    activeCloseRef.current = pendingObj;
-    closePendingRef.current = pendingObj;
-    setClosePending(pendingObj);
-
-    const timerKey = `close:${result.deviceId}:${result.reqId}`;
-    clearTimeout(lifecycleTimerRef.current.get(timerKey));
-    lifecycleTimerRef.current.set(timerKey, setTimeout(() => {
-      lifecycleTimerRef.current.delete(timerKey);
-      if (activeCloseRef.current?.deviceId === result.deviceId && activeCloseRef.current?.reqId === result.reqId) {
-        activeCloseRef.current = null;
-        closePendingRef.current = null;
-      }
-      setClosePending((pending) => (
-        pending?.deviceId === result.deviceId && pending.reqId === result.reqId ? null : pending
-      ));
-      setToastMsg('关闭请求超时，状态待核');
-    }, LIFECYCLE_TIMEOUT_MS));
-  }, [dm, closePending]);
+    closePendingRef.current = { ...result, uid: agent.key };
+    setClosePending(closePendingRef.current);
+  }, [dm]);
 
   const closeAgent = useCallback((agent) => {
     if (!agent?.key) return;
@@ -804,35 +780,7 @@ export default function App({ seedDevices } = {}) {
         setCreatePending(null);
       }
     }
-    if (kind === 'close_session_result') {
-      const isTarget = (activeCloseRef.current?.deviceId === deviceId && activeCloseRef.current?.reqId === reqId)
-        || (closePending?.deviceId === deviceId && closePending.reqId === reqId);
-      if (isTarget && !closePending?.awaitingListing) {
-        const timerKey = `close:${deviceId}:${reqId}`;
-        if (payload.ok === true) {
-          // Keep the workspace reference until the authoritative listing removes
-          // this ref; the existing disappearance effect then performs cleanup.
-          setClosePending((prev) => (prev ? { ...prev, awaitingListing: true } : { deviceId, reqId, awaitingListing: true }));
-        } else {
-          clearTimeout(lifecycleTimerRef.current.get(timerKey));
-          lifecycleTimerRef.current.delete(timerKey);
-          const closingUid = activeCloseRef.current?.uid || closePending?.uid;
-          const isUnsupported = payload.reason === 'unsupported_type'
-            || payload.reason === 'unknown frame type'
-            || payload.code === 'unsupported_type';
-
-          if (isUnsupported) {
-            handleUnsupportedClose(closingUid, deviceId, reqId);
-          } else {
-            activeCloseRef.current = null;
-            closePendingRef.current = null;
-            setClosePending(null);
-            setToastMsg(`Agent 关闭失败：${payload.reason || '未知原因'}`);
-          }
-        }
-      }
-    }
-  }, [lifecycleEvent, createPending, closePending]);
+  }, [lifecycleEvent, createPending]);
 
   useEffect(() => {
     if (!createPending?.ref) return;
@@ -846,17 +794,6 @@ export default function App({ seedDevices } = {}) {
     setCreatePending(null);
     setToastMsg('Agent 已创建');
   }, [createPending, agentByKey]);
-
-  useEffect(() => {
-    if (!closePending?.awaitingListing || agentByKey.has(closePending.uid)) return;
-    const timerKey = `close:${closePending.deviceId}:${closePending.reqId}`;
-    clearTimeout(lifecycleTimerRef.current.get(timerKey));
-    lifecycleTimerRef.current.delete(timerKey);
-    activeCloseRef.current = null;
-    closePendingRef.current = null;
-    setClosePending(null);
-    setToastMsg('Agent 已关闭');
-  }, [closePending, agentByKey]);
 
   useEffect(() => () => {
     for (const timer of lifecycleTimerRef.current.values()) clearTimeout(timer);
@@ -1430,7 +1367,7 @@ export default function App({ seedDevices } = {}) {
               activeUid={workspace.activeUid}
               visibleUids={visibleLeaves}
               draggingUid={draggingUid}
-              agentsByUid={agentByKey}
+              agentsByUid={layoutAgentByKey}
               onSelectTab={handleSelectTab}
               onCloseTab={handleCloseTab}
               onCreateTab={handleCreateTab}
@@ -1468,7 +1405,7 @@ export default function App({ seedDevices } = {}) {
                 activeUid={workspace.activeUid}
                 activeTabId={workspace.activeTabId}
                 previewUid={workspace.previewUid}
-                agentByKey={agentByKey}
+                agentByKey={layoutAgentByKey}
                 onFocusPane={handleFocusPane}
                 onClosePane={handleClosePane}
                 onSplitResize={handleSplitResize}

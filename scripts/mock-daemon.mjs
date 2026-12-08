@@ -115,6 +115,8 @@ class Conn {
     const type = frame.type;
     const p = frame.payload || {};
     this.hub.received.push({ type, payload: p });
+    // Tests that script a reply (or none) for a frame claim it here.
+    if (this.authed && this.hub.onControl?.(this, type, p) === true) return;
     if (!KNOWN_TYPES.has(type)) return this.error('unsupported_type', `unknown frame type: ${type}`);
     if (type !== 'auth' && !this.authed && !this.hub.allowAnonymous) return this.error('unauthorized', 'not authenticated');
 
@@ -234,7 +236,8 @@ class Conn {
 
 /**
  * Start a mock daemon.
- * @param {Object} [opts] port(0 = ephemeral) / token / deltaMs / level2Ms / workspaces / level2
+ * @param {Object} [opts] port(0 = ephemeral) / token / deltaMs / level2Ms / workspaces / level2 /
+ *   onControl(conn, type, payload) → true when the test answers that authenticated frame itself
  * @returns handle with { port, ready, received, conns, count, dropAll, sendDelta, pushLevel2, close }
  */
 export function startMockDaemon(opts = {}) {
@@ -245,6 +248,7 @@ export function startMockDaemon(opts = {}) {
     workspaces: opts.workspaces ?? WORKSPACES,
     level2: opts.level2 ?? LEVEL2,
     onBinary: typeof opts.onBinary === 'function' ? opts.onBinary : null,
+    onControl: typeof opts.onControl === 'function' ? opts.onControl : null,
     allowAnonymous: opts.allowAnonymous === true,
     received: [],
     conns: new Set(),
