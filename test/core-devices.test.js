@@ -142,7 +142,7 @@ test('providerOf normalizes and recognizes pi session even when provider is empt
   assert.equal(providerOf('codex-session', 'unknown'), 'unknown');
 });
 
-test('two devices union, colliding basenames disambiguate, uncheck filters without disconnecting', async () => {
+test('two devices union, colliding basenames disambiguate; unchecking retires only that link and rechecking authenticates once', async () => {
   const t = await setup();
   const other = startMockDaemon({
     port: 0,
@@ -158,13 +158,19 @@ test('two devices union, colliding basenames disambiguate, uncheck filters witho
     // Sorted by device name then cwd; same basename on different devices grows a segment.
     assert.deepEqual(ws.map((w) => `${w.deviceName}:${w.label}`), ['A-mac:proj/a', 'A-mac:b', 'B-mac:other/a']);
 
-    t.dm.setChecked(id2, false);
+    const aAuth = t.daemon.count('auth');
+    const bAuth = other.count('auth');
+    assert.equal(t.dm.setChecked(id2, false), true);
     assert.deepEqual(t.dm.workspaces.map((w) => w.label), ['a', 'b']); // collision gone → back to basename
-    assert.equal(t.dm.isReady(id2), true, 'unchecking is a display filter, not a disconnect');
     assert.deepEqual(store.loadCheckedDevices(t.storage), [t.id]);
-
-    t.dm.setChecked(id2, true);
-    assert.equal(t.dm.workspaces.length, 3);
+    assert.equal(t.dm.isReady(t.id), true, 'A still authenticated');
+    assert.equal(t.dm.isReady(id2), false, 'unchecked B not interactive');
+    await waitFor(() => other.hub.conns.size === 0, 'unchecked B closed its actual socket');
+    assert.equal(t.dm.setChecked(id2, true), true);
+    assert.equal(t.dm.setChecked(id2, true), false);
+    await waitFor(() => t.dm.workspaces.length === 3, 'fresh rechecked B listing');
+    assert.equal(t.daemon.count('auth'), aAuth);
+    assert.equal(other.count('auth'), bAuth + 1);
   } finally { await other.close(); await t.teardown(); }
 });
 

@@ -140,19 +140,25 @@ test('S02 U1: the same full ref on another host neither completes nor is complet
   } finally { await t.teardown(); }
 });
 
-test('S02 U2: filtering the owning host away is not directory evidence', async () => {
+test('S02 U2 + H1: deselection is not close evidence; it retires the outstanding request, not the leaf', async () => {
   const t = await rig();
   try {
     const reqA = await t.close('A');
+    const original = [...t.daemons.A.hub.conns][0];
     t.dm.setChecked(t.ids.A, false);
-    assert.equal(t.dm.agent(t.uid('A')), undefined, 'A is filtered out of the merged model');
-    t.ok('A', reqA);
-    await settle(250);
-    assert.deepEqual(t.outcomes, [], 'absence from the filtered model is not removal');
+    assert.equal(t.dm.agent(t.uid('A')), undefined, 'A is absent from the merged projection');
+    assert.deepEqual(t.closed(), [], 'projection absence alone never authorizes pruning');
+    assert.deepEqual(t.outcomes.map(o=>[o.reqId,o.outcome]), [[reqA,'disconnected']]);
+    assert.ok(t.dm.agent(t.uid('B')), 'B stays listed');
 
     t.dm.setChecked(t.ids.A, true);
+    await waitFor(() => t.dm.agent(t.uid('A')) && [...t.daemons.A.hub.conns].some(c=>c!==original), 'fresh A authenticates and lists');
+    const reqNew = await t.close('A');
     t.removeR('A');
-    await waitFor(() => t.closed().length === 1, 'genuine removal completes it');
+    await waitFor(() => !t.dm.agent(t.uid('A')), 'actual A catalog removal');
+    assert.deepEqual(t.closed(), [], 'no late evidence from the retired request counted');
+    t.ok('A', reqNew);
+    await waitFor(() => t.closed().length === 1, 'new close and its own evidence complete');
   } finally { await t.teardown(); }
 });
 
