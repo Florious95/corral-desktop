@@ -102,6 +102,7 @@ jobs:
       - run: node scripts/verify-agentmirrord-resource.mjs
       - run: npm run tauri build -- --bundles nsis,msi
       - run: node scripts/verify-windows-subsystem.mjs
+      - run: node scripts/verify-windows-icons.mjs
 
       - name: Stage NSIS, MSI, and portable ZIP
         shell: pwsh

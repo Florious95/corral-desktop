@@ -83,8 +83,11 @@ jobs:
       - name: Verify bundled Linux WSL service
         run: node scripts/verify-agentmirrord-resource.mjs
 
-      - name: Build Windows desktop application
-        run: npm run tauri build -- --no-bundle
+      - name: Build Windows desktop application and NSIS installer
+        run: npm run tauri build -- --bundles nsis
 
       - name: Verify release has no application console
         run: node scripts/verify-windows-subsystem.mjs
+
+      - name: Verify installer and application icons
+        run: node scripts/verify-windows-icons.mjs
