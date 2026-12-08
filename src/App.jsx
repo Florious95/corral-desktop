@@ -192,8 +192,6 @@ export default function App({ seedDevices } = {}) {
   visibleLeavesRef.current = visibleLeaves;
 
   const liveAgentKeysRef = useRef(new Set());
-  // Listed sessions of checked, ready hosts: the only UIDs a user action may open or input to.
-  const liveUidsRef = useRef(new Set());
   const pendingPasteRef = useRef(new Map());
 
   // Issue #191: 切换活跃会话/窗格/Tab时立即重置/清空状态栏提示，2500ms 自动消失
@@ -252,6 +250,9 @@ export default function App({ seedDevices } = {}) {
   const [draggingUid, setDraggingUid] = useState(null);
   const workspaceRevisionRef = useRef(0);
 
+  /** The given UIDs their checked, ready host lists right now (not the last render). */
+  const liveNow = useCallback((...uids) => new Set(uids.filter((uid) => uid && dmRef.current.liveEpoch(uid) !== null)), []);
+
   /** Candidate tree judged against the current stage (120×60 leaves). */
   const acceptsStage = useCallback((root) => {
     const el = stageRef.current;
@@ -279,8 +280,11 @@ export default function App({ seedDevices } = {}) {
             || Boolean(expectedRoot && prev?.root !== expectedRoot);
           // A Tab header resolves to its durable focused live session, never its Tab ID.
           const source = snapshot?.source || { kind: 'agent', uid: sourceUid };
+          const sessionUid = source.kind === 'tab'
+            ? prev?.tabs?.find((t) => (t.id || t.uid) === source.tabId)?.activeUid
+            : source.uid;
           return resolveWorkspaceDrop(prev, source, { kind: 'stage', targetUid, edge }, {
-            liveUids: liveUidsRef.current,
+            liveUids: liveNow(sessionUid),
             accepting: acceptsStage,
             stale,
           });
@@ -321,7 +325,7 @@ export default function App({ seedDevices } = {}) {
       // r1 (Windows only): an Agent card released over the strip opens in the active Tab.
       onOpenTab: (uid, snapshot) => {
         setWorkspace((prev) => resolveWorkspaceDrop(prev, { kind: 'agent', uid }, { kind: 'strip', toIndex: null }, {
-          liveUids: liveUidsRef.current,
+          liveUids: liveNow(uid),
           accepting: acceptsStage,
           stale: snapshot?.revision !== undefined && workspaceRevisionRef.current !== snapshot.revision,
         }));
@@ -341,7 +345,7 @@ export default function App({ seedDevices } = {}) {
     const tabId = tab.id || tab.uid;
     const uid = tab.activeUid;
     const sessionUid = tabId !== workspaceRef.current.activeTabId && !isBlankTab(tab)
-      && uid && liveUidsRef.current.has(uid) ? uid : null;
+      && uid && dmRef.current.liveEpoch(uid) !== null ? uid : null;
     dragCtrl.current?.start(e, tab, title, { kind: 'tab', sessionUid });
   }, []);
 
@@ -489,7 +493,6 @@ export default function App({ seedDevices } = {}) {
     () => new Set(allAgents.filter((a) => readyDeviceIds.has(a.deviceId)).map((a) => a.key)),
     [allAgents, readyDeviceIds],
   );
-  liveUidsRef.current = liveUids;
 
   const activeSpaceKey = (activeKey && agentByKey.get(activeKey)?.spaceKey) || null;
 
@@ -783,7 +786,7 @@ export default function App({ seedDevices } = {}) {
     if (dragCtrl.current?.suppressClickUntil && Date.now() < dragCtrl.current.suppressClickUntil) {
       return;
     }
-    if (!liveUidsRef.current.has(key)) return;
+    if (dm.liveEpoch(key) === null) return;
     geomTrace('activate', { ref: key });
     setSidebarAgentUid(key);
     setNavSeq((n) => n + 1);
@@ -817,7 +820,7 @@ export default function App({ seedDevices } = {}) {
     const target = newAgentTarget;
     // Revalidate the anchor chosen when the dialog opened; never silently retarget.
     const anchor = target?.sessions?.find((session) => session.uid === newAgentAnchorRef.current);
-    const anchorRef = anchor && dm.liveEpoch(anchor.uid) !== null ? anchor.ref : null;
+    const anchorRef = anchor && isSameSpaceKey(dm.liveSpaceKey(anchor.uid), target.spaceKey) ? anchor.ref : null;
     if (!target || !anchorRef) {
       setToastMsg('该目录没有可用的 Agent 锚点');
       return;
@@ -1061,9 +1064,9 @@ export default function App({ seedDevices } = {}) {
 
   // W3: commit on the Tab the menu was opened for; a stale menu or lost source does nothing.
   const handleAddToActiveTab = useCallback((uid, tabId) => {
-    if (!liveUidsRef.current.has(uid)) return;
+    if (dm.liveEpoch(uid) === null) return;
     setWorkspace((prev) => (prev.activeTabId !== tabId ? prev : addSessionToActiveTab(prev, uid, acceptsStage)));
-  }, [acceptsStage]);
+  }, [dm, acceptsStage]);
 
   const handleClosePane = useCallback((uid) => {
     setWorkspace((prev) => closeWorkspacePane(prev, uid));
@@ -1139,14 +1142,14 @@ export default function App({ seedDevices } = {}) {
     ackGate.current.noteText(uid, sent);
   }, [dm, uidReady]);
 
-  const handlePaneKey = useCallback((uid, key) => {
-    if (!uidReady(uid)) { setToastMsg('未连接，未发送'); return }
+  const handlePaneKey = useCallback((uid, key, epoch) => {
+    if (!uidReady(uid, epoch)) { setToastMsg('未连接，未发送'); return }
     ackGate.current.takePending(uid);
     if (!dm.keys(uid, key)) setToastMsg('未发送');
   }, [dm, uidReady]);
 
-  const handlePaneBytes = useCallback((uid, bytes) => {
-    if (!uidReady(uid)) { setToastMsg('未连接，未发送'); return }
+  const handlePaneBytes = useCallback((uid, bytes, epoch) => {
+    if (!uidReady(uid, epoch)) { setToastMsg('未连接，未发送'); return }
     if (!dm.inputBytes(uid, bytes)) setToastMsg('未发送');
   }, [dm, uidReady]);
 
@@ -1154,9 +1157,9 @@ export default function App({ seedDevices } = {}) {
     visibleLeavesRef.current.includes(uid) && uidReady(uid, epoch)
   ), [uidReady]);
 
-  const handlePaneEnter = useCallback(async (uid) => {
+  const handlePaneEnter = useCallback(async (uid, typedEpoch) => {
     const epoch = dm.liveEpoch(uid);
-    if (epoch === null) { setToastMsg('未连接，未发送'); return; }
+    if (epoch === null || (typedEpoch !== undefined && typedEpoch !== epoch)) { setToastMsg('未连接，未发送'); return; }
     const pendingPaste = pendingPasteRef.current.get(uid);
     if (pendingPaste) await pendingPaste.catch(() => {});
     if (!paneCanSend(uid, epoch)) return;
@@ -1277,9 +1280,9 @@ export default function App({ seedDevices } = {}) {
       focused={activeAgent ? agent.key === activeAgent.key && liveUids.has(agent.key) : false}
       interactive={liveUids.has(agent.key)}
       onText={(text, epoch) => handlePaneText(agent.key, text, epoch)}
-      onKey={(key) => handlePaneKey(agent.key, key)}
-      onBytes={(bytes) => handlePaneBytes(agent.key, bytes)}
-      onEnter={() => handlePaneEnter(agent.key)}
+      onKey={(key, epoch) => handlePaneKey(agent.key, key, epoch)}
+      onBytes={(bytes, epoch) => handlePaneBytes(agent.key, bytes, epoch)}
+      onEnter={(epoch) => handlePaneEnter(agent.key, epoch)}
       onCtrlV={() => handlePaneCtrlV(agent.key)}
       onPaste={(event) => handlePanePaste(agent.key, event)}
       onForceTextPaste={() => handlePaneForceText(agent.key)}
@@ -1404,7 +1407,7 @@ export default function App({ seedDevices } = {}) {
       const agent = agentByKey.get(menu.id);
       if (!agent) return [];
       // W3: only a live UID absent from the active Tab whose candidate tree fits.
-      const canAdd = liveUids.has(agent.key) && menu.tabId === workspace.activeTabId
+      const canAdd = dm.liveEpoch(agent.key) !== null && menu.tabId === workspace.activeTabId
         && addSessionToActiveTab(workspace, agent.key, acceptsStage) !== workspace;
       return [
         canAdd ? {

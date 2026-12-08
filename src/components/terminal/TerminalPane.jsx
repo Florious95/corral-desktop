@@ -105,20 +105,14 @@ export default function TerminalPane({
   const interactiveRef = useRef(interactive);
   interactiveRef.current = interactive;
 
-  // H2: a missing/unlisted/offline pane keeps its pixels but never takes the keyboard;
-  // capture-phase so xterm's own mousedown focus never runs for it.
-  const handlePaneMouseDownCapture = useCallback((e) => {
-    if (interactiveRef.current !== false) return;
-    e.preventDefault?.();
-    e.stopPropagation?.();
-  }, []);
-
   // 窗格点击物理聚焦唤醒入口（裁决 §4.3, §4.4, §4.5）
   const handlePaneMouseDown = useCallback((e) => {
     // 只有主键（左键）有效点击可交互终端内容才同步请求聚焦
     if (e.button !== 0) return;
-    // Only the live focused pane holds the keyboard; a live sibling gets it via App focus.
+    // H2: only the live focused pane takes the keyboard (a live sibling gets it via App
+    // focus). Liveness is the host's current catalog, not the last rendered projection.
     if (!focusedRef.current || interactiveRef.current === false) return;
+    if (clientRef.current?.liveEpoch && clientRef.current.liveEpoch() === null) return;
     // 排除项：点击历史面板及其文字、按钮、表单控件等不抢焦点
     if (e.target?.closest?.('.terminalpane-history, button, input, select, textarea, [data-no-focus="true"]')) {
       return;
@@ -183,22 +177,24 @@ export default function TerminalPane({
       initialRows = grid.rows;
     }
 
-    // Link generation when the pending input batch was typed: buffered text from an
-    // older link (or typed while offline) is never flushed onto a newer one (H1/H2).
-    let typedEpoch;
-    const typed = (fn) => (...args) => { const epoch = typedEpoch; typedEpoch = undefined; fn(...args, epoch); };
+    // Link generation the pending input batch was typed on: buffered text, keys, bytes
+    // or Enter from an older link (or typed while offline) never reach a newer one (H1/H2).
+    let typedEpoch = null;
     const pump = new NativeInputPump({
       deferText: nativeCapabilities.platform !== 'macos',
-      sendText: typed((text, epoch) => onTextRef.current?.(text, epoch)),
-      sendKey: typed((key) => onKeyRef.current?.(key)),
-      sendBytes: typed((bytes) => onBytesRef.current?.(bytes)),
-      sendEnter: typed(() => onEnterRef.current?.()),
+      sendText: (text) => onTextRef.current?.(text, typedEpoch),
+      sendKey: (key) => onKeyRef.current?.(key, typedEpoch),
+      sendBytes: (bytes) => onBytesRef.current?.(bytes, typedEpoch),
+      sendEnter: () => onEnterRef.current?.(typedEpoch),
       onUnsupported: showUnsupported,
     });
     const gate = new SameWidthController();
     let firstSub = true;
     let lastSubscribe = null;
     let resizeGraceTimer = null;
+    // Live deltas received while a resize waits for its reflow snapshot: superseded by
+    // that snapshot (old geometry), or painted in order when none comes (same grid).
+    let heldDeltas = [];
 
     // 默认进入 TAKEOVER 模式，首订携带最终真实尺寸，彻底消除 500ms 盲等与二次弹跳
     const initialPresence = clientRef.current?.getPresence?.();
@@ -265,7 +261,12 @@ export default function TerminalPane({
           gate.noteResized(next.rows, next.cols, { hostMatches: paneGrid?.rows === next.rows && paneGrid?.cols === next.cols });
           clearTimeout(resizeGraceTimer);
           resizeGraceTimer = gate.awaitingSnapshot
-            ? setTimeout(() => { resizeGraceTimer = null; gate.settleWithoutSnapshot(); }, RESIZE_SNAPSHOT_GRACE_MS)
+            ? setTimeout(() => {
+              resizeGraceTimer = null;
+              const held = heldDeltas;
+              heldDeltas = [];
+              if (gate.settleWithoutSnapshot()) for (const data of held) view.writeDelta(data);
+            }, RESIZE_SNAPSHOT_GRACE_MS)
             : null;
         }
         return;
@@ -330,7 +331,8 @@ export default function TerminalPane({
       onHistoryBoundary: () => loadHistory(),
       hideCursor: agent.provider === 'cursor',
       onData: (data) => {
-        if (typedEpoch === undefined) typedEpoch = clientRef.current?.liveEpoch?.() ?? null;
+        // A new batch starts when nothing is buffered; a continuing one keeps its origin.
+        if (!pump.pending) typedEpoch = clientRef.current?.liveEpoch ? clientRef.current.liveEpoch() : undefined;
         pump.onData(data);
       },
       onBinary: (data) => pump.onBinary(data),
@@ -400,11 +402,19 @@ export default function TerminalPane({
             bytes_len: frame.data ? frame.data.byteLength || frame.data.length : 0,
           });
           if (!painted) return;
+          heldDeltas = [];
+          clearTimeout(resizeGraceTimer);
+          resizeGraceTimer = null;
           view.writeSnapshot(frame.data);
           setReady(true);
           break;
         }
         case BINARY_KIND.DELTA: {
+          if (resizeGraceTimer && gate.awaitingSnapshot) {
+            heldDeltas.push(frame.data);
+            geomTrace('delta', { ref: frame.ref || target, painted: false, skipped: 'held_for_reflow' });
+            return;
+          }
           const painted = gate.acceptDelta();
           geomTrace('delta', {
             ref: frame.ref || target,
@@ -593,9 +603,18 @@ export default function TerminalPane({
     const handleDivider = (ev) => {
       const phase = ev?.detail?.phase;
       dividerPhase = phase === 'preview' ? 'preview' : null;
-      if (dividerPhase || host.closest('.is-hidden')) return;
+      if (dividerPhase) {
+        view.holdGrid?.(true);
+        return;
+      }
+      if (view.holdGrid?.(false)) heldFit = true;
+      if (host.closest('.is-hidden')) return;
       const curW = host.clientWidth;
       const curH = host.clientHeight;
+      // Cancelled with nothing moved: no observer callback will come, re-fit now.
+      if (phase === 'cancel' && heldFit && curW === lastWidthRef.current && curH === lastHeightRef.current) {
+        refitAfterHold();
+      }
       if (phase === 'settled' && curW > 0 && curH > 0) {
         const unchanged = curW === lastWidthRef.current && curH === lastHeightRef.current;
         dividerStepPending = unchanged && !heldFit;
@@ -739,7 +758,6 @@ export default function TerminalPane({
       data-canvas-count={renderDiag.canvasCount}
       data-cols={viewRef.current?.cols ?? agent.cols ?? undefined}
       data-rows={viewRef.current?.rows ?? agent.rows ?? undefined}
-      onMouseDownCapture={handlePaneMouseDownCapture}
       onMouseDown={handlePaneMouseDown}
     >
       <div className={`terminalpane-body${presenceMode === PRESENCE_MODE.TAKEOVER ? ' is-takeover' : ''}`}>

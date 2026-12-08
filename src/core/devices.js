@@ -384,6 +384,14 @@ export class DeviceManager {
     return this._epochs.get(t.deviceId) ?? 0;
   }
 
+  /** Space key of a live uid's directory in its host's current accepted catalog, or null. */
+  liveSpaceKey(uid) {
+    if (this.liveEpoch(uid) === null) return null;
+    const t = this._route(uid);
+    const w = (t.client.workspaces || []).find((x) => (x.sessions || []).some((s) => s.ref === t.ref));
+    return w ? `${t.deviceId}::${normalizeCwd(w.cwd)}` : null;
+  }
+
   /** Last catalog grid of a session's host pane, or null. */
   sessionGrid(uid) {
     const t = this._route(uid);

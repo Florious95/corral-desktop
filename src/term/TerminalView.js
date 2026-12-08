@@ -385,9 +385,34 @@ export class TerminalView {
       && this.lastFit.derived_rows === derivedRows);
   }
 
+  /**
+   * D1: while a stage divider is held the grid is frozen — no fit commits, so the live
+   * buffer is never reset or resized by a preview (or by a fit queued before the press).
+   * Releasing returns whether a fit was held back, so the caller can re-fit.
+   */
+  holdGrid(held) {
+    if (held) {
+      if (this._gridTimer) {
+        clearTimeout(this._gridTimer);
+        this._gridTimer = null;
+        this._gridDeferred = true;
+      }
+      this._gridHeld = true;
+      return false;
+    }
+    const deferred = this._gridDeferred === true;
+    this._gridHeld = false;
+    this._gridDeferred = false;
+    return deferred;
+  }
+
   fit({ immediate = false, sync = false, force = false } = {}) {
     const el = this.container;
     if (this._disposed || !el || !el.isConnected) return;
+    if (this._gridHeld) {
+      this._gridDeferred = true;
+      return;
+    }
     const w = el.clientWidth;
     const h = el.clientHeight;
     if (w === 0 || h === 0) return;
@@ -433,6 +458,10 @@ export class TerminalView {
     this._gridTimer = setTimeout(() => {
       this._gridTimer = null;
       if (this._disposed) return;
+      if (this._gridHeld) {
+        this._gridDeferred = true;
+        return;
+      }
       this._commitGrid(this._pendingCols, this._pendingRows, { reportDelay: false });
     }, GRID_DEBOUNCE_MS);
   }
