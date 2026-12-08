@@ -17,7 +17,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const evt=(x,y)=>event({clientX:x,clientY:y,currentTarget:{setPointerCapture(){},releasePointerCapture(){}},target:{closest:()=>null}});
 const box=(left,top,width,height)=>({clientWidth:width,clientHeight:height,getBoundingClientRect:()=>({left,top,width,height})});
 
-async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data}={}){
+async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fetchImpl,width=900}={}){
   loadComponentModules(t);
   const mem=data??storage(),win=Object.assign(signals(),{screen:{availWidth:1280,availHeight:780},outerWidth:900,outerHeight:600}),watched=new Map(),raf=new Map(),sockets=[],native=[];
   const managers=new Set();
@@ -25,7 +25,7 @@ async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data}={}){
   t.mock.method(DeviceManager.prototype,'connectAll',function(...args){managers.add(this);return connectAll.apply(this,args);});
   const cleanup=[];
   let lastRaf=0;
-  const stageEl=Object.assign(box(0,60,900,500),signals());
+  const stageEl=Object.assign(box(0,60,width,500),signals());
   const strip=Object.assign(box(0,0,720,48),{querySelectorAll:()=>[]});
   const doc=Object.assign(signals(),{documentElement:{setAttribute(){},style:{}},activeElement:null,querySelector:s=>s==='.tb-tabbar'?strip:null});
   const WebSocket=class extends MemoryWire {constructor(url){super(url);sockets.push(this);}};
@@ -35,8 +35,9 @@ async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data}={}){
     disconnect(){for(const target of this.owned)watched.get(target)?.delete(this.cb);}
   };
   const restore=override({window:win,document:doc,WebSocket,ResizeObserver,localStorage:mem,
+    ...(fetchImpl?{fetch:fetchImpl}:{}),
     requestAnimationFrame:fn=>{raf.set(++lastRaf,fn);return lastRaf;},cancelAnimationFrame:id=>raf.delete(id)});
-  setNativeEngineForTests({platform,wsl:{checkEnvironment:async()=>{native.push('checkEnvironment');return {wsl_installed:false,ubuntu_installed:false};}}});
+  setNativeEngineForTests({platform,wsl:{checkEnvironment:async()=>{native.push('checkEnvironment');return {wsl_installed:false,ubuntu_installed:false};},...wsl}});
   t.after(async()=>{
     await Promise.resolve();
     try {for(const fn of cleanup.reverse())fn();for(const dm of managers)dm.disconnectAll();}
@@ -66,7 +67,13 @@ async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data}={}){
   const terminal=key=>{const st=stage();const ag=st?.agentByKey.get(key);assert.ok(ag,`fixture expected live or retained ${key}`);return st.renderPane(ag,{containerWidth:400,containerHeight:300,isVisible:true}).props;};
   const dataOf=()=>{app.run();return JSON.parse(mem.getItem(w.MULTI_WORKSPACE_STORAGE_KEY));};
   const paneIds=()=>dataOf().tabs.map(x=>[x.id,w.getLeaves(x.root)]);
+  function toggle(id,checked){
+    if(!lookup(DevicesPopover))side().onToggleDevices();
+    lookup(DevicesPopover).onToggle(id,checked);
+    app.run();
+  }
   return {win,doc,native,mem,lookup,side,stage,bar,terminal,dataOf,paneIds,wire,auth,catalogVisible,stageEl,strip,cleanup,
+    toggle,manager:()=>[...managers][0],
     splitComponent:SplitPanes,Sidebar,TerminalPane,AgentsList,DevicesPopover,NewAgentDialog,CloseAgentDialog,ContextMenu,Toast,WslBootstrapCard,AddDeviceDialog,
     run:()=>app.run(),
     flushRaf(){for(const [id,fn] of [...raf]){raf.delete(id);fn();}},
@@ -266,12 +273,20 @@ test('G2 production card-to-strip remains r1 in the active Tab and never creates
   assert.equal(f.stage().activeTabId,'tab-one');
 });
 
-async function geometryFixture(t,layout=setup([tab('one',split(leaf(A),leaf(B),.5),A)])){
-  const f=await fixture(t,{layout});
+async function geometryFixture(t,layout=setup([tab('one',split(leaf(A),leaf(B),.5),A)]), options={}){
+  const f=await fixture(t,{layout,width:options.width});
   const a=f.auth('A',one(R)),b=f.auth('B',one(R));
   await f.catalogVisible(A);await f.catalogVisible(B);
-  const stage=mount(f.splitComponent,f.stage(),x=>{if(x.props['data-stage'])x.props.ref.current=f.stageEl;});
-  let tree=stage.run(); const terminals=new Map();
+  const terminals=new Map();
+  const updateSize=(host,props)=>{host.clientWidth=props.containerWidth;host.clientHeight=props.containerHeight;};
+  const stage=mount(f.splitComponent,f.stage(),x=>{if(x.props['data-stage'])x.props.ref.current=f.stageEl;}, tree=>{
+    // In a commit the viewport is laid out before layout effects signal the divider phase.
+    if(options.exactGrid)for(const node of elements(tree,x=>x.type===f.TerminalPane)){
+      const resident=terminals.get(node.props.agent.key);
+      if(resident)updateSize(resident.host,node.props);
+    }
+  });
+  let tree=stage.run();
   const children=()=>elements(tree,x=>x.type===f.TerminalPane);
   function projectTerminals(){
     const nodes=children(), live=new Set(nodes.map(node=>node.props.agent.key));
@@ -279,12 +294,16 @@ async function geometryFixture(t,layout=setup([tab('one',split(leaf(A),leaf(B),.
     for(const node of nodes){
       const key=node.props.agent.key;
       if(!terminals.has(key)){
-        const host=Object.assign(box(0,0,node.props.containerWidth,node.props.containerHeight),signals(),{closest:s=>s==='.terminal-stage'?f.stageEl:null});
+        const painted=[];
+        const host=Object.assign(box(0,0,node.props.containerWidth,node.props.containerHeight),signals(),{
+          closest:s=>s==='.terminal-stage'?f.stageEl:null,exactGrid:options.exactGrid,
+          paint:(kind,bytes)=>painted.push([kind,new TextDecoder().decode(bytes)]),painted,
+        });
         const term=mount(f.TerminalPane,node.props,el=>{if(el.type==='div')el.props.ref.current=host;});
         terminals.set(key,{term,host});
       }
       const {host,term}=terminals.get(key);
-      host.clientWidth=node.props.containerWidth;host.clientHeight=node.props.containerHeight;
+      updateSize(host,node.props);
       term.run(node.props);
       f.measure(host);
     }
@@ -295,7 +314,7 @@ async function geometryFixture(t,layout=setup([tab('one',split(leaf(A),leaf(B),.
   render();
   assert.deepEqual([a.of('subscribe').length,b.of('subscribe').length],[1,1], 'fixture starts already-subscribed desktop owners');
   const counts=()=>[a,b].map(s=>[s.of('subscribe').length,s.of('resize').length,s.of('unsubscribe').length]);
-  return {f,sep,render,counts,children};
+  return {f,sep,render,counts,children,host:key=>terminals.get(key).host,a,b};
 }
 
 test('D1 production JSX/control boundary: held divider changes local projection, not measured-terminal control traffic', async t=>{
@@ -395,4 +414,276 @@ test('D1 real separator cancel rejects stale queued fit, performs no durable com
   assert.equal(parseFloat(g.sep().style.left),x);
   assert.deepEqual(g.f.dataOf().tabs[0].root,root);
   assert.deepEqual(g.counts(),original,'canceled or delayed fit must not write even when geometry temporarily moved');
+});
+
+// Second blind batch: deterministic interleavings on installed-code callbacks only.
+const singleA=()=>setup([tab('one',leaf(A))]);
+const dualAB=()=>setup([tab('one',split(leaf(A),leaf(B)),A)]);
+const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
+const microtasks=()=>new Promise(r=>setImmediate(r));
+async function pairAB(f){
+  const a=f.auth('A',one(R)),b=f.auth('B',one(R));
+  await f.catalogVisible(A);await f.catalogVisible(B);
+  return [a,b];
+}
+
+test('V2R 1a/H2: accepted removal invalidates A text before debounced React projection', async t=>{
+  const f=await fixture(t,{layout:dualAB()}); const [a,b]=await pairAB(f);
+  const beforeRender=f.side();const oldResponder=f.terminal(A);
+  assert.ok(beforeRender.agents.some(x=>x.key===A));
+  a.delta({remove:[R]});
+  assert.equal(f.manager().agent(A),undefined,'actual accepted catalog already removed A');
+  // Same turn: do not run React or advance the 100 ms model debounce.
+  oldResponder.onText?.('expired-before-model-flush');
+  assert.deepEqual([a.of('input').map(x=>x.text),b.of('input')],[[],[]], 'neither the stale A socket nor equal-ref B can receive the text');
+});
+
+test('V2R 1a/K1: accepted removal invalidates the open create dialog anchor before model flush', async t=>{
+  const f=await fixture(t,{layout:dualAB()}); const [a,b]=await pairAB(f);
+  f.side().onNewAgent(uid('A',CWD));
+  const form=f.lookup(f.NewAgentDialog);
+  assert.equal(form.open,true,'creation dialog really anchored on live A');
+  a.delta({remove:[R]});
+  assert.equal(f.manager().agent(A),undefined,'this is a catalog removal, not just a filter');
+  form.onCreate({provider:'pi',name:'stale-anchor',bypass:false});
+  assert.deepEqual([a.of('create_agent').map(x=>x.anchor_ref),b.of('create_agent')],[[],[]], 'submission must revalidate exact A against the accepted catalog');
+});
+
+test('V2R 1b/H2: late positive ACK after A is absent cannot release a waiting bare Enter', async t=>{
+  const f=await fixture(t,{layout:dualAB()}); const [a,b]=await pairAB(f);
+  const pane=f.terminal(A);pane.onText('before-removal');
+  const [sent]=a.of('input'); assert.equal(sent?.text,'before-removal');
+  const pending=pane.onEnter();
+  assert.equal(a.of('input').length,1,'bare Enter is truly held by the ACK gate');
+  a.delta({remove:[R]});
+  await until(()=>!f.side().spaces.some(x=>x.key===uid('A',CWD)),'App model has removed A while socket stays ready');
+  a.receive('input_ack',{req_id:sent.req_id,ok:true});
+  await pending;
+  assert.deepEqual(a.of('input'),[sent],'a matching ACK is not permission to send to the removed ref');
+  assert.deepEqual(b.of('input'),[]);
+});
+
+test('V2R 1c/H1/H2: deferred image conversion and queued text cannot cross A link retirement/recheck', async t=>{
+  const converted=deferred(), entered=deferred(), uploads=[];
+  const f=await fixture(t,{layout:dualAB(),fetchImpl:async url=>{
+    uploads.push(new URL(url).hostname);
+    return {ok:true,json:async()=>({path:'/qa/private.png'})};
+  }});
+  const [a,b]=await pairAB(f);
+  const bFrames=[];const off=f.terminal(B).client.onBinary(x=>bFrames.push(new TextDecoder().decode(x.data)));
+  f.cleanup.push(off);
+  const pane=f.terminal(A);
+  const image=pane.onPaste({clipboardData:{files:[{name:'held.png',type:'image/png',arrayBuffer(){entered.resolve();return converted.promise;}}]}});
+  await entered.promise; // actual conversion is already underway while A is live
+  const queued=pane.onPaste({clipboardData:{getData:()=> 'queued-on-retired-link'}});
+  assert.deepEqual(a.of('input'),[],'plain text is queued behind image');
+  f.toggle('A',false);assert.equal(a.readyState,MemoryWire.CLOSED);
+  b.binary(R,'B while A is deselected');
+  f.toggle('A',true);
+  const next=f.auth('A',one(R));assert.notEqual(next,a,'fresh authenticated A link, exact same raw ref');
+  await f.catalogVisible(A);
+  converted.resolve(new Uint8Array([0x89,0x50,0x4e,0x47]).buffer);
+  await Promise.all([image,queued]);
+  assert.deepEqual({uploads,newText:next.of('input').map(x=>x.text),attach:next.of('attach_preview'),unrelated:b.of('input'),bFrames},
+    {uploads:[],newText:[],attach:[],unrelated:[],bFrames:['B while A is deselected']},'neither old upload nor old queued text belongs to the new connection');
+  f.terminal(A).onText('new generation consent');
+  assert.equal(next.of('input').at(-1)?.text,'new generation consent');
+});
+
+test('V2R 1d/H2: missing terminal rejects mouse-focus even when its host is still connected', async t=>{
+  const f=await fixture(t,{layout:dualAB()}); const [a]=await pairAB(f);
+  a.delta({remove:[R]});
+  await until(()=>!f.side().spaces.some(x=>x.key===uid('A',CWD)),'A missing from the accepted model');
+  const dead=f.terminal(A);
+  assert.equal(dead.focused,false);
+  const termHost=Object.assign(box(0,0,400,300),signals(),{closest:()=>null});
+  const pane=mount(f.TerminalPane,dead,e=>{if(e.type==='div')e.props.ref.current=termHost;});
+  f.cleanup.push(()=>pane.unmount());
+  const node=elements(pane.run(),x=>x.props.className==='terminalpane')[0];
+  const before=termHost.focusCalls??0;
+  node.props.onMouseDown(evt(100,100));
+  assert.equal(termHost.focusCalls??0,before,'missing placeholder is never a keyboard responder');
+});
+
+test('V2R 2a/H1: unchecking Local cancels each remaining WSL heal step after in-flight environment check', async t=>{
+  const checked=deferred(),calls=[];
+  const f=await fixture(t,{platform:'windows',checked:['local'],layout:singleA(),wsl:{
+    checkEnvironment(){calls.push('check');return checked.promise;},
+    async installService(){calls.push('install');},async startService(){calls.push('start');},
+    async readServiceToken(){calls.push('read-token');return 'synthetic-test-credential';},
+  }});
+  assert.deepEqual(calls,['check']);
+  f.toggle('local',false);
+  checked.resolve({wsl_installed:true,ubuntu_installed:true,service_installed:false});
+  await microtasks();f.run();
+  assert.deepEqual(calls,['check'],'an earlier selection cannot authorize later install, start or token read');
+  assert.equal(f.lookup(f.WslBootstrapCard),undefined,'no fake outage overlay for unchecked local');
+});
+
+test('V2R 2b/H3: directory tracking cannot reselect a Space on mere catalog reappearance after reset', async t=>{
+  const data=storage();data.setItem('directoryTracking','true');
+  const f=await fixture(t,{layout:dualAB(),data});
+  const a=f.auth('A',one(R));f.auth('B',one(R));await f.catalogVisible(A);
+  assert.ok(f.manager().agent(B),'B is live even while tracking projects only A’s Space');
+  const key=uid('A',CWD);
+  f.side().onSelect(key);assert.equal(f.side().selected,key);
+  const activeId=f.bar().activeTabId;
+  a.delta({remove:[R]});
+  await until(()=>f.side().selected==='all','vanished selected Space resets to All');
+  assert.equal(JSON.parse(data.getItem('corral.selected')),'all');
+  a.delta({add:rows([R])});
+  await f.catalogVisible(A);
+  assert.deepEqual([f.side().selected,JSON.parse(data.getItem('corral.selected')),f.bar().activeTabId,f.stage().activeUid],
+    ['all','all',activeId,A], 'no user navigation; restored live A is not a new directory-follow action');
+});
+
+test('V2R 2c/W2: next accepted nonempty catalog on the same link fills implicit blank after last-Tab close', async t=>{
+  const f=await fixture(t,{layout:singleA()});
+  const a=f.auth('A',one(R));await f.catalogVisible(A);
+  f.bar().onCloseTab(f.bar().activeTabId);
+  const blank=f.dataOf().tabs[0];
+  assert.ok(blank.isImplicitBlank&&blank.root===null,'first catalog already consumed and close left implicit blank');
+  const lists=a.of('list').length;
+  a.delta({seq:a.seq+2}); // skipped sequence asks on the same authenticated socket, no fake reconnect
+  assert.ok(a.of('list').length>lists);
+  a.full([catalog(rows([S],OTHER),OTHER),catalog(rows([R]))]);
+  await f.catalogVisible(AS);
+  assert.equal(a.of('auth').length,1);
+  assert.deepEqual(f.paneIds(),[[blank.id,[AS]]],'wire-first A session fills the same newly implicit tab durably');
+  assert.equal(f.stage().previewUid,null);
+});
+
+test('V2R 2d/W3: local close menu is enabled for single-leaf preview and returns to durable pane', async t=>{
+  const f=await fixture(t,{layout:singleA()}); const [a,b]=await pairAB(f);
+  f.side().onOpenAgent(B);
+  assert.equal(f.stage().previewUid,B);
+  f.stage().onPaneMenu(evt(220,150),B);
+  const item=f.lookup(f.ContextMenu).items.find(x=>x.key==='close-pane');
+  assert.ok(item,'existing pane close action exists');
+  assert.notEqual(item.disabled,true,'single ephemeral leaf can be closed, unlike last durable pane');
+  item.onClick();
+  assert.equal(f.stage().previewUid,null);
+  assert.deepEqual(f.paneIds(),[['tab-one',[A]]]);
+  assert.deepEqual([a.of('close_session'),b.of('close_session')],[[],[]]);
+});
+
+function moveDivider(g,pixels,{release=true}={}){
+  const start=parseFloat(g.sep().style.left);
+  g.sep().onPointerDown(evt(start,180));g.render();
+  g.sep().onPointerMove(evt(start+pixels,180));g.f.flushRaf();g.render();
+  assert.equal(parseFloat(g.sep().style.left),start+pixels,'local preview really moved');
+  if(release){g.sep().onPointerUp(evt(start+pixels,180));g.render();}
+  return start;
+}
+
+test('V2R 3a/D1: genuine resize paints fresh snapshot before continuing deltas; stale-size bytes are never painted (guard)',async t=>{
+  const g=await geometryFixture(t,dualAB(),{exactGrid:true,width:916});
+  g.a.snapshot(R,'original-size');g.a.binary(R,'original-ordered');
+  assert.deepEqual(g.host(A).painted,[['snapshot','original-size'],['delta','original-ordered']]);
+  moveDivider(g,80);
+  assert.equal(g.a.of('resize').length,1);
+  assert.equal(g.a.of('subscribe').length,1,'real positive resize does not cycle subscribe');
+  g.a.binary(R,'stale-size-in-flight');
+  assert.deepEqual(g.host(A).painted,[['snapshot','original-size'],['delta','original-ordered']]);
+  g.a.snapshot(R,'size-verified-reflow');g.a.binary(R,'new-ordered');
+  assert.deepEqual(g.host(A).painted,[['snapshot','original-size'],['delta','original-ordered'],['snapshot','size-verified-reflow'],['delta','new-ordered']]);
+});
+
+test('V2R 3a/D1/W4: Go same-size no-snapshot resize cannot strand a live terminal waiting forever',async t=>{
+  const g=await geometryFixture(t,dualAB(),{exactGrid:true,width:916});
+  const {rows:height,cols:oldWidth}=g.a.of('subscribe')[0];
+  assert.equal(oldWidth,56);
+  // Another desktop already settled the PTY to the final width. The authenticated
+  // catalog reports that physical size, not a synthetic resize result or snapshot.
+  const serverWidth=66;
+  t.mock.timers.enable({apis:['setTimeout']});
+  g.a.snapshot(R,'before-peer-resize');
+  g.a.delta({change:[{ref:R,rows:height,cols:serverWidth}]});
+  assert.equal(g.f.manager().agent(A)?.cols,serverWidth);
+  t.mock.timers.tick(110);g.render();
+  moveDivider(g,80);
+  assert.deepEqual(g.a.of('resize').map(({rows,cols})=>[rows,cols]),[[height,serverWidth]],'client requests one grid, but actual host is already there');
+  const paint=g.host(A).painted;
+  let lists=g.a.of('list').length,subs=g.a.of('subscribe').length;
+  for(let i=0;i<30&&!paint.some(([kind,s])=>kind==='delta'&&s.startsWith('fresh-no-op-'));i++){
+    g.a.binary(R,`fresh-no-op-${i}`); // Go returns normally and continues deltas; no resize SNAPSHOT.
+    t.mock.timers.tick(100);await Promise.resolve();g.render();
+    const asks=g.a.of('list').length;
+    if(asks>lists){g.a.full([catalog([{...rows([R])[0],rows:height,cols:serverWidth}])]);lists=asks;}
+    const resubs=g.a.of('subscribe').length;
+    if(resubs>subs){
+      // Existing explicit mirror recovery may obtain a snapshot for its own subscribe;
+      // never invent a SNAPSHOT as the response to the no-op resize itself.
+      assert.equal(resubs,2,'at most one exceptional reacquire, not subscribe churn');
+      assert.equal(g.a.of('subscribe').at(-1).cols,serverWidth);
+      g.a.snapshot(R,'explicit-recovery-snapshot');subs=resubs;
+    }
+  }
+  assert.ok(paint.some(([kind,s])=>kind==='delta'&&s.startsWith('fresh-no-op-')),
+    `fresh delta stream stranded after an unacknowledged, no-snapshot no-op; painted=${JSON.stringify(paint)}`);
+  assert.equal(g.a.of('resize').length,1);
+});
+
+test('V2R 3a/D1: a queued fit firing while held/cancelled cannot discard any committed-grid deltas',async t=>{
+  const g=await geometryFixture(t,dualAB(),{exactGrid:true,width:916});
+  g.a.snapshot(R,'A committed');g.b.snapshot(R,'B committed');
+  const aView=g.host(A),q=[];
+  aView.deferFit=fn=>q.push(fn);
+  // RO can queue a fit before a divider gesture starts; its later result is not an
+  // authorization to change the committed receive grid while holding that grip.
+  aView.clientWidth+=4;g.f.measure(aView);
+  assert.equal(q.length,1,'a real observer path queued the delayed fit');
+  const before=g.counts();
+  const start=moveDivider(g,80,{release:false});
+  q.shift()();
+  g.a.binary(R,'held A delta');g.b.binary(R,'unaffected B delta');
+  g.f.win.emit('keydown',event({key:'Escape'}));g.render();
+  for(const fit of q.splice(0))fit();
+  g.a.binary(R,'after cancel A delta');
+  assert.equal(parseFloat(g.sep().style.left),start);
+  assert.deepEqual(g.counts(),before,'neither held preview nor Escape produced wire geometry');
+  assert.deepEqual(g.host(B).painted,[['snapshot','B committed'],['delta','unaffected B delta']]);
+  assert.deepEqual(aView.painted,[['snapshot','A committed'],['delta','held A delta'],['delta','after cancel A delta']],
+    'cancel restores geometry but is not allowed to lose bytes during the discarded preview');
+});
+
+test('V2R 3b/D1: 455→456 logical px keyboard commit crosses 56→57 cols and sends only A resize',async t=>{
+  const g=await geometryFixture(t,dualAB(),{exactGrid:true,width:916});
+  const [left,right]=[g.a.of('subscribe')[0],g.b.of('subscribe')[0]];
+  assert.deepEqual([parseFloat(g.sep().style.left),left.cols,right.cols],[455,56,56]);
+  g.sep().onKeyDown(event({key:'ArrowRight'}));g.render();
+  assert.equal(parseFloat(g.sep().style.left),456,'the keyboard adapter committed one logical pixel');
+  assert.deepEqual(g.a.of('resize').map(({ref,rows,cols})=>[ref,rows,cols]),[[R,left.rows,57]],'quantized grid change cannot be suppressed by two-pixel debounce');
+  assert.deepEqual(g.b.of('resize'),[],'455→454 is still 56 columns');
+  assert.deepEqual(g.counts(),[[1,1,0],[1,0,0]]);
+});
+
+test('V2R 4a/G2: release seven pixels below real strip and above stage cannot commit r1',async t=>{
+  const f=await fixture(t,{layout:setup([tab('one',leaf(A)),tab('source',leaf(B))])});
+  await pairAB(f);
+  f.stage().stageRef.current=f.stageEl;
+  const before=f.paneIds(),edge=f.strip.getBoundingClientRect().height+7;
+  assert.ok(edge<f.stageEl.getBoundingClientRect().top,'actual release is in the dead zone');
+  f.side().onAgentPointerDown(evt(8,150),f.side().agents.find(x=>x.key===B));
+  f.win.emit('pointermove',evt(214,25));f.flushRaf();
+  assert.equal(f.bar().draggingUid,B,'r1 card was lifted and last pointer was on strip');
+  f.win.emit('pointerup',evt(214,edge));
+  assert.deepEqual(f.paneIds(),before,'final physical strip bounds, not an enlarged historical hit or a prior highlight');
+  assert.equal(f.stage().activeUid,A);
+});
+
+test('V2R 4b/G1: valid stage drop over preview B adds the source beside durable A and clears preview',async t=>{
+  const f=await fixture(t,{layout:setup([tab('one',leaf(A)),tab('source',leaf(AS))])});
+  f.auth('A',two());f.auth('B',one(R));await f.catalogVisible(AS);await f.catalogVisible(B);
+  f.side().onOpenAgent(B);
+  assert.equal(f.stage().previewUid,B);
+  assert.deepEqual(f.paneIds(),[['tab-one',[A]],['tab-source',[AS]]]);
+  f.stage().stageRef.current=f.stageEl;
+  f.side().onAgentPointerDown(evt(8,150),f.side().agents.find(x=>x.key===AS));
+  f.win.emit('pointermove',evt(845,300));f.flushRaf();
+  assert.equal(f.bar().draggingUid,AS);
+  f.win.emit('pointerup',evt(845,300));
+  assert.deepEqual(f.paneIds(),[['tab-one',[A,AS]],['tab-source',[AS]]],'actual edge drop uses durable A as its anchor, not the dismissed preview B');
+  assert.equal(f.stage().activeUid,AS);
+  assert.equal(f.stage().previewUid,null);
 });
