@@ -215,6 +215,9 @@ export default function TerminalPane({
     // A settled divider step not yet reflected in this host's size: its next
     // measurement is a real layout change even when it is only 1px.
     let dividerStepPending = false;
+    // A fit landed while the divider was held: its grid was not adopted (the committed
+    // receive grid keeps painting deltas), so the view is re-fitted once the hold ends.
+    let heldFit = false;
     let view;
     const sendIfNeeded = (act, reason, { force = false } = {}) => {
       const fit = view?.lastFit || {};
@@ -305,6 +308,10 @@ export default function TerminalPane({
         });
       },
       onResize: (rows, cols) => {
+        if (dividerPhase === 'preview') {
+          heldFit = true;
+          return;
+        }
         const act = gate.settle(rows, cols);
         if (!isManualReflowing) {
           const reason = firstSub ? 'activate' : 'settle';
@@ -522,6 +529,13 @@ export default function TerminalPane({
       const curH = host.clientHeight;
       if (curW === 0 || curH === 0) return;
 
+      if (heldFit) {
+        lastWidthRef.current = curW;
+        lastHeightRef.current = curH;
+        refitAfterHold();
+        return;
+      }
+
       const deltaW = Math.abs(curW - lastWidthRef.current);
       const deltaH = Math.abs(curH - lastHeightRef.current);
       if (deltaW === 0 && deltaH === 0) return;
@@ -561,10 +575,21 @@ export default function TerminalPane({
     const stage = host.closest('.terminal-stage');
     stage?.addEventListener('terminal:layout-settled', handleLayoutSettled);
 
+    // Re-fit after a held fit was discarded; a view already at another grid adopts it.
+    function refitAfterHold() {
+      heldFit = false;
+      view.fit({ immediate: true, sync: true, force: true });
+      const { rows, cols } = view;
+      if (Number.isInteger(rows) && Number.isInteger(cols) && gate.grid
+          && (rows !== gate.grid.rows || cols !== gate.grid.cols)) {
+        sendIfNeeded(gate.settle(rows, cols), 'settle');
+      }
+    }
+
     // Divider held → preview only. Released: measure the committed layout once (a 1px
     // step that crosses a cell boundary is a real grid change). Cancelled: the restored
-    // layout is measured by the observer as usual. Either way a grid a delayed fit
-    // committed during the hold goes out once now, so deltas are never starved.
+    // layout is measured by the observer, which re-fits if a held fit was discarded.
+    // Either way a grid held back during the hold goes out once, so deltas never starve.
     const handleDivider = (ev) => {
       const phase = ev?.detail?.phase;
       dividerPhase = phase === 'preview' ? 'preview' : null;
@@ -572,8 +597,13 @@ export default function TerminalPane({
       const curW = host.clientWidth;
       const curH = host.clientHeight;
       if (phase === 'settled' && curW > 0 && curH > 0) {
-        dividerStepPending = curW === lastWidthRef.current && curH === lastHeightRef.current;
-        if (!dividerStepPending) {
+        const unchanged = curW === lastWidthRef.current && curH === lastHeightRef.current;
+        dividerStepPending = unchanged && !heldFit;
+        if (heldFit) {
+          lastWidthRef.current = curW;
+          lastHeightRef.current = curH;
+          refitAfterHold();
+        } else if (!unchanged) {
           lastWidthRef.current = curW;
           lastHeightRef.current = curH;
           if (!view.isFitCurrent?.()) view.fit({ immediate: true, sync: true });
