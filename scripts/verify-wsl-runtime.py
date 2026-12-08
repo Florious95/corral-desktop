@@ -2,35 +2,49 @@
 """Exercise the shipped ELF pair, an actual tmux PTY and the v1 wire. Container only."""
 import asyncio
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import secrets
 import shlex
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
-import secrets
 
 import websockets
 
 FIXTURE = r'''
+#include <fcntl.h>
 #include <stdio.h>
-int main(void) {
+#include <string.h>
+#include <sys/file.h>
+int main(int argc, char **argv) {
     char buffer[256];
+    int fd = argc == 3 ? open(argv[1], O_RDWR | O_CREAT, 0600) : -1;
+    if (argc == 3 && (fd < 0 || (!strcmp(argv[2], "hold") && flock(fd, LOCK_EX | LOCK_NB))))
+        return 1;
     setvbuf(stdout, NULL, _IONBF, 0);
     puts("fixture-ready");
-    while (fgets(buffer, sizeof(buffer), stdin))
+    while (fgets(buffer, sizeof(buffer), stdin)) {
+        if (fd >= 0 && !strcmp(buffer, "fixture-unlock\n") && flock(fd, LOCK_UN))
+            return 2;
         printf("fixture-received:%s", buffer);
+    }
     return 0;
 }
 '''
 
+CONVERSATION = "12345678-1234-4321-aaaa-aaaabbbb0001"
+UNHELD = "12345678-1234-4321-aaaa-aaaabbbb0002"
 
-async def exchange(port, token, first, second):
+
+async def exchange(port, token, first, second, db, check_read_only):
     async with websockets.connect(f"ws://127.0.0.1:{port}/ws") as ws:
         async def send(kind, **payload):
             await ws.send(json.dumps(dict(v=1, type=kind, payload=payload)))
@@ -44,6 +58,23 @@ async def exchange(port, token, first, second):
                         return frame["payload"]
                     assert frame["type"] != "error", frame
 
+        async def change(ref, state):
+            seen = set()
+            while seen != {"list_delta", "level2_frame"}:
+                frame = await ws.recv()
+                if isinstance(frame, bytes):
+                    continue
+                message = json.loads(frame)
+                kind, value = message["type"], message["payload"]
+                assert kind != "error", message
+                field = {"list_delta": "changed_sessions", "level2_frame": "sessions"}.get(kind)
+                if field:
+                    for session in value.get(field, []):
+                        if session["ref"] == ref and session["activity"] == state:
+                            assert session["status"] == state and session["provider"] == "antigravity", session
+                            seen.add(kind)
+            print(f"PASS: {state} pushed on L1 and L2 without list/poll", flush=True)
+
         await send("auth", token=token)
         ack = await receive("auth_ack")
         assert ack["ok"]
@@ -55,15 +86,21 @@ async def exchange(port, token, first, second):
         for cwd, session in sessions.items():
             assert session["name"] == Path(cwd).name, session
             assert session["provider"] == "antigravity", session
-            assert session["activity"] == session["status"] == "unknown", session
+            state = "idle" if cwd == str(first) else "unknown"
+            assert session["activity"] == session["status"] == state, session
             assert not session.get("session_name"), session
         await send("level2_subscribe", workspace=str(first))
         scoped = (await receive("level2_frame"))["sessions"]
-        assert [x["provider"] for x in scoped] == ["antigravity"], scoped
+        assert [(x["provider"], x["activity"], x["status"]) for x in scoped] == [("antigravity", "idle", "idle")], scoped
+        check_read_only()
+        print("PASS: held-lock idle and open-without-lock unknown; both basenames, no launcher, tmux project names; DB/WAL/SHM bytes unchanged", flush=True)
         ref = sessions[str(first)]["ref"]
         await send("subscribe", ref=ref, rows=24, cols=80)
-        snapshot = await asyncio.wait_for(ws.recv(), 8)
-        assert isinstance(snapshot, bytes) and b"fixture-ready" in snapshot
+        while True:
+            snapshot = await asyncio.wait_for(ws.recv(), 8)
+            if isinstance(snapshot, bytes):
+                assert b"fixture-ready" in snapshot, snapshot
+                break
         await send("input", req_id=2, ref=ref, bytes=base64.b64encode(b"verify-core\r").decode())
         received, acked = b"", False
         while b"fixture-received:verify-core" not in received or not acked:
@@ -77,12 +114,34 @@ async def exchange(port, token, first, second):
                     acked = message["payload"]["req_id"] == 2
                 else:
                     assert message["type"] != "error", message
-        print("PASS: both Linux names, negative panes excluded, project names, unknown activity, no launcher, L2, real input ACK and PTY output")
+        print("PASS: real PTY input ACK and output", flush=True)
+
+        def update(status, flag, killed=0):
+            with db:
+                db.execute("UPDATE conversation_summaries SET status=?, not_fully_idle=?, killed=? WHERE conversation_id=?",
+                           (f"CASCADE_RUN_STATUS_{status}", flag, killed, CONVERSATION))
+
+        update("RUNNING", 1)
+        await asyncio.wait_for(change(ref, "working"), 12)
+        update("IDLE", 0)
+        await asyncio.wait_for(change(ref, "idle"), 12)
+        update("RUNNING", 0)
+        await asyncio.wait_for(change(ref, "unknown"), 12)
+        update("RUNNING", 1)
+        await asyncio.wait_for(change(ref, "working"), 12)
+        update("RUNNING", 1, 1)
+        await asyncio.wait_for(change(ref, "unknown"), 12)
+        update("IDLE", 0)
+        await asyncio.wait_for(change(ref, "idle"), 12)
+        await send("input", req_id=3, ref=ref, bytes=base64.b64encode(b"fixture-unlock\r").decode())
+        await asyncio.wait_for(change(ref, "unknown"), 12)
+        print("PASS: inconsistent/killed rows and released lock (FD and row still present) remain unknown", flush=True)
 
 
 def main(resources):
-    if not (sys.platform == "linux" and platform.machine() == "x86_64" and Path("/.dockerenv").is_file()):
-        raise SystemExit("Run only inside an isolated Linux/amd64 Docker container")
+    if not (sys.platform == "linux" and platform.machine() == "x86_64" and Path("/.dockerenv").is_file()
+            and {p.name for p in Path("/sys/class/net").iterdir()} == {"lo"}):
+        raise SystemExit("Run only inside a --network none Linux/amd64 Docker container")
     resources = resources.resolve()
     with tempfile.TemporaryDirectory(prefix="corral-wsl-") as directory:
         root = Path(directory)
@@ -102,8 +161,17 @@ def main(resources):
         def tmux(*args):
             return cmd("tmux", "-S", str(sock), "-f", "/dev/null", *args)
 
+        state = home / ".gemini" / "antigravity-cli"
+        presence = state / "presence"
+        presence.mkdir(parents=True)
+        db = sqlite3.connect(state / "conversation_summaries.db")
         windows, daemon = {}, None
         try:
+            assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            with db:
+                db.execute("CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER)")
+                db.executemany("INSERT INTO conversation_summaries VALUES (?, ?, ?, 0)", [(CONVERSATION, "CASCADE_RUN_STATUS_IDLE", 0), (UNHELD, "CASCADE_RUN_STATUS_RUNNING", 1)])
             source = root / "fixture.c"
             source.write_text(FIXTURE)
             for exe, project in [("agy", "project-agy"), ("antigravity", "project-full"), ("Agy", "negative-case"), ("sh", "negative-shell")]:
@@ -112,13 +180,26 @@ def main(resources):
                 binary = root / exe
                 if exe != "sh":
                     cmd("cc", "-o", str(binary), str(source))
-                invocation = shlex.quote(str(binary)) if exe != "sh" else "/bin/sh"
+                invocation = [str(binary)] if exe != "sh" else ["/bin/sh"]
+                if exe in ("agy", "antigravity"):
+                    uuid, mode = (CONVERSATION, "hold") if exe == "agy" else (UNHELD, "open")
+                    invocation += [str(presence / f"{uuid}.lock"), mode]
                 label = str(len(windows))
-                tmux("new-session", "-d", "-s", label, "-n", exe, "-c", str(project), invocation)
+                tmux("new-session", "-d", "-s", label, "-n", exe, "-c", str(project), "exec " + shlex.join(invocation))
                 tmux("select-pane", "-t", label, "-T", platform.node())
                 windows[exe] = project
             node = json.loads(cmd(str(resources / "nodeprobe-linux-amd64"), "-S", str(sock)))
             assert sorted(x["provider"] for x in node["nodes"]) == ["antigravity", "antigravity", "unknown", "unknown"], node
+            def db_snapshot():
+                return tuple((p.stat().st_ino, hashlib.sha256(p.read_bytes()).hexdigest())
+                             for p in sorted(state.glob('conversation_summaries.db*')))
+
+            without_reader = db_snapshot()
+            assert len(without_reader) == 3, without_reader
+
+            def check_read_only():
+                assert db_snapshot() == without_reader, 'reader changed/replaced the DB, WAL or SHM'
+
             with socket.socket() as reserved:
                 reserved.bind(("127.0.0.1", 0))
                 port = reserved.getsockname()[1]
@@ -139,12 +220,13 @@ def main(resources):
                             time.sleep(.1)
                     else:
                         raise AssertionError("daemon readiness timed out")
-                    asyncio.run(asyncio.wait_for(exchange(port, token, windows["agy"], windows["antigravity"]), 22))
+                    asyncio.run(asyncio.wait_for(exchange(port, token, windows["agy"], windows["antigravity"], db, check_read_only), 90))
                 except BaseException:
                     log.seek(0)
                     print('\n'.join(line for line in log if line.startswith('time=')).replace(token, "[fixture token omitted]"), file=sys.stderr)
                     raise
         finally:
+            db.close()
             if daemon is not None and daemon.poll() is None:
                 daemon.terminate()
                 try:

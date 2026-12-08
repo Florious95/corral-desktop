@@ -30,7 +30,7 @@ def installer(root, resources, rust_source, cargo_manifest):
     return subprocess.check_output([generator], text=True)
 
 
-def main(resources, baseline, wsl, cargo):
+def main(resources, baseline, wsl, cargo, old_version='0.1.15+pi-c28855ea-v1'):
     if not (sys.platform == 'linux' and platform.machine() == 'x86_64' and Path('/.dockerenv').is_file()
             and {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}):
         raise SystemExit('Run only inside isolated Linux/amd64 Docker with --network none and no published ports')
@@ -44,7 +44,7 @@ def main(resources, baseline, wsl, cargo):
         marker = daemon.with_suffix('.version')
         markers = re.findall(r'\+wsl-[\w-]+', wsl.read_text())
         assert len(markers) == 1, markers
-        old_version = '0.1.15+pi-c28855ea-v1'
+        assert not old_version.endswith(markers[0]), 'fixture already reports the current revision'
         marker.write_text(old_version)
         shutil.copy2(baseline / 'agentmirrord-linux-amd64', daemon)
         shutil.copy2(baseline / 'nodeprobe-linux-amd64', probe)
@@ -57,8 +57,10 @@ def main(resources, baseline, wsl, cargo):
                        AGENTMIRROR_STATE_DIR=str(root / 'state'), AGENTMIRROR_UPLOAD_DIR=str(root / 'uploads'))
         # Use the actual predecessor argv only in the isolated loopback namespace.
         port = 9900
-        managed = subprocess.Popen([daemon, '-listen', f'127.0.0.1:{port}', '-token', secrets.token_urlsafe(24)],
-                                   env=old_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        args = [daemon, '-listen', f'127.0.0.1:{port}', '-token', secrets.token_urlsafe(24)]
+        if '+wsl-' in old_version:
+            args += ['-state-dir', home / '.config/corral', '-upload-dir', home / 'Downloads/corral-uploads']
+        managed = subprocess.Popen(args, env=old_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         foreign = root / 'agentmirrord'
         shutil.copy2('/bin/sleep', foreign)
         sibling = subprocess.Popen([foreign, '60'], env=env)
@@ -75,8 +77,11 @@ def main(resources, baseline, wsl, cargo):
                 raise AssertionError('old managed daemon did not start')
             install = installer(root, resources, wsl, cargo)
             invoke = ['sh', '-c', install, 'verify', resources / 'agentmirrord-linux-amd64']
-            bad = subprocess.run([*invoke, probe], env=env, timeout=5)
-            assert bad.returncode and managed.poll() is None and marker.read_text() == old_version
+            corrupted_probe = root / 'corrupted-probe'
+            corrupted_probe.write_bytes(b'invalid nodeprobe fixture\n')
+            bad = subprocess.run([*invoke, corrupted_probe], env=env, timeout=5)
+            assert (bad.returncode and managed.poll() is None and marker.read_text() == old_version), (
+                bad.returncode, managed.poll(), marker.read_text())
             subprocess.run([*invoke, resources / 'nodeprobe-linux-amd64'], check=True, env=env, timeout=14)
             managed.wait(timeout=3)
             assert sibling.poll() is None, 'an unrelated executable of the same basename was stopped'
@@ -90,7 +95,7 @@ def main(resources, baseline, wsl, cargo):
             before = tuple(path.stat().st_ino for path in [marker, *expected.values()])
             subprocess.run([*invoke, resources / 'nodeprobe-linux-amd64'], check=True, env=env, timeout=5)
             assert before == tuple(path.stat().st_ino for path in [marker, *expected.values()])
-            print('PASS: real 0.1.15 daemon running; bad probe rejected before stop; new package stops only managed daemon, installs exact bytes, publishes marker and repeats without overwriting')
+            print(f'PASS: real {old_version} daemon running; bad probe rejected before stop; new package stops only managed daemon, installs exact bytes, publishes marker and repeats without overwriting', flush=True)
         finally:
             for process in (managed, sibling):
                 if process.poll() is None:
@@ -103,4 +108,4 @@ def main(resources, baseline, wsl, cargo):
 
 
 if __name__ == '__main__':
-    main(*(Path(path).resolve() for path in sys.argv[1:]))
+    main(*(Path(path).resolve() for path in sys.argv[1:5]), *sys.argv[5:])

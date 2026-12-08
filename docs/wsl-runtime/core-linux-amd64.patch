@@ -1,3 +1,626 @@
+diff --git a/server/internal/agyname/activity.go b/server/internal/agyname/activity.go
+index 3de1be4fb..f7786bf3c 100644
+--- a/server/internal/agyname/activity.go
++++ b/server/internal/agyname/activity.go
+@@ -42,6 +42,9 @@ type activityCache struct {
+ // Project reads both axes from one binding publication. DB work runs only in
+ // existing catalog scans, never in the kqueue actor and never triggering it.
+ func (s *Service) Project(ctx context.Context, panes []discovery.Pane, observations map[string]nodeprobe.Observation) (titles, activity map[string]string) {
++	if s != nil && s.platformActivity != nil {
++		return nil, s.platformActivity(ctx, panes, observations)
++	}
+ 	view := s.reconcile(panes, observations)
+ 	titles = view.paneTitles(panes)
+ 	if view == nil || s.activity.read == nil {
+diff --git a/server/internal/agyname/activity_darwin.go b/server/internal/agyname/activity_darwin.go
+index e6f66158d..889f98c57 100644
+--- a/server/internal/agyname/activity_darwin.go
++++ b/server/internal/agyname/activity_darwin.go
+@@ -4,20 +4,12 @@ package agyname
+ 
+ import (
+ 	"context"
+-	"database/sql"
+ 	"errors"
+-	"net/url"
+ 	"os"
+ 	"path/filepath"
+-	"slices"
+-	"strings"
+ 	"syscall"
+-
+-	_ "modernc.org/sqlite"
+ )
+ 
+-const summaryDB = "conversation_summaries.db"
+-
+ var errSummaryChanged = errors.New("Antigravity summary identity changed during read")
+ 
+ type summaryInode struct {
+@@ -69,69 +61,3 @@ func readActivity(ctx context.Context, root string, ids []string) (map[string]st
+ 	}
+ 	return values, nil
+ }
+-
+-func queryActivity(ctx context.Context, path string, ids []string) (values map[string]string, err error) {
+-	options := url.Values{
+-		"vfs": {activityVFS}, "mode": {"ro"}, "readonly_shm": {"1"},
+-		"_pragma": {"query_only(ON)", "busy_timeout(0)", "cache_size(-128)", "temp_store(MEMORY)", "trusted_schema(OFF)"},
+-	}
+-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: options.Encode()}
+-	db, err := sql.Open("sqlite", dsn.String())
+-	if err != nil {
+-		return nil, err
+-	}
+-	defer func() { err = errors.Join(err, db.Close()) }()
+-	db.SetMaxOpenConns(1)
+-	db.SetMaxIdleConns(0)
+-	conn, err := db.Conn(ctx)
+-	if err != nil {
+-		return nil, err
+-	}
+-	defer func() { err = errors.Join(err, conn.Close()) }()
+-
+-	// Close each statement before stepping the next batch. They share only
+-	// this call's connection and deadline; no WAL snapshot spans statements.
+-	values = make(map[string]string, len(ids))
+-	for batch := range slices.Chunk(ids, 100) {
+-		if err := readActivityRows(ctx, conn, batch, values); err != nil {
+-			return nil, err
+-		}
+-	}
+-	return values, ctx.Err()
+-}
+-
+-func readActivityRows(ctx context.Context, conn *sql.Conn, ids []string, values map[string]string) (err error) {
+-	args := make([]any, len(ids))
+-	for i, id := range ids {
+-		args[i] = id
+-	}
+-	rows, err := conn.QueryContext(ctx, `SELECT conversation_id,status,not_fully_idle,killed FROM conversation_summaries WHERE conversation_id IN (`+strings.Repeat("?,", len(ids)-1)+"?)", args...)
+-	if err != nil {
+-		return err
+-	}
+-	defer func() { err = errors.Join(err, rows.Close()) }()
+-	for rows.Next() {
+-		var id string
+-		var status, nonIdle, killed any
+-		if err := rows.Scan(&id, &status, &nonIdle, &killed); err != nil {
+-			return err
+-		}
+-		if _, duplicate := values[id]; duplicate || !slices.Contains(ids, id) {
+-			return errors.New("ambiguous Antigravity summary rows")
+-		}
+-		values[id] = decodeActivity(status, nonIdle, killed)
+-	}
+-	return errors.Join(rows.Err(), ctx.Err())
+-}
+-
+-func decodeActivity(status, nonIdle, killed any) string {
+-	if killed == int64(0) {
+-		switch {
+-		case status == "CASCADE_RUN_STATUS_RUNNING" && nonIdle == int64(1):
+-			return "working"
+-		case status == "CASCADE_RUN_STATUS_IDLE" && nonIdle == int64(0):
+-			return "idle"
+-		}
+-	}
+-	return "unknown"
+-}
+diff --git a/server/internal/agyname/activity_linux_amd64.go b/server/internal/agyname/activity_linux_amd64.go
+new file mode 100644
+index 000000000..1bde3f09a
+--- /dev/null
++++ b/server/internal/agyname/activity_linux_amd64.go
+@@ -0,0 +1,92 @@
++package agyname
++
++import (
++	"context"
++	"log/slog"
++	"path/filepath"
++	"slices"
++
++	"github.com/agentmirror/agentmirror/internal/discovery"
++	"github.com/agentmirror/agentmirror/internal/nodeprobe"
++)
++
++// The existing catalog/L2 cadence samples activity and publishes changes. No
++// additional Linux watcher, timer, title reader, launcher or command is needed.
++func newPlatformService(*slog.Logger, func()) *Service {
++	return &Service{platformActivity: projectLinuxActivity}
++}
++
++func projectLinuxActivity(ctx context.Context, panes []discovery.Pane, observations map[string]nodeprobe.Observation) map[string]string {
++	var agents []discovery.Pane
++	for _, pane := range panes {
++		if pane.PanePID > 0 && observations[paneRef(pane)].Provider == "antigravity" {
++			agents = append(agents, pane)
++		}
++	}
++	if len(agents) == 0 {
++		return nil
++	}
++	ctx, cancel := context.WithTimeout(ctx, activityBudget)
++	defer cancel()
++	table := linuxProcesses(ctx)
++	bindings := make(map[string]linuxPresence)
++	ids := make(map[string][]string)
++	for _, pane := range agents {
++		key, ok := foregroundAgent(table, pane.PanePID)
++		if !ok || ctx.Err() != nil {
++			continue
++		}
++		if held, ok := linuxHeldPresence(ctx, key); ok {
++			bindings[paneRef(pane)] = held
++			ids[held.root] = append(ids[held.root], held.uuid)
++		}
++	}
++	values := make(map[string]map[string]string)
++	for root, conversations := range ids {
++		if ctx.Err() != nil {
++			return nil
++		}
++		slices.Sort(conversations)
++		values[root] = readLinuxActivity(ctx, root, slices.Compact(conversations))
++	}
++	out := make(map[string]string)
++	for ref, previous := range bindings {
++		state := values[previous.root][previous.uuid]
++		if state == "working" || state == "idle" {
++			if current, ok := linuxHeldPresence(ctx, previous.proc.key); ok && current == previous {
++				out[ref] = state
++			}
++		}
++	}
++	if ctx.Err() != nil {
++		return nil
++	}
++	return out // absent entries leave nodeprobe's existing fallback intact
++}
++
++func linuxSummaryIdentities(root string) (ids [4]linuxFileID, valid bool) {
++	base := filepath.Join(root, summaryDB)
++	for i, path := range [4]string{root, base, base + "-wal", base + "-shm"} {
++		id, valid := linuxOwnedPath(path, i == 0)
++		if !valid {
++			return ids, false
++		}
++		ids[i] = id
++	}
++	return ids, true
++}
++
++func readLinuxActivity(ctx context.Context, root string, ids []string) map[string]string {
++	before, valid := linuxSummaryIdentities(root)
++	if !valid || registerActivityVFS() != nil {
++		return nil
++	}
++	values, err := queryActivity(ctx, filepath.Join(root, summaryDB), ids)
++	if err != nil {
++		return nil
++	}
++	if after, unchanged := linuxSummaryIdentities(root); !unchanged || before != after {
++		return nil
++	}
++	return values
++}
+diff --git a/server/internal/agyname/activity_sqlite.go b/server/internal/agyname/activity_sqlite.go
+new file mode 100644
+index 000000000..2dcdc9d52
+--- /dev/null
++++ b/server/internal/agyname/activity_sqlite.go
+@@ -0,0 +1,82 @@
++//go:build darwin || (linux && amd64)
++
++package agyname
++
++import (
++	"context"
++	"database/sql"
++	"errors"
++	"net/url"
++	"slices"
++	"strings"
++
++	_ "modernc.org/sqlite"
++)
++
++const summaryDB = "conversation_summaries.db"
++
++func queryActivity(ctx context.Context, path string, ids []string) (values map[string]string, err error) {
++	options := url.Values{
++		"vfs": {activityVFS}, "mode": {"ro"}, "readonly_shm": {"1"},
++		"_pragma": {"query_only(ON)", "busy_timeout(0)", "cache_size(-128)", "temp_store(MEMORY)", "trusted_schema(OFF)"},
++	}
++	dsn := url.URL{Scheme: "file", Path: path, RawQuery: options.Encode()}
++	db, err := sql.Open("sqlite", dsn.String())
++	if err != nil {
++		return nil, err
++	}
++	defer func() { err = errors.Join(err, db.Close()) }()
++	db.SetMaxOpenConns(1)
++	db.SetMaxIdleConns(0)
++	conn, err := db.Conn(ctx)
++	if err != nil {
++		return nil, err
++	}
++	defer func() { err = errors.Join(err, conn.Close()) }()
++
++	// Close each statement before stepping the next batch. They share only
++	// this call's connection and deadline; no WAL snapshot spans statements.
++	values = make(map[string]string, len(ids))
++	for batch := range slices.Chunk(ids, 100) {
++		if err := readActivityRows(ctx, conn, batch, values); err != nil {
++			return nil, err
++		}
++	}
++	return values, ctx.Err()
++}
++
++func readActivityRows(ctx context.Context, conn *sql.Conn, ids []string, values map[string]string) (err error) {
++	args := make([]any, len(ids))
++	for i, id := range ids {
++		args[i] = id
++	}
++	rows, err := conn.QueryContext(ctx, `SELECT conversation_id,status,not_fully_idle,killed FROM conversation_summaries WHERE conversation_id IN (`+strings.Repeat("?,", len(ids)-1)+"?)", args...)
++	if err != nil {
++		return err
++	}
++	defer func() { err = errors.Join(err, rows.Close()) }()
++	for rows.Next() {
++		var id string
++		var status, nonIdle, killed any
++		if err := rows.Scan(&id, &status, &nonIdle, &killed); err != nil {
++			return err
++		}
++		if _, duplicate := values[id]; duplicate || !slices.Contains(ids, id) {
++			return errors.New("ambiguous Antigravity summary rows")
++		}
++		values[id] = decodeActivity(status, nonIdle, killed)
++	}
++	return errors.Join(rows.Err(), ctx.Err())
++}
++
++func decodeActivity(status, nonIdle, killed any) string {
++	if killed == int64(0) {
++		switch {
++		case status == "CASCADE_RUN_STATUS_RUNNING" && nonIdle == int64(1):
++			return "working"
++		case status == "CASCADE_RUN_STATUS_IDLE" && nonIdle == int64(0):
++			return "idle"
++		}
++	}
++	return "unknown"
++}
+diff --git a/server/internal/agyname/activity_vfs_darwin.go b/server/internal/agyname/activity_vfs_readonly.go
+similarity index 98%
+rename from server/internal/agyname/activity_vfs_darwin.go
+rename to server/internal/agyname/activity_vfs_readonly.go
+index 7db529a6b..c94fb433e 100644
+--- a/server/internal/agyname/activity_vfs_darwin.go
++++ b/server/internal/agyname/activity_vfs_readonly.go
+@@ -1,4 +1,4 @@
+-//go:build darwin
++//go:build darwin || (linux && amd64)
+ 
+ package agyname
+ 
+diff --git a/server/internal/agyname/binder.go b/server/internal/agyname/binder.go
+index ca05449e7..16e6d195a 100644
+--- a/server/internal/agyname/binder.go
++++ b/server/internal/agyname/binder.go
+@@ -1,6 +1,7 @@
+ package agyname
+ 
+ import (
++	"context"
+ 	"log/slog"
+ 	"maps"
+ 	"path/filepath"
+@@ -55,13 +56,14 @@ type reconcileRequest struct {
+ // Service publishes immutable projections; the native actor alone owns its
+ // mutable binder and descriptors. No state mutex spans process/file I/O.
+ type Service struct {
+-	view     atomic.Pointer[projection]
+-	requests chan reconcileRequest
+-	done     chan struct{}
+-	stop     atomic.Bool
+-	wakeMu   sync.Mutex // protects only wake/descriptor teardown, not binding state
+-	wake     func()
+-	activity activityCache
++	view             atomic.Pointer[projection]
++	requests         chan reconcileRequest
++	done             chan struct{}
++	stop             atomic.Bool
++	wakeMu           sync.Mutex // protects only wake/descriptor teardown, not binding state
++	wake             func()
++	activity         activityCache
++	platformActivity func(context.Context, []discovery.Pane, map[string]nodeprobe.Observation) map[string]string
+ }
+ 
+ func New(log *slog.Logger, onChange func()) *Service {
+diff --git a/server/internal/agyname/noop_other.go b/server/internal/agyname/noop_other.go
+index e4968bdfc..158d99561 100644
+--- a/server/internal/agyname/noop_other.go
++++ b/server/internal/agyname/noop_other.go
+@@ -1,4 +1,4 @@
+-//go:build !darwin
++//go:build !darwin && (!linux || !amd64)
+ 
+ package agyname
+ 
+diff --git a/server/internal/agyname/proc_linux_amd64.go b/server/internal/agyname/proc_linux_amd64.go
+new file mode 100644
+index 000000000..66c8acba9
+--- /dev/null
++++ b/server/internal/agyname/proc_linux_amd64.go
+@@ -0,0 +1,216 @@
++package agyname
++
++import (
++	"context"
++	"io"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++
++	"golang.org/x/sys/unix"
++)
++
++type linuxFileID struct {
++	dev, ino uint64
++}
++
++type linuxPresence struct {
++	proc       process
++	root, uuid string
++	file       linuxFileID
++}
++
++func linuxProcess(pid int) (process, bool) {
++	dir := "/proc/" + strconv.Itoa(pid)
++	var info unix.Stat_t
++	if err := unix.Stat(dir, &info); err != nil || info.Uid != uint32(os.Getuid()) {
++		return process{}, false
++	}
++	data, err := os.ReadFile(dir + "/stat")
++	if err != nil {
++		return process{}, false
++	}
++	return parseLinuxProcess(pid, string(data))
++}
++
++func parseLinuxProcess(pid int, line string) (process, bool) {
++	prefix := strconv.Itoa(pid) + " ("
++	end := strings.LastIndex(line, ") ")
++	if !strings.HasPrefix(line, prefix) || end < len(prefix) {
++		return process{}, false
++	}
++	// stat 4–8 and 22, after the state field; comm may contain spaces or ')'.
++	fields := strings.Fields(line[end+2:])
++	if len(fields) < 20 {
++		return process{}, false
++	}
++	val := [5]int64{}
++	for i, index := range [5]int{1, 2, 4, 5, 19} {
++		n, err := strconv.ParseInt(fields[index], 10, 64)
++		if err != nil {
++			return process{}, false
++		}
++		val[i] = n
++	}
++	name := line[len(prefix):end]
++	if name == "agy" {
++		name = "antigravity" // existing foreground selector; Darwin naming is unchanged
++	}
++	tty := int32(val[2])
++	if tty == 0 {
++		tty = -1
++	}
++	return process{key: procKey{pid: pid, sec: val[4]}, parent: int(val[0]), group: int(val[1]), foreground: int(val[3]), tty: tty, comm: name}, true
++}
++
++func linuxProcesses(ctx context.Context) []process {
++	dir, err := os.Open("/proc")
++	if err != nil {
++		return nil
++	}
++	defer dir.Close()
++	entries, err := dir.Readdirnames(32769)
++	if err != nil || len(entries) > 32768 {
++		return nil
++	}
++	var table []process
++	for _, entry := range entries {
++		if ctx.Err() != nil {
++			return nil
++		}
++		if pid, err := strconv.Atoi(entry); err == nil && pid > 0 {
++			if p, ok := linuxProcess(pid); ok {
++				table = append(table, p)
++			}
++		}
++	}
++	return table
++}
++
++// Inspect metadata only. No opens through a symlink, including ancestors, and
++// O_PATH never reads a file or opens a device for I/O.
++func linuxOwnedPath(path string, directory bool) (linuxFileID, bool) {
++	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || len(path) >= unix.PathMax {
++		return linuxFileID{}, false
++	}
++	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
++	if err != nil {
++		return linuxFileID{}, false
++	}
++	defer func() { unix.Close(fd) }()
++	parts := strings.Split(path[1:], "/")
++	for i, part := range parts {
++		flags := unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC
++		if directory || i+1 < len(parts) {
++			flags |= unix.O_DIRECTORY
++		}
++		next, err := unix.Openat(fd, part, flags, 0)
++		if err != nil {
++			return linuxFileID{}, false
++		}
++		unix.Close(fd)
++		fd = next
++	}
++	var info unix.Stat_t
++	kind := uint32(unix.S_IFREG)
++	if directory {
++		kind = unix.S_IFDIR
++	}
++	if unix.Fstat(fd, &info) != nil || info.Mode&unix.S_IFMT != kind || info.Uid != uint32(os.Getuid()) {
++		return linuxFileID{}, false
++	}
++	return linuxFileID{info.Dev, info.Ino}, true
++}
++
++func linuxFlockHeld(info string, pid int, file linuxFileID) bool {
++	for line := range strings.SplitSeq(info, "\n") {
++		fields := strings.Fields(line)
++		if len(fields) != 9 || fields[0] != "lock:" || fields[2] != "FLOCK" || fields[3] != "ADVISORY" || fields[4] != "WRITE" || fields[5] != strconv.Itoa(pid) || fields[7] != "0" || fields[8] != "EOF" {
++			continue
++		}
++		ids := strings.Split(fields[6], ":")
++		if len(ids) != 3 {
++			continue
++		}
++		major, a := strconv.ParseUint(ids[0], 16, 32)
++		minor, b := strconv.ParseUint(ids[1], 16, 32)
++		inode, c := strconv.ParseUint(ids[2], 10, 64)
++		if a == nil && b == nil && c == nil && inode == file.ino && uint32(major) == unix.Major(file.dev) && uint32(minor) == unix.Minor(file.dev) {
++			return true
++		}
++	}
++	return false
++}
++
++func linuxFDInfo(path string) string {
++	f, err := os.Open(path)
++	if err != nil {
++		return ""
++	}
++	defer f.Close()
++	const limit = 8192
++	data, err := io.ReadAll(io.LimitReader(f, limit+1))
++	if err != nil || len(data) > limit {
++		return ""
++	}
++	return string(data)
++}
++
++func linuxHeldPresence(ctx context.Context, key procKey) (linuxPresence, bool) {
++	var found linuxPresence
++	p, ok := linuxProcess(key.pid)
++	if !ok || p.key != key || p.comm != "antigravity" || p.tty == -1 || p.group <= 0 || p.group != p.foreground {
++		return found, false
++	}
++	base := "/proc/" + strconv.Itoa(key.pid)
++	exe, err := os.Readlink(base + "/exe")
++	if name := filepath.Base(exe); err != nil || (name != "agy" && name != "antigravity") {
++		return found, false
++	}
++	fds, err := os.Open(base + "/fd")
++	if err != nil {
++		return found, false
++	}
++	entries, err := fds.Readdirnames(4097)
++	fds.Close()
++	if err != nil || len(entries) > 4096 {
++		return found, false
++	}
++	for _, entry := range entries {
++		if ctx.Err() != nil {
++			return linuxPresence{}, false
++		}
++		fd := base + "/fd/" + entry
++		path, err := os.Readlink(fd)
++		if err != nil || !filepath.IsAbs(path) || filepath.Clean(path) != path {
++			continue
++		}
++		dir, name := filepath.Dir(path), filepath.Base(path)
++		root := filepath.Dir(dir)
++		if filepath.Base(dir) != "presence" || filepath.Base(root) != "antigravity-cli" || !uuidLock.MatchString(name) {
++			continue
++		}
++		var info unix.Stat_t
++		if unix.Stat(fd, &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFREG || info.Uid != uint32(os.Getuid()) {
++			continue
++		}
++		id := linuxFileID{info.Dev, info.Ino}
++		if !linuxFlockHeld(linuxFDInfo(base+"/fdinfo/"+entry), key.pid, id) {
++			continue // a live fd without its own exclusive lock is no evidence
++		}
++		if pinned, valid := linuxOwnedPath(path, false); !valid || pinned != id {
++			return linuxPresence{}, false
++		}
++		if _, valid := linuxOwnedPath(dir, true); !valid {
++			return linuxPresence{}, false
++		}
++		candidate := linuxPresence{p, root, strings.TrimSuffix(name, ".lock"), id}
++		if found.uuid != "" && candidate != found {
++			return linuxPresence{}, false
++		}
++		found = candidate
++	}
++	after, ok := linuxProcess(key.pid)
++	return found, ok && p == after && found.uuid != "" && ctx.Err() == nil
++}
+diff --git a/server/internal/agyname/proc_linux_amd64_test.go b/server/internal/agyname/proc_linux_amd64_test.go
+new file mode 100644
+index 000000000..9788b0234
+--- /dev/null
++++ b/server/internal/agyname/proc_linux_amd64_test.go
+@@ -0,0 +1,43 @@
++package agyname
++
++import (
++	"fmt"
++	"strings"
++	"testing"
++
++	"golang.org/x/sys/unix"
++)
++
++func TestParseLinuxProcess(t *testing.T) {
++	fields := " S 21 22 19 34820 22" + strings.Repeat(" 0", 13) + " 1234"
++	p, ok := parseLinuxProcess(42, "42 (agy)"+fields)
++	if !ok || p != (process{key: procKey{pid: 42, sec: 1234}, parent: 21, group: 22, foreground: 22, tty: 34820, comm: "antigravity"}) {
++		t.Fatalf("parse = %+v (%v)", p, ok)
++	}
++	if p, ok := parseLinuxProcess(42, "42 (not) agy)"+fields); !ok || p.comm != "not) agy" {
++		t.Fatalf("comm with spaces and closing parenthesis = %+v (%v)", p, ok)
++	}
++	if _, ok := parseLinuxProcess(42, "43 (agy)"+fields); ok {
++		t.Fatal("wrong PID accepted")
++	}
++}
++
++func TestLinuxFlockHeld(t *testing.T) {
++	file := linuxFileID{dev: unix.Mkdev(259, 17), ino: 1733097}
++	for _, tc := range []struct {
++		lock string
++		want bool
++	}{
++		{"FLOCK ADVISORY WRITE 42 103:11:1733097 0 EOF", true},
++		{"FLOCK ADVISORY READ 42 103:11:1733097 0 EOF", false},
++		{"POSIX ADVISORY WRITE 42 103:11:1733097 0 EOF", false},
++		{"FLOCK ADVISORY WRITE 43 103:11:1733097 0 EOF", false},
++		{"FLOCK ADVISORY WRITE 42 103:12:1733097 0 EOF", false},
++		{"FLOCK ADVISORY WRITE 42 103:11:1733098 0 EOF", false},
++		{"-> FLOCK ADVISORY WRITE 42 103:11:1733097 0 EOF", false},
++	} {
++		if got := linuxFlockHeld(fmt.Sprintf("pos:\t0\nlock:\t1: %s\n", tc.lock), 42, file); got != tc.want {
++			t.Errorf("%s: got %v, want %v", tc.lock, got, tc.want)
++		}
++	}
++}
 diff --git a/server/internal/nodeprobe/accepted-source-linux-amd64.json b/server/internal/nodeprobe/accepted-source-linux-amd64.json
 new file mode 100644
 index 000000000..f54451046
