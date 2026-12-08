@@ -47,7 +47,7 @@ function fakeStorage() {
 }
 
 /** Two hosts (A, B) listing R and S; close_session / create_agent are held for the test to answer. */
-async function rig({ closeTimeoutMs = 10_000 } = {}) {
+async function rig({ lifecycleTimeoutMs = 10_000 } = {}) {
   const held = [];
   const daemons = {};
   for (const h of ['A', 'B']) {
@@ -63,15 +63,19 @@ async function rig({ closeTimeoutMs = 10_000 } = {}) {
   }
   const outcomes = [];
   const errors = [];
+  const inputs = [];
+  const binaries = [];
   const dm = new DeviceManager({
     storage: fakeStorage(),
     autoLocal: false,
     wsFactory: (url) => new WebSocket(url.replace('device.invalid', '127.0.0.1')),
     backoff: { baseMs: 20, maxMs: 40, factor: 1, jitter: 0 },
     modelDebounceMs: 10,
-    closeTimeoutMs,
+    lifecycleTimeoutMs,
     onCloseOutcome: (o) => outcomes.push(o),
     onError: (e) => errors.push(e),
+    onInputResult: (e) => inputs.push(e),
+    onBinary: (e) => binaries.push(e),
   });
   const ids = {};
   for (const h of ['A', 'B']) {
@@ -82,7 +86,7 @@ async function rig({ closeTimeoutMs = 10_000 } = {}) {
   await waitFor(() => ['A', 'B'].every((h) => dm.agent(uid(h)) && dm.agent(uid(h, S))), 'both catalogs');
 
   const t = {
-    dm, ids, daemons, held, outcomes, errors, uid,
+    dm, ids, daemons, held, outcomes, errors, inputs, binaries, uid,
     closed: () => outcomes.filter((o) => o.outcome === 'closed'),
     /** Send one control frame on host h's live connection. */
     send(h, type, payload) { for (const c of daemons[h].hub.conns) c.send(type, payload); },
@@ -169,7 +173,15 @@ test('S02 U3: re-pairing a host carries its open pane subscriptions to the new c
 
     // The request written on the replaced connection failed closed, without pruning.
     assert.deepEqual(t.outcomes.map((o) => [o.reqId, o.outcome]), [[reqA, 'disconnected']]);
-    // A late event from the replaced client cannot reach the new connection's ledger.
+    // Late events of the replaced object reach nothing: its req ids restart in the successor.
+    const inputsBefore = t.inputs.length;
+    const binariesBefore = t.binaries.filter((b) => b.uid === t.uid('A')).length;
+    old.onInputResult(1, true, null);
+    old.onBinary({ kind: 2, ref: R, data: new Uint8Array([0x41]) });
+    old.onConnectionIssue('stale close of the replaced socket');
+    assert.equal(t.inputs.length, inputsBefore);
+    assert.equal(t.binaries.filter((b) => b.uid === t.uid('A')).length, binariesBefore);
+    assert.notEqual(t.dm.devices.find((d) => d.id === t.ids.A).lastError, 'stale close of the replaced socket');
     const reqNew = await t.close('A');
     old.onFrame('close_session_result', { req_id: reqNew, ok: true });
     t.removeR('A');
@@ -211,7 +223,7 @@ test('S02 U5: this host drops the ref first; the ok result arriving past 190 ms 
 });
 
 test('S02 U6: ok while still listed times out without closing; later removal cannot revive it', async () => {
-  const t = await rig({ closeTimeoutMs: 400 });
+  const t = await rig({ lifecycleTimeoutMs: 400 });
   try {
     const reqA = await t.close('A');
     t.ok('A', reqA);
@@ -340,6 +352,165 @@ test('S02 U14: full listings count only when they omit the ref from every worksp
   } finally { await t.teardown(); }
 });
 
+test('S02 U15: a regressed full snapshot cannot evict a ref a newer delta re-added', async () => {
+  const t = await rig();
+  try {
+    const reqA = await t.close('A');
+    // A list sent after the close whose reply comes back late and stale.
+    t.daemons.A.holdList = true;
+    t.daemons.A.sendDelta({ gap: true });
+    const list = await waitFor(() => t.held.find((x) => x.host === 'A' && x.type === 'list'), 'held list');
+    t.daemons.A.holdList = false;
+    assert.ok(list.payload.req_id > reqA, 'requested after the close');
+    t.removeR('A');                                   // seq n+1
+    await waitFor(() => !t.dm.agent(t.uid('A')), 'removed');
+    const staleSeq = list.conn.seq;
+    t.readdR('A');                                    // seq n+2
+    await waitFor(() => t.dm.agent(t.uid('A')), 're-added');
+    t.ok('A', reqA);
+    await settle(150);
+    list.conn.send('listing', { req_id: list.payload.req_id, seq: staleSeq, workspaces: catalog([S]) });
+    await settle(250);
+    assert.deepEqual(t.outcomes, [], 'stale snapshot is not evidence');
+    assert.ok(t.dm.agent(t.uid('A')), 'and does not rewrite the model either');
+
+    t.removeR('A');                                   // a fresh removal still completes it
+    await waitFor(() => t.closed().length === 1, 'fresh removal');
+  } finally { await t.teardown(); }
+});
+
+test('S02 U16: a pre-close list folded into a post-close scan cannot confirm; ok asks once for a fresh catalog', async () => {
+  const t = await rig();
+  try {
+    t.daemons.A.holdList = true;
+    t.daemons.A.sendDelta({ gap: true });
+    const list = await waitFor(() => t.held.find((x) => x.host === 'A' && x.type === 'list'), 'held list');
+    t.daemons.A.holdList = false;
+    const reqA = await t.close('A');
+    assert.ok(list.payload.req_id < reqA, 'requested before the close');
+    t.daemons.A.hub.workspaces = catalog([S]);         // the host has closed R; no delta follows
+    list.conn.send('listing', { req_id: list.payload.req_id, seq: ++list.conn.seq, workspaces: catalog([S]) });
+    await waitFor(() => !t.dm.agent(t.uid('A')), 'model follows the listing');
+    await settle(150);
+    assert.deepEqual(t.outcomes, [], 'pre-close request cannot prove removal');
+    const lists = t.daemons.A.count('list');
+    t.ok('A', reqA);
+    await waitFor(() => t.closed().length === 1, 'fresh post-close catalog confirms');
+    assert.equal(t.daemons.A.count('list'), lists + 1, 'exactly one bounded re-list');
+  } finally { await t.teardown(); }
+});
+
+test('S02 U16b: any accepted listing that still shows the ref vetoes an earlier removal, whatever it answered', async () => {
+  const t = await rig();
+  try {
+    t.daemons.A.holdList = true;
+    t.daemons.A.sendDelta({ gap: true });
+    const list = await waitFor(() => t.held.find((x) => x.host === 'A' && x.type === 'list'), 'held list');
+    t.daemons.A.holdList = false;
+    const reqA = await t.close('A');
+    t.removeR('A');
+    await waitFor(() => !t.dm.agent(t.uid('A')), 'removed');
+    list.conn.send('listing', { req_id: list.payload.req_id, seq: ++list.conn.seq, workspaces: catalog([R, S]) });
+    await waitFor(() => t.dm.agent(t.uid('A')), 'listed again');
+    t.ok('A', reqA);
+    await settle(250);
+    assert.deepEqual(t.outcomes, [], 'R is currently listed');
+    t.removeR('A');
+    await waitFor(() => t.closed().length === 1, 'later removal completes it');
+  } finally { await t.teardown(); }
+});
+
+test('S02 U17: a retired socket of the same Client cannot touch the successor connection', async () => {
+  const t = await rig();
+  try {
+    const client = t.dm._clients.get(t.ids.A);
+    const oldWs = client.ws;
+    const oldOnMessage = oldWs.onmessage;
+    t.daemons.A.dropAll();
+    await waitFor(() => client.ws && client.ws !== oldWs && t.dm.isReady(t.ids.A), 'automatic reconnect');
+    await waitFor(() => t.dm.agent(t.uid('A')), 'fresh catalog');
+    assert.equal(t.dm._clients.get(t.ids.A), client, 'same Client object, new socket');
+    const reqA = await t.close('A');
+    t.ok('A', reqA);
+    await settle(150);
+    const retired = { v: 1, type: 'list_delta', payload: { seq: client.lastSeq + 1, added_sessions: [], removed_refs: [R], changed_sessions: [], changed_workspaces: [] } };
+    oldOnMessage({ data: JSON.stringify(retired) });
+    await settle(250);
+    assert.deepEqual(t.closed(), [], 'the retired socket supplies neither half');
+    assert.ok(t.dm.agent(t.uid('A')), 'nor rewrites the catalog');
+    t.removeR('A');
+    await waitFor(() => t.closed().length === 1, 'the current socket still completes it');
+  } finally { await t.teardown(); }
+});
+
+test('S02 U18: an unrelated same-host unsupported_type after ok does not abort a close awaiting its directory', async () => {
+  const t = await rig();
+  try {
+    const reqA = await t.close('A');
+    t.ok('A', reqA);
+    await settle(150);
+    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: scroll_wheel' });
+    await waitFor(() => t.errors.some((e) => e.deviceId === t.ids.A), 'surfaced as an ordinary error');
+    await settle(100);
+    assert.deepEqual(t.outcomes, []);
+    t.removeR('A');
+    await waitFor(() => t.closed().length === 1, 'still completes');
+  } finally { await t.teardown(); }
+});
+
+test('S02 U19: a refused or expired create no longer makes the next sole close ambiguous', async () => {
+  const t = await rig({ lifecycleTimeoutMs: 400 });
+  try {
+    const probe = (name) => t.dm.createAgent({ deviceId: t.ids.A, workspace: '/proj/s02', anchorRef: S, provider: 'pi', name });
+    // Refused by an unnumbered unsupported_type while it is the host's only request.
+    const refused = probe('refused');
+    await waitFor(() => t.held.some((x) => x.type === 'create_agent' && x.payload.req_id === refused.reqId), 'create sent');
+    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: create_agent' });
+    await waitFor(() => t.errors.some((e) => e.deviceId === t.ids.A), 'create refusal surfaced');
+    const req1 = await t.close('A');
+    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: close_session' });
+    await waitFor(() => t.outcomes.length === 1, 'sole close answered');
+    assert.deepEqual([t.outcomes[0].reqId, t.outcomes[0].outcome], [req1, 'unsupported']);
+
+    // Expired: no result within the deadline.
+    const expired = probe('expired');
+    await waitFor(() => t.held.some((x) => x.type === 'create_agent' && x.payload.req_id === expired.reqId), 'create sent');
+    await settle(500);
+    const req2 = await t.close('A');
+    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: close_session' });
+    await waitFor(() => t.outcomes.length === 2, 'sole close answered again');
+    assert.deepEqual([t.outcomes[1].reqId, t.outcomes[1].outcome], [req2, 'unsupported']);
+    assert.ok(t.dm.agent(t.uid('A')), 'never hidden');
+  } finally { await t.teardown(); }
+});
+
+test('S02 U20: unlisted owned panes keep title and focus; unowned or closed sessions are not retained', async () => {
+  const { projectLayoutAgents, focusedAgent } = await import('../src/lib/layoutAgents.js');
+  const agent = (uid, title) => ({ key: uid, uid, title, deviceName: 'A', state: 'idle', status: 'idle' });
+  const live1 = new Map([['A::r', agent('A::r', 'pi leader')], ['A::x', agent('A::x', 'never opened')]]);
+  let { byKey, known } = projectLayoutAgents(live1, ['A::r'], new Map());
+  assert.deepEqual([...known.keys()], ['A::r'], 'only owned sessions are remembered');
+
+  // r leaves the listing (filter, gap, reconnect) while its pane stays.
+  ({ byKey, known } = projectLayoutAgents(new Map(), ['A::r'], known));
+  assert.equal(byKey.get('A::r').title, 'pi leader', 'Tab title is not the raw uid');
+  assert.equal(byKey.get('A::r').status, 'unknown');
+  ({ byKey, known } = projectLayoutAgents(new Map(), ['A::r'], known));
+  assert.equal(byKey.get('A::r').title, 'pi leader', 'still retained on later renders');
+  assert.equal(focusedAgent('A::r', byKey, [agent('A::n', 'neighbour')]).key, 'A::r', 'focus stays on the active pane');
+  assert.equal(focusedAgent('A::cold', byKey, [agent('A::n', 'neighbour')]).key, 'A::cold', 'even with no metadata at all');
+
+  // Churn of sessions never owned leaves nothing behind.
+  for (let i = 0; i < 50; i++) ({ known } = projectLayoutAgents(new Map([[`A::c${i}`, agent(`A::c${i}`, 'c')]]), ['A::r'], known));
+  assert.deepEqual([...known.keys()], ['A::r']);
+
+  // After a confirmed close the uid is no longer owned: a stale model render cannot reinsert it.
+  ({ known } = projectLayoutAgents(new Map([['A::r', agent('A::r', 'pi leader')]]), [], known));
+  assert.equal(known.size, 0);
+  ({ byKey } = projectLayoutAgents(new Map(), ['A::r'], known));
+  assert.equal(byKey.has('A::r'), false, 'reopened later without a listing: no stale metadata');
+});
+
 /* ——— workspace edits ——— */
 
 const leaf = (uid) => ({ kind: 'leaf', uid });
@@ -397,7 +568,8 @@ test('S02 U12: App edits the workspace only on a confirmed close and keeps unlis
   const ghost = app.slice(app.indexOf('const ghostTimers'), app.indexOf('const matchSelected'));
   assert.doesNotMatch(ghost, /setWorkspace|removeSessionFromWorkspace|shims\.current\.delete/, 'a row leaving the list never edits the layout');
   assert.doesNotMatch(app, /dismissedUids|已从工作台移出|awaitingListing/);
-  assert.match(app, /const activeAgent = activeKey \? \(layoutAgentByKey\.get\(activeKey\) \|\| \{ key: activeKey \}\)/, 'focus never moves to a neighbour pane');
+  assert.match(app, /const activeAgent = focusedAgent\(activeKey, layoutAgentByKey, panes\)/, 'focus never moves to a neighbour pane');
+  assert.match(app, /projectLayoutAgents\(agentByKey, openKeys, knownLayoutAgentsRef\.current\)/, 'metadata kept only for owned panes');
   assert.match(app, /agentsByUid=\{layoutAgentByKey\}/);
   assert.match(app, /agentByKey=\{layoutAgentByKey\}/);
 });

@@ -100,7 +100,7 @@ test('close_session unsupported_type ends the request at once but neither remove
   const devicesJs = await readFile(new URL('../src/core/devices.js', import.meta.url), 'utf8');
 
   // The host's own rejection settles its single outstanding close immediately (no 10 s hang).
-  assert.match(devicesJs, /isUnsupported\(payload\.code, payload\.reason\) && closes\.length === 1 && !creating/);
+  assert.match(devicesJs, /isUnsupported\(payload\.code, payload\.reason\) && closes\.length \+ creates\.length === 1/);
   assert.match(appJsx, /unsupported: '远端不支持关闭 Agent；本地工作区保持不变'/);
   // 1. Not removed: the workspace is edited only for a confirmed close.
   assert.match(appJsx, /if \(outcome === 'closed'\) \{\s*setWorkspace\(\(prev\) => removeSessionFromWorkspace\(prev, uid\)\)/);

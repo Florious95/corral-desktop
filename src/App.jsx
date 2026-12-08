@@ -59,6 +59,7 @@ import {
   removeNode,
 } from './lib/workspaceLayout.js';
 import { TabDragController } from './lib/tabDrag.js';
+import { projectLayoutAgents, focusedAgent } from './lib/layoutAgents.js';
 import { getAgentFavKey, isAgentFav, toggleAgentFav } from './lib/favorites.js';
 import { isSameSpaceKey } from './lib/wslPath.js';
 import { nativeCapabilities } from './core/nativeCapabilities.js';
@@ -491,17 +492,11 @@ export default function App({ seedDevices } = {}) {
   ], [allAgents, ghosts, agentByKey, matchSelected]);
 
   const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
-  // A saved pane whose session is momentarily unlisted keeps its last-known
-  // identity: no raw uid as title, and focus does not jump to a neighbour.
-  const lastKnownAgentsRef = useRef(new Map());
-  for (const a of allAgents) lastKnownAgentsRef.current.set(a.key, a);
+  const knownLayoutAgentsRef = useRef(new Map());
   const layoutAgentByKey = useMemo(() => {
-    const m = new Map(agentByKey);
-    for (const uid of openKeys) {
-      const last = !m.has(uid) && lastKnownAgentsRef.current.get(uid);
-      if (last) m.set(uid, { ...last, state: 'unknown', status: 'unknown' });
-    }
-    return m;
+    const { byKey, known } = projectLayoutAgents(agentByKey, openKeys, knownLayoutAgentsRef.current);
+    knownLayoutAgentsRef.current = known;
+    return byKey;
   }, [agentByKey, openKeys]);
 
   const panes = useMemo(
@@ -509,7 +504,7 @@ export default function App({ seedDevices } = {}) {
     [visibleLeaves, layoutAgentByKey],
   );
 
-  const activeAgent = activeKey ? (layoutAgentByKey.get(activeKey) || { key: activeKey }) : (panes[0] || null);
+  const activeAgent = focusedAgent(activeKey, layoutAgentByKey, panes);
 
   /* ——— 设备派生 ——— */
   const popoverDevices = useMemo(() => devices.map((d) => ({
@@ -719,7 +714,6 @@ export default function App({ seedDevices } = {}) {
       setWorkspace((prev) => removeSessionFromWorkspace(prev, uid));
       shims.current.delete(uid);
       pendingPasteRef.current.delete(uid);
-      lastKnownAgentsRef.current.delete(uid);
     }
     setToastMsg({
       closed: 'Agent 已关闭',

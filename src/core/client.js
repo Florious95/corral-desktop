@@ -39,6 +39,31 @@ export class Client extends CoreClient {
     }
     this.level2Workspace = null;
     this.presenceByRef = new Map();
+    // Core reuses this object across reconnects and installs fresh handlers on
+    // each socket. Only the socket currently installed may drive state, frames,
+    // acks or close handling; a retired socket's late callbacks are dropped.
+    const attemptConnect = this.attemptConnect;
+    this.attemptConnect = () => {
+      attemptConnect.call(this);
+      const ws = this.ws;
+      if (!ws) return;
+      this.catalogSeq = null; // the server numbers each connection's catalog afresh
+      for (const name of ['onopen', 'onmessage', 'onclose']) {
+        const handler = ws[name];
+        ws[name] = (ev) => { if (this.ws === ws) handler(ev); };
+      }
+    };
+    // Core accepts any full listing and rewinds its seq. A listing older than a
+    // delta this socket already applied is a stale snapshot (it would drop a
+    // re-added ref or revive a removed one), so it is ignored. A resync after a
+    // skipped (unapplied) delta still carries a seq >= the applied one.
+    this.catalogSeq = null;
+    const handleFrame = this.handleFrame;
+    this.handleFrame = (type, payload) => {
+      if (type === 'listing' && this.catalogSeq !== null && Number.isInteger(payload?.seq) && payload.seq < this.catalogSeq) return;
+      handleFrame.call(this, type, payload);
+      if (type === 'listing' || type === 'list_delta') this.catalogSeq = this.lastSeq;
+    };
     const handleClose = this.handleClose;
     this.handleClose = (event) => {
       const activeRefs = new Set([...this.activeSubscriptions.keys(), ...this.presenceByRef.keys()]);
