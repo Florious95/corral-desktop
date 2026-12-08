@@ -1014,7 +1014,7 @@ export default function App({ seedDevices } = {}) {
   useEffect(() => {
     if (nativeCapabilities.platform !== 'windows') return undefined;
     const handleNewAgentKey = (e) => {
-      const el = document.activeElement;
+      const el = e.target || document.activeElement;
       const editing = !!el && !el.classList?.contains('xterm-helper-textarea')
         && Boolean(el.matches?.('input, textarea, select') || el.isContentEditable);
       const modal = Boolean(el?.closest?.('[role="dialog"]') || document.querySelector('[aria-modal="true"]'));
@@ -1100,10 +1100,12 @@ export default function App({ seedDevices } = {}) {
   }, [dm]);
 
   /* ——— 原生输入：xterm onData → 该列 uid ——— */
+  // H2: input goes only to a session its own ready host currently lists; a missing or
+  // offline leaf sends nothing (never retargeted), even while its socket is up.
   const uidReady = useCallback((uid) => {
     const i = String(uid).indexOf('::');
     const deviceId = i === -1 ? uid : uid.slice(0, i);
-    return dm.isReady(deviceId);
+    return dm.isReady(deviceId) && liveUidsRef.current.has(uid);
   }, [dm]);
 
   const handlePaneText = useCallback((uid, text) => {

@@ -81,7 +81,7 @@ export default function SplitPanes({
   }, [signalDivider]);
 
   useLayoutEffect(() => {
-    if (divider.phase === 'settled' || divider.phase === 'cancel') {
+    if (divider.phase) {
       stageRef.current?.dispatchEvent(new CustomEvent('terminal:divider', { detail: { phase: divider.phase } }));
     }
   }, [divider]);
@@ -431,7 +431,6 @@ export default function SplitPanes({
       data-stage="terminal-stage"
       data-platform={nativeCapabilities.platform}
       data-multi-pane={visibleUids.length > 1 ? 'true' : undefined}
-      data-divider-phase={divider.phase === 'preview' ? 'preview' : undefined}
     >
       {isEmpty && (
         <div className="splitpanes-empty">

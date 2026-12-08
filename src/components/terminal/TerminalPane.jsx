@@ -188,6 +188,8 @@ export default function TerminalPane({
     }
 
     let isManualReflowing = false;
+    // D1: 'preview' while a stage divider is held (signalled by SplitPanes).
+    let dividerPhase = null;
     let view;
     const sendIfNeeded = (act, reason, { force = false } = {}) => {
       const fit = view?.lastFit || {};
@@ -213,29 +215,26 @@ export default function TerminalPane({
         });
         return;
       }
-      // An already subscribed grid changes on the wire only once settled (D1/W4):
-      // never while a divider is held, never to the same grid.
+      const subscribeKey = `${target}:${act.rows}x${act.cols}`;
+      // An already subscribed stream changes grid with one settled `resize` (D1/W4):
+      // never while a divider is held, never to the same grid, no re-subscribe.
       const ready = clientRef.current?.isReady === true;
-      if (!force && gate.sent && ready && !settledWorkspaceResize({
-        phase: host.closest?.('.terminal-stage')?.getAttribute('data-divider-phase') === 'preview' ? 'preview' : 'settled',
-        ready,
-        subscribed: true,
-        desktopOwns: currentMode === PRESENCE_MODE.TAKEOVER,
-        lastSent: gate.sent,
-        next: { rows: act.rows, cols: act.cols },
-      })) {
-        geomTrace('subscribe', {
-          ref: target,
-          rows: act.rows,
-          cols: act.cols,
-          reason,
-          ok: false,
-          skipped: 'not_settled',
-          ...bookOf(target),
+      if (!force && gate.sent && ready) {
+        const next = settledWorkspaceResize({
+          phase: dividerPhase === 'preview' ? 'preview' : 'settled',
+          ready,
+          subscribed: true,
+          desktopOwns: currentMode === PRESENCE_MODE.TAKEOVER,
+          lastSent: gate.sent,
+          next: { rows: act.rows, cols: act.cols },
         });
+        // The host reflows a changed grid and answers with a fresh snapshot (sameWidth C).
+        if (next && clientRef.current?.resize(target, next.rows, next.cols, reason) !== false) {
+          lastSubscribe = subscribeKey;
+          gate.noteSent(next.rows, next.cols);
+        }
         return;
       }
-      const subscribeKey = `${target}:${act.rows}x${act.cols}`;
       if (!force && lastSubscribe === subscribeKey) {
         geomTrace('subscribe', {
           ref: target,
@@ -476,12 +475,11 @@ export default function TerminalPane({
       pendingFocusRef.current = false;
     }
 
-    const dividerHeld = () => host.closest('.terminal-stage')?.getAttribute('data-divider-phase') === 'preview';
     const ro = new ResizeObserver(() => {
       // 1. 若窗格处于后台隐藏态，直接忽略，避免切 Tab 时触发虚假重排
       if (host.closest('.is-hidden')) return;
       // A held divider only previews: the grid stays until release (D1).
-      if (dividerHeld()) return;
+      if (dividerPhase === 'preview') return;
 
       // 2. 真实物理尺寸防抖守卫：只有当物理宽高发生真实改变（>= 2px）时才允许触发 fit
       const curW = host.clientWidth;
@@ -523,11 +521,13 @@ export default function TerminalPane({
     const stage = host.closest('.terminal-stage');
     stage?.addEventListener('terminal:layout-settled', handleLayoutSettled);
 
-    // Divider released/cancelled: measure the committed layout once; a changed
-    // grid (including one held back during the preview) goes out exactly once.
+    // Divider held → preview only. Released: measure the committed layout once; a
+    // changed grid (including one held back during the preview) goes out exactly once.
+    // Cancelled: nothing is measured or sent; the restored layout is the old one.
     const handleDivider = (ev) => {
       const phase = ev?.detail?.phase;
-      if ((phase !== 'settled' && phase !== 'cancel') || host.closest('.is-hidden')) return;
+      dividerPhase = phase === 'preview' ? 'preview' : null;
+      if (phase !== 'settled' || host.closest('.is-hidden')) return;
       const curW = host.clientWidth;
       const curH = host.clientHeight;
       if (curW > 0 && curH > 0
