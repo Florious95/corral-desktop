@@ -19,7 +19,7 @@ const NODEPROBE_RESOURCE: &str = "resources/nodeprobe-linux-amd64";
 const NODEPROBE_SHA256: &str = "feaf2583e10fdd19cdd0ac7eb6d8668721b862648fdc4072f87dba640ce79a7d";
 const AGENTMIRRORD_NAME: &str = "agentmirrord";
 // Bump the resource revision even for same-semver runtime-only upgrades.
-const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-eb28663d-v1");
+const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-eb28663d-v2");
 #[cfg(windows)]
 const SERVICE_READY_PORT: u16 = 9900;
 #[cfg(any(windows, test))]
