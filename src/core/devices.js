@@ -25,6 +25,17 @@ const MODEL_DEBOUNCE_MS = 100;
 const LIFECYCLE_TIMEOUT_MS = 10000;
 const isUnsupported = (code, reason) => code === 'unsupported_type' || code === 'unknown frame type'
   || /unsupported_type|unknown frame type/.test(String(reason || ''));
+/**
+ * Go Core answers an unknown frame with a bare error{code:unsupported_type,
+ * reason:'unknown frame type'}: no req_id, no frame type. Only a reason that
+ * names nothing else (or names close_session) can even hint at a close.
+ */
+const isGenericUnsupported = (reason) => {
+  const text = String(reason || '').trim().toLowerCase();
+  return text === '' || text === 'unknown frame type' || text === 'unsupported_type' || /(^|\W)close_session(\W|$)/.test(text);
+};
+/** Error code DeviceManager uses for a qualified, nonterminal close warning. */
+export const CLOSE_MAYBE_UNSUPPORTED = 'close_maybe_unsupported';
 
 /** Client-side workspace aggregate (§0.2): the server no longer computes it. */
 const VALID_STATUSES = new Set(['working', 'idle']);
@@ -915,7 +926,9 @@ export class DeviceManager {
         return;
       case 'close_session_result': {
         const close = this._closes.get(`${deviceId}::${payload.req_id}`);
-        if (!close) return; // stale, duplicate, or another request's number
+        // Stale, another request's number, or a repeat/contradiction after ok: the
+        // accepted close now waits only for its catalog.
+        if (!close || close.ok) return;
         if (payload.ok !== true) {
           this._settleClose(close, isUnsupported(payload.code, payload.reason) ? 'unsupported' : 'failed', payload.reason || null);
         } else {
@@ -949,19 +962,17 @@ export class DeviceManager {
         return;
       }
       case 'error': {
-        // An unnumbered rejection answers a lifecycle request only when it is this
-        // host's single request still awaiting its typed result (another host never
-        // counts; a close already answered ok cannot be refused any more).
+        // An unnumbered error never settles, clears or times anything: it cannot
+        // be told apart from, say, a scroll_wheel refusal. A bare generic one on
+        // the host whose single lifecycle request is a close still awaiting its
+        // typed result is surfaced as a qualified warning; the close stays pending.
         const closes = [...this._closes.values()].filter((c) => c.deviceId === deviceId && !c.ok);
-        const creates = [...this._creates.keys()].filter((key) => key.startsWith(`${deviceId}::`));
-        if (isUnsupported(payload.code, payload.reason) && closes.length + creates.length === 1) {
-          if (closes.length === 1) {
-            this._settleClose(closes[0], 'unsupported', payload.reason || payload.code);
-            return;
-          }
-          this._retireCreate(creates[0]);
-        }
-        this.onError({ deviceId, code: payload.code, message: payload.reason || payload.code });
+        const creating = [...this._creates.keys()].some((key) => key.startsWith(`${deviceId}::`));
+        const hint = isUnsupported(payload.code, payload.reason) && isGenericUnsupported(payload.reason)
+          && closes.length === 1 && !creating;
+        this.onError(hint
+          ? { deviceId, code: CLOSE_MAYBE_UNSUPPORTED, message: payload.reason || payload.code, uid: closes[0].uid, reqId: closes[0].reqId }
+          : { deviceId, code: payload.code, message: payload.reason || payload.code });
         return;
       }
       default:

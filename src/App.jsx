@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { DeviceManager } from './core/devices.js';
+import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED } from './core/devices.js';
 import { isLocalUrl } from './core/local.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
@@ -700,7 +700,9 @@ export default function App({ seedDevices } = {}) {
   }, [dm, newAgentTarget, activeKey]);
 
   onErrorRef.current = ({ code, message }) => {
-    setToastMsg(code === 'auth' ? message : `${code}：${message}`);
+    setToastMsg(code === 'auth' ? message
+      : code === CLOSE_MAYBE_UNSUPPORTED ? '远端可能不支持关闭 Agent；本地工作区保持不变，关闭状态待核'
+        : `${code}：${message}`);
   };
 
   // DeviceManager reports each close once. Only 'closed' (this request's ok

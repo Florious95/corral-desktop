@@ -14,6 +14,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { DeviceManager } from '../src/core/devices.js';
+
+const CLOSE_MAYBE_UNSUPPORTED = 'close_maybe_unsupported';
 import { startMockDaemon } from '../scripts/mock-daemon.mjs';
 import {
   createMultiWorkspace,
@@ -283,27 +285,37 @@ test('S02 U9: losing the originating connection fails the close; the next connec
   } finally { await t.teardown(); }
 });
 
-test('S02 U10: unsupported_type answers only its own host\'s single outstanding close', async () => {
+test('S02 U10: only a typed unsupported result ends a close; an unnumbered error is at most a warning', async () => {
   const t = await rig();
   try {
+    const warned = (reqId) => t.errors.some((e) => e.deviceId === t.ids.A && e.code === CLOSE_MAYBE_UNSUPPORTED && e.reqId === reqId);
     const reqA = await t.close('A');
-    t.send('B', 'error', { code: 'unsupported_type', reason: 'unknown frame type: scroll_wheel' });
-    await waitFor(() => t.errors.some((e) => e.deviceId === t.ids.B), 'B error surfaced as B error');
+    t.send('B', 'error', { code: 'unsupported_type', reason: 'unknown frame type' });
+    await waitFor(() => t.errors.some((e) => e.deviceId === t.ids.B && e.code === 'unsupported_type'), 'B error stays B diagnostic');
     await settle(100);
-    assert.deepEqual(t.outcomes, [], "B's rejection does not touch A's close");
+    assert.deepEqual(t.outcomes, [], "B's error does not touch A's close");
+    assert.equal(warned(reqA), false);
 
-    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: close_session' });
-    await waitFor(() => t.outcomes.length === 1, 'A unsupported');
+    // Bare generic error while this close is A's only request awaiting a typed result.
+    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type' });
+    await waitFor(() => warned(reqA), 'qualified warning');
+    await settle(100);
+    assert.deepEqual(t.outcomes, [], 'the close stays pending');
+
+    t.send('A', 'close_session_result', { req_id: reqA, ok: false, reason: 'unsupported_type' });
+    await waitFor(() => t.outcomes.length === 1, 'typed refusal');
     assert.deepEqual([t.outcomes[0].reqId, t.outcomes[0].outcome], [reqA, 'unsupported']);
     assert.ok(t.dm.agent(t.uid('A')), 'the live session stays listed (not hidden)');
-    assert.equal(t.errors.filter((e) => e.deviceId === t.ids.A).length, 0, 'consumed by the close');
 
-    // Ambiguous: a create is also outstanding on A → the error answers neither.
+    // A create also awaits its typed result on A: the bare error is only a diagnostic.
     const create = t.dm.createAgent({ deviceId: t.ids.A, workspace: '/proj/s02', anchorRef: S, provider: 'pi', name: 'probe' });
     await waitFor(() => t.held.some((x) => x.type === 'create_agent' && x.payload.req_id === create.reqId), 'create on the wire');
     const reqA2 = await t.close('A');
+    const before = t.errors.length;
     t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type' });
-    await waitFor(() => t.errors.some((e) => e.deviceId === t.ids.A), 'ambiguous error stays an error');
+    await waitFor(() => t.errors.length > before, 'diagnostic');
+    assert.equal(t.errors.at(-1).code, 'unsupported_type');
+    assert.equal(warned(reqA2), false);
     await settle(100);
     assert.equal(t.outcomes.length, 1, `close ${reqA2} still pending`);
   } finally { await t.teardown(); }
@@ -458,29 +470,109 @@ test('S02 U18: an unrelated same-host unsupported_type after ok does not abort a
   } finally { await t.teardown(); }
 });
 
-test('S02 U19: a refused or expired create no longer makes the next sole close ambiguous', async () => {
-  const t = await rig({ lifecycleTimeoutMs: 400 });
+test('S02 U19: pending creates retire on typed refusal, deadline or disconnect, never on an unnumbered error', async () => {
+  const t = await rig({ lifecycleTimeoutMs: 800 });
   try {
-    const probe = (name) => t.dm.createAgent({ deviceId: t.ids.A, workspace: '/proj/s02', anchorRef: S, provider: 'pi', name });
-    // Refused by an unnumbered unsupported_type while it is the host's only request.
-    const refused = probe('refused');
-    await waitFor(() => t.held.some((x) => x.type === 'create_agent' && x.payload.req_id === refused.reqId), 'create sent');
-    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: create_agent' });
-    await waitFor(() => t.errors.some((e) => e.deviceId === t.ids.A), 'create refusal surfaced');
-    const req1 = await t.close('A');
-    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: close_session' });
-    await waitFor(() => t.outcomes.length === 1, 'sole close answered');
-    assert.deepEqual([t.outcomes[0].reqId, t.outcomes[0].outcome], [req1, 'unsupported']);
+    const probe = async (name) => {
+      const c = t.dm.createAgent({ deviceId: t.ids.A, workspace: '/proj/s02', anchorRef: S, provider: 'pi', name });
+      await waitFor(() => t.held.some((x) => x.type === 'create_agent' && x.payload.req_id === c.reqId), 'create sent');
+      return c;
+    };
+    const bare = async () => {
+      const n = t.errors.length;
+      t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type' });
+      await waitFor(() => t.errors.length > n, 'error surfaced');
+      return t.errors.at(-1);
+    };
 
-    // Expired: no result within the deadline.
-    const expired = probe('expired');
-    await waitFor(() => t.held.some((x) => x.type === 'create_agent' && x.payload.req_id === expired.reqId), 'create sent');
-    await settle(500);
-    const req2 = await t.close('A');
-    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: close_session' });
-    await waitFor(() => t.outcomes.length === 2, 'sole close answered again');
-    assert.deepEqual([t.outcomes[1].reqId, t.outcomes[1].outcome], [req2, 'unsupported']);
+    // An unnumbered error does not retire the create: the next close stays ambiguous.
+    const c1 = await probe('c1');
+    assert.equal((await bare()).code, 'unsupported_type');
+    const r1 = await t.close('A');
+    assert.equal((await bare()).code, 'unsupported_type', 'create still pending: diagnostic only');
+    // Its typed refusal retires it: now the bare error qualifies as a warning for r1.
+    t.send('A', 'create_agent_result', { req_id: c1.reqId, ok: false, reason: 'provider_unavailable' });
+    await settle(50);
+    assert.deepEqual([(await bare()).code, t.errors.at(-1).reqId], [CLOSE_MAYBE_UNSUPPORTED, r1]);
+    await waitFor(() => t.outcomes.length === 1, 'r1 expires');
+    assert.deepEqual([t.outcomes[0].reqId, t.outcomes[0].outcome], [r1, 'timeout'], 'never settled by the warning');
+
+    // Deadline: a create with no answer within the deadline stops blocking.
+    await probe('c2');
+    await settle(900);
+    const r2 = await t.close('A');
+    assert.deepEqual([(await bare()).code, t.errors.at(-1).reqId], [CLOSE_MAYBE_UNSUPPORTED, r2]);
+
+    // Disconnect: creates written on the lost connection retire with it.
+    await probe('c3');
+    t.daemons.A.dropAll();
+    await waitFor(() => t.outcomes.some((o) => o.reqId === r2 && o.outcome === 'disconnected'), 'r2 fails closed');
+    await waitFor(() => t.dm.isReady(t.ids.A) && t.dm.agent(t.uid('A')), 'reconnected');
+    const r3 = await t.close('A');
+    assert.deepEqual([(await bare()).code, t.errors.at(-1).reqId], [CLOSE_MAYBE_UNSUPPORTED, r3]);
     assert.ok(t.dm.agent(t.uid('A')), 'never hidden');
+  } finally { await t.teardown(); }
+});
+
+test('S02 U21: unsupported errors racing ahead of ok (scroll_wheel or bare) leave the close to finish', async () => {
+  const t = await rig();
+  try {
+    const reqA = await t.close('A');
+    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type: scroll_wheel' });
+    await waitFor(() => t.errors.some((e) => e.deviceId === t.ids.A && e.code === 'unsupported_type'), 'specific reason: diagnostic');
+    t.send('A', 'error', { code: 'unsupported_type', reason: 'unknown frame type' });
+    await waitFor(() => t.errors.some((e) => e.code === CLOSE_MAYBE_UNSUPPORTED && e.reqId === reqA), 'bare: qualified warning');
+    await settle(100);
+    assert.deepEqual(t.outcomes, []);
+    t.ok('A', reqA);
+    t.removeR('A');
+    await waitFor(() => t.closed().length === 1, 'genuine ok + removal still closes');
+    assert.equal(t.outcomes.length, 1);
+  } finally { await t.teardown(); }
+});
+
+test('S02 U22: after ok, a repeated or contradictory typed result is ignored and the catalog finishes it', async () => {
+  const t = await rig();
+  try {
+    const reqA = await t.close('A');
+    t.ok('A', reqA);
+    await settle(100);
+    t.send('A', 'close_session_result', { req_id: reqA, ok: false, reason: 'target_not_found' });
+    t.send('A', 'close_session_result', { req_id: reqA, ok: false, reason: 'unsupported_type' });
+    t.ok('A', reqA);
+    await settle(200);
+    assert.deepEqual(t.outcomes, []);
+    t.removeR('A');
+    await waitFor(() => t.closed().length === 1, 'closed');
+    await settle(100);
+    assert.equal(t.outcomes.length, 1);
+  } finally { await t.teardown(); }
+});
+
+test('S02 U23: an automatic reconnect judges catalog order by the new socket only', async () => {
+  const t = await rig();
+  try {
+    const client = t.dm._clients.get(t.ids.A);
+    for (let i = 0; i < 9; i++) t.daemons.A.sendDelta({});
+    await waitFor(() => client.lastSeq === 10, 'old socket at seq 10');
+    t.daemons.A.holdList = true;
+    t.daemons.A.dropAll();
+    const lists = (conn) => t.held.filter((x) => x.type === 'list' && x.conn === conn);
+    const fresh = await waitFor(() => {
+      const conn = [...t.daemons.A.hub.conns][0];
+      return conn && lists(conn).length === 1 ? conn : null;
+    }, 'new socket asks for its first listing');
+    assert.equal(t.dm._clients.get(t.ids.A), client, 'same Client, new socket');
+    // A delta numbered by the new socket arrives before that first listing.
+    fresh.send('list_delta', { seq: 2, added_sessions: [], removed_refs: [R], changed_sessions: [], changed_workspaces: [] });
+    await waitFor(() => lists(fresh).length === 2, 'early delta left unapplied: resync requested');
+    assert.ok(t.dm.agent(t.uid('A')), 'the unapplied delta removed nothing');
+    t.daemons.A.holdList = false;
+    const N = '/tmp/tmux-1000/default\x1f%9';
+    fresh.send('listing', { req_id: lists(fresh)[1].payload.req_id, seq: 2, workspaces: catalog([S, N]) });
+    await waitFor(() => t.dm.agent(t.uid('A', N)), 'restored catalog applied');
+    assert.equal(t.dm.agent(t.uid('A')), undefined);
+    assert.equal(client.lastSeq, 2);
   } finally { await t.teardown(); }
 });
 

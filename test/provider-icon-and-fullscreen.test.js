@@ -95,13 +95,16 @@ test('DEFAULT_LAUNCHERS and NewAgentDialog provide full provider selection fallb
   assert.match(dialogJsx, /DEFAULT_LAUNCHERS/);
 });
 
-test('close_session unsupported_type ends the request at once but neither removes nor hides the live session', async () => {
+test('close_session unsupported: a typed refusal ends the request, an unnumbered error only warns; the live session is neither removed nor hidden', async () => {
   const appJsx = await readFile(new URL('../src/App.jsx', import.meta.url), 'utf8');
   const devicesJs = await readFile(new URL('../src/core/devices.js', import.meta.url), 'utf8');
 
-  // The host's own rejection settles its single outstanding close immediately (no 10 s hang).
-  assert.match(devicesJs, /isUnsupported\(payload\.code, payload\.reason\) && closes\.length \+ creates\.length === 1/);
+  // Only the matched typed close_session_result{ok:false, reason:unsupported_type} is terminal.
+  assert.match(devicesJs, /isUnsupported\(payload\.code, payload\.reason\) \? 'unsupported' : 'failed'/);
+  const errorCase = devicesJs.slice(devicesJs.indexOf("case 'error': {"), devicesJs.indexOf('default:', devicesJs.indexOf("case 'error': {")));
+  assert.doesNotMatch(errorCase, /_settleClose|_retireCreate|clearTimeout/, 'an unnumbered error never ends or clears a request');
   assert.match(appJsx, /unsupported: '远端不支持关闭 Agent；本地工作区保持不变'/);
+  assert.match(appJsx, /'远端可能不支持关闭 Agent；本地工作区保持不变，关闭状态待核'/);
   // 1. Not removed: the workspace is edited only for a confirmed close.
   assert.match(appJsx, /if \(outcome === 'closed'\) \{\s*setWorkspace\(\(prev\) => removeSessionFromWorkspace\(prev, uid\)\)/);
   assert.equal((appJsx.match(/removeSessionFromWorkspace\(/g) || []).length, 1);

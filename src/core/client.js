@@ -47,7 +47,11 @@ export class Client extends CoreClient {
       attemptConnect.call(this);
       const ws = this.ws;
       if (!ws) return;
-      this.catalogSeq = null; // the server numbers each connection's catalog afresh
+      // The server numbers each connection's catalog afresh: nothing inherited from
+      // the previous socket may judge continuity or freshness (core resets lastSeq
+      // only in connect(), not on an automatic reconnect).
+      this.lastSeq = null;
+      this.catalogSeq = null;
       for (const name of ['onopen', 'onmessage', 'onclose']) {
         const handler = ws[name];
         ws[name] = (ev) => { if (this.ws === ws) handler(ev); };
