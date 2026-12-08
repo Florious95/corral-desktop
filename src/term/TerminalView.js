@@ -18,7 +18,7 @@
 import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 
 import { attachWebglRenderer, webglSurfaceOk } from './webglRenderer.js';
-import { resolveTerminalTheme, DARK_TERMINAL_THEME, LIGHT_TERMINAL_THEME } from './theme.js';
+import { resolveTerminalTheme, detectDarkMode, terminalMinimumContrastRatio, DARK_TERMINAL_THEME, LIGHT_TERMINAL_THEME } from './theme.js';
 import { isCtrlV, isCtrlShiftV, isCtrlC, isCtrlShiftC, isCmdV } from './clipboard.js';
 import { nativeCapabilities } from '../core/nativeCapabilities.js';
 import { getFontMetrics, terminalLineHeight } from './fontMetrics.js';
@@ -147,6 +147,7 @@ export class TerminalView {
       // xterm uses Option on macOS and Shift elsewhere to select in mouse mode.
       macOptionClickForcesSelection: true,
       theme,
+      minimumContrastRatio: terminalMinimumContrastRatio(detectDarkMode(opts)),
     });
     this._lastDims = null;
     this._lastScrollLine = null;
@@ -842,6 +843,7 @@ export class TerminalView {
 
   setDark(isDark) {
     this.setTheme(isDark ? DARK_TERMINAL_THEME : LIGHT_TERMINAL_THEME);
+    if (this.term?.options) this.term.options.minimumContrastRatio = terminalMinimumContrastRatio(isDark);
   }
 
   /**

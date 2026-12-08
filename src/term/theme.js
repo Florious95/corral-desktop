@@ -59,6 +59,13 @@ export const LIGHT_TERMINAL_THEME = Object.freeze({
 });
 
 /**
+ * xterm `minimumContrastRatio` for the theme, as CorralNative sets SwiftTerm's: light mode raises
+ * only foregrounds below WCAG 4.5:1 against their cell background (dark-themed CLIs paint ANSI 37
+ * or 256-color 231 on the light stage); dark mode leaves every color as painted.
+ */
+export const terminalMinimumContrastRatio = (isDark) => (isDark ? 1 : 4.5);
+
+/**
  * Check if the host environment is in dark mode.
  */
 export function detectDarkMode(opts = {}) {

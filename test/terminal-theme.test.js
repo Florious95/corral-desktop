@@ -108,3 +108,29 @@ test('TerminalView supports setDark and dynamic theme updates', () => {
   assert.equal(view.term.options.theme.background, '#fbfaf8');
   assert.equal(view.term.options.theme.foreground, '#3a3835');
 });
+
+test('light mode raises too-faint foregrounds like CorralNative: minimumContrastRatio 4.5 light, 1 dark, live', () => {
+  // Dark-themed CLIs paint ANSI 37 or 256-color 231 on the light stage; unraised, both vanish.
+  assert.equal(contrastRatio(LIGHT_TERMINAL_THEME.white, LIGHT_TERMINAL_THEME.background), 1);
+  assert.ok(contrastRatio('#ffffff', LIGHT_TERMINAL_THEME.background) < 1.05);
+
+  class FakeTerminal {
+    constructor(opts) {
+      this.options = { theme: opts.theme, minimumContrastRatio: opts.minimumContrastRatio };
+      this.cols = 80;
+      this.rows = 24;
+    }
+    open() {}
+    dispose() {}
+  }
+  const container = { addEventListener() {}, removeEventListener() {} };
+  const light = new TerminalView(container, { TerminalCtor: FakeTerminal, dark: false });
+  const dark = new TerminalView(container, { TerminalCtor: FakeTerminal, dark: true });
+  assert.equal(light.term.options.minimumContrastRatio, 4.5);
+  assert.equal(dark.term.options.minimumContrastRatio, 1);
+
+  light.setDark(true);
+  assert.deepEqual([light.term.options.theme.background, light.term.options.minimumContrastRatio], ['#0f1115', 1]);
+  light.setDark(false);
+  assert.deepEqual([light.term.options.theme.background, light.term.options.minimumContrastRatio], ['#fbfaf8', 4.5]);
+});
