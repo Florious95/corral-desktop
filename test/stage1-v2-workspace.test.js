@@ -284,3 +284,21 @@ test('D1 settled gate suppresses preview/cancel, unchanged, unready/unsubscribed
     assert.equal(geometry.settledWorkspaceResize({...eligible,...override}),null,JSON.stringify(override));
   }
 });
+
+test('V2R 4c/B3: last local owner removal clears the in-memory binding, not merely the saved projection', () => {
+  const a = { uid:A,deviceId:'A',cwd:'/qa',name:'A' }, b = { uid:B,deviceId:'B',cwd:'/qa',name:'B' };
+  const s=frozen({...state([tab('shared',leaf(A)),tab('mixed',split(leaf(A),leaf(B)),B)],'mixed'),sessionBindings:[a,b]});
+  const sharedStill=w.closeWorkspaceTab(s,'shared');
+  assert.deepEqual(owned(sharedStill),[[A,B]]);
+  assert.deepEqual(sharedStill.sessionBindings,[a,b],'closing a non-last owner cannot forget the binding');
+  const paneGone=w.closeWorkspacePane(sharedStill,A);
+  const separate=frozen({...state([tab('last-A',leaf(A)),tab('keep-B',leaf(B))],'keep-B'),sessionBindings:[a,b]});
+  const tabGone=w.closeWorkspaceTab(separate,'last-A');
+  for (const next of [paneGone,tabGone]){
+    assert.deepEqual(owned(next),[[B]]);
+    assert.deepEqual(JSON.parse(w.serializeWorkspace(next)).sessionBindings,[b], 'ABI on disk still filters ownerless bindings');
+  }
+  assert.deepEqual({pane:paneGone.sessionBindings,tab:tabGone.sessionBindings},{pane:[b],tab:[b]},
+    'both in-memory reducer paths must forget A immediately; binding cannot survive until serialization/later catalog');
+  assert.deepEqual(s.sessionBindings,[a,b]);
+});

@@ -65,7 +65,7 @@ export function elements(x, predicate) {
   if(!x?.props)return [];
   return [...(predicate(x)?[x]:[]),...elements(x.props.children,predicate)];
 }
-export function mount(Component,props={},refs=()=>{}) {
+export function mount(Component,props={},refs=()=>{},beforeEffects=()=>{}) {
   const host={slots:[],dirty:true};
   let tree;
   function run(next=props) {
@@ -75,6 +75,7 @@ export function mount(Component,props={},refs=()=>{}) {
       current=host;
       try{tree=Component(props);}finally{current=null;}
       for(const node of elements(tree,x=>x.props.ref)) refs(node);
+      beforeEffects(tree);
       for(const f of [...host.layout,...host.effects])f();
       if(!host.dirty)return tree;
     }
@@ -100,12 +101,23 @@ export function event(props={}) {
   return {button:0,key:'',pointerId:1,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},...props};
 }
 export class TerminalView {
-  constructor(host,opts){this.container=host;this.opts=opts;this.lastFit={};}
-  open(){this.opts.onResize?.(this.opts.initialRows||24,this.opts.initialCols||80);}
-  fit(){
+  constructor(host,opts){this.container=host;this.opts=opts;this.lastFit={};host.view=this;}
+  open(){
+    if(this.container.exactGrid) this.measure();
+    else this.opts.onResize?.(this.opts.initialRows||24,this.opts.initialCols||80);
+  }
+  measure(){
     this.lastFit={derived_rows:Math.floor(this.container.clientHeight/14),derived_cols:Math.floor(this.container.clientWidth/8)};
     this.opts.onResize?.(this.lastFit.derived_rows,this.lastFit.derived_cols);
   }
-  updateFont(){} pauseRendering(){} resumeRendering(){} focus(){} blur(){} dispose(){} setDark(){}
-  clearFixedGrid(){} setFixedGrid(){} writeSnapshot(){} writeDelta(){}
+  fit({immediate=false,sync=false}={}){
+    const measure=()=>this.measure();
+    if(this.container.deferFit && !immediate && !sync) this.container.deferFit(measure);
+    else measure();
+  }
+  updateFont(){} pauseRendering(){} resumeRendering(){} blur(){} dispose(){} setDark(){}
+  focus(){this.container.focusCalls=(this.container.focusCalls??0)+1;}
+  clearFixedGrid(){} setFixedGrid(){}
+  writeSnapshot(bytes){this.container.paint?.('snapshot',bytes);}
+  writeDelta(bytes){this.container.paint?.('delta',bytes);}
 }

@@ -40,7 +40,10 @@ export class MemoryWire {
   delta({ add=[],remove=[],change=[],seq=++this.seq }={}) {
     this.receive('list_delta',{seq,added_sessions:add,removed_refs:remove,changed_sessions:change,changed_workspaces:[],removed_workspaces:[]});
   }
-  binary(ref, text, handler=this.onmessage) { handler?.({data:encodeBinary({kind:BINARY_KIND.DELTA,ref,data:new TextEncoder().encode(text)})}); }
+  binary(ref, text, handler=this.onmessage, kind=BINARY_KIND.DELTA) {
+    handler?.({data:encodeBinary({kind,ref,data:new TextEncoder().encode(text)})});
+  }
+  snapshot(ref,text) { this.binary(ref,text,this.onmessage,BINARY_KIND.SNAPSHOT); }
   close() { ++this.closeCount; this.readyState=3; this.onclose?.({code:1000}); }
   drop() { this.readyState=3; this.onclose?.({code:1006}); }
   of(type) { return this.sent.filter(f=>f.type===type).map(f=>f.payload); }
