@@ -498,8 +498,15 @@ export default function App({ seedDevices } = {}) {
   // 1. 冷启动异步 listing 到达时 activeSpaceKey 从 null 变为字符串，精准触发一次并定位到当前活跃会话目录；
   // 2. 用户在左侧手动切换其他 Space 时，activeKey 与 activeSpaceKey 均未变，effect 绝不触发，严禁弹回；
   // 3. 服务端常规 listing 刷新时标量未变，effect 绝不触发；仅在右侧切换 Tab 时精准响应。
+  // Follow once per navigation (a cold start resolves it once); a Space that merely
+  // reappears in a catalog after a reset to All is not navigation (H3).
+  const [navSeq, setNavSeq] = useState(0);
+  const followedRef = useRef(null);
   useEffect(() => {
     if (!settings.directoryTracking || !activeKey || !activeSpaceKey) return;
+    const navigation = `${activeKey}\n${navSeq}`;
+    if (followedRef.current === navigation) return;
+    followedRef.current = navigation;
 
     // 自动展开 Spaces 与 Agents，标记展开状态
     setSpacesOpen(true);
@@ -514,7 +521,7 @@ export default function App({ seedDevices } = {}) {
         el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     });
-  }, [settings.directoryTracking, activeKey, activeSpaceKey]);
+  }, [settings.directoryTracking, activeKey, activeSpaceKey, navSeq]);
 
   // 行从列表消失 → 标记 closing → CLOSE_MS 后卸载侧栏行。消失不是关闭：
   // 列表抖动、筛选、重连都会让行消失，工作台布局只由确认的远端关闭修改。
@@ -638,22 +645,28 @@ export default function App({ seedDevices } = {}) {
   const previousWslOnline = useRef(null);
   const wslStartPromiseRef = useRef(null);
 
+  const localChecked = useCallback(() => dm.devices.some((d) => d.checked && isLocalUrl(d.url)), [dm]);
+
   const syncLocalTokenAndConnect = useCallback(async () => {
+    if (!localChecked()) return false;
     const token = await nativeCapabilities.wsl.readServiceToken();
-    if (!token) return false;
+    if (!token || !localChecked()) return false;
     if (dm.getDeviceToken('local') !== token) {
       dm.updateDevice('local', { token });
     }
     dm.connect('local');
     return true;
-  }, [dm]);
+  }, [dm, localChecked]);
 
   const checkAndHealWsl = useCallback(() => {
     if (nativeCapabilities.platform !== 'windows') return Promise.resolve(false);
-    if (!dm.devices.some((d) => d.checked && isLocalUrl(d.url))) {
+    // H1: unchecking Local stops the heal at the next step (no install/start/token read).
+    const aborted = () => {
+      if (localChecked()) return false;
       setWslState('idle');
-      return Promise.resolve(false);
-    }
+      return true;
+    };
+    if (aborted()) return Promise.resolve(false);
     if (wslStartPromiseRef.current) return wslStartPromiseRef.current;
 
     const operation = (async () => {
@@ -661,6 +674,7 @@ export default function App({ seedDevices } = {}) {
       setWslError('');
       try {
         const status = await nativeCapabilities.wsl.checkEnvironment();
+        if (aborted()) return false;
         setWslEnvStatus(status);
         // WSL/Ubuntu are hard prerequisites; tmux is not a reason to stop
         // before the daemon/token path runs. The bundled daemon owns the
@@ -674,6 +688,7 @@ export default function App({ seedDevices } = {}) {
         if (!status.service_installed) {
           setWslState('installing');
           await nativeCapabilities.wsl.installService();
+          if (aborted()) return false;
           status.service_installed = true;
           setWslEnvStatus((prev) => ({
             ...(prev || status),
@@ -685,7 +700,10 @@ export default function App({ seedDevices } = {}) {
         // immediately; a starting daemon is polled natively at 25ms cadence.
         setWslState('starting');
         await nativeCapabilities.wsl.startService('agentmirrord');
-        if (!await syncLocalTokenAndConnect()) {
+        if (aborted()) return false;
+        const synced = await syncLocalTokenAndConnect();
+        if (aborted()) return false;
+        if (!synced) {
           throw new Error('无法获取 WSL 会话服务配对令牌');
         }
         return true;
@@ -700,7 +718,7 @@ export default function App({ seedDevices } = {}) {
       wslStartPromiseRef.current = null;
     });
     return wslStartPromiseRef.current;
-  }, [dm, syncLocalTokenAndConnect]);
+  }, [localChecked, syncLocalTokenAndConnect]);
 
   useEffect(() => {
     const isWin = nativeCapabilities.platform === 'windows';
@@ -768,6 +786,7 @@ export default function App({ seedDevices } = {}) {
     if (!liveUidsRef.current.has(key)) return;
     geomTrace('activate', { ref: key });
     setSidebarAgentUid(key);
+    setNavSeq((n) => n + 1);
     const tabId = gesture === 'double' ? newTabId() : undefined;
     setWorkspace((prev) => smartOpenSession(prev, key, { gesture, tabId }));
   }, []);
@@ -798,7 +817,7 @@ export default function App({ seedDevices } = {}) {
     const target = newAgentTarget;
     // Revalidate the anchor chosen when the dialog opened; never silently retarget.
     const anchor = target?.sessions?.find((session) => session.uid === newAgentAnchorRef.current);
-    const anchorRef = readyDeviceIds.has(target?.deviceId) ? anchor?.ref : null;
+    const anchorRef = anchor && dm.liveEpoch(anchor.uid) !== null ? anchor.ref : null;
     if (!target || !anchorRef) {
       setToastMsg('该目录没有可用的 Agent 锚点');
       return;
@@ -825,7 +844,7 @@ export default function App({ seedDevices } = {}) {
       setToastMsg('创建请求超时，等待会话列表确认');
     }, LIFECYCLE_TIMEOUT_MS));
     setCreatePending(result);
-  }, [dm, newAgentTarget, readyDeviceIds]);
+  }, [dm, newAgentTarget]);
 
   onErrorRef.current = ({ code, message }) => {
     setToastMsg(code === 'auth' ? message
@@ -866,7 +885,9 @@ export default function App({ seedDevices } = {}) {
         liveUids: live,
         pendingCloseUids,
       });
-      return armed && autoOpenUid ? smartOpenSession(state, autoOpenUid, { gesture: 'single' }) : state;
+      const tab = state.tabs?.find((t) => (t.id || t.uid) === state.activeTabId);
+      const implicitBlank = !state.previewUid && !!tab && isBlankTab(tab) && tab.isImplicitBlank === true;
+      return autoOpenUid && (armed || implicitBlank) ? smartOpenSession(state, autoOpenUid, { gesture: 'single' }) : state;
     });
   };
 
@@ -1081,6 +1102,9 @@ export default function App({ seedDevices } = {}) {
         scrollWheel: (_ref, delta) => dm.scrollWheel(uid, delta),
         scrollback: (_ref, fromLine, count) => dm.scrollback(uid, fromLine, count)?.reqId ?? null,
         getPresence: () => dm.getPresence(uid),
+        /** Current link generation if the host lists this uid right now, else null. */
+        liveEpoch: () => dm.liveEpoch(uid),
+        sessionGrid: () => dm.sessionGrid(uid),
         /** 监听本会话的 presence 变化（是否有手机在线等） */
         onPresence: (fn) => {
           const handler = (evt) => { if (evt.uid === uid) fn(evt); };
@@ -1100,16 +1124,16 @@ export default function App({ seedDevices } = {}) {
   }, [dm]);
 
   /* ——— 原生输入：xterm onData → 该列 uid ——— */
-  // H2: input goes only to a session its own ready host currently lists; a missing or
-  // offline leaf sends nothing (never retargeted), even while its socket is up.
-  const uidReady = useCallback((uid) => {
-    const i = String(uid).indexOf('::');
-    const deviceId = i === -1 ? uid : uid.slice(0, i);
-    return dm.isReady(deviceId) && liveUidsRef.current.has(uid);
+  // H1/H2: input goes only to a session its own checked, ready host lists in its current
+  // accepted catalog (checked synchronously, not via the debounced model), and a
+  // delayed action only on the link generation it started on. Never retargeted.
+  const uidReady = useCallback((uid, epoch) => {
+    const now = dm.liveEpoch(uid);
+    return now !== null && (epoch === undefined || epoch === now);
   }, [dm]);
 
-  const handlePaneText = useCallback((uid, text) => {
-    if (!uidReady(uid)) { setToastMsg('未连接，未发送'); return }
+  const handlePaneText = useCallback((uid, text, epoch) => {
+    if (!uidReady(uid, epoch)) { setToastMsg('未连接，未发送'); return }
     const sent = dm.input(uid, text);
     if (!sent) { setToastMsg('未发送'); return }
     ackGate.current.noteText(uid, sent);
@@ -1126,50 +1150,54 @@ export default function App({ seedDevices } = {}) {
     if (!dm.inputBytes(uid, bytes)) setToastMsg('未发送');
   }, [dm, uidReady]);
 
-  const paneCanSend = useCallback((uid) => (
-    visibleLeavesRef.current.includes(uid)
-      && liveAgentKeysRef.current.has(uid)
-      && uidReady(uid)
+  const paneCanSend = useCallback((uid, epoch) => (
+    visibleLeavesRef.current.includes(uid) && uidReady(uid, epoch)
   ), [uidReady]);
 
   const handlePaneEnter = useCallback(async (uid) => {
+    const epoch = dm.liveEpoch(uid);
+    if (epoch === null) { setToastMsg('未连接，未发送'); return; }
     const pendingPaste = pendingPasteRef.current.get(uid);
     if (pendingPaste) await pendingPaste.catch(() => {});
-    if (!paneCanSend(uid)) return;
+    if (!paneCanSend(uid, epoch)) return;
     await submitPaneEnter({
       ready: true,
       pending: ackGate.current.takePending(uid),
       waitAck: (sent) => ackGate.current.waitAck(sent),
-      sendBareEnter: () => dm.input(uid, ''),
+      // A held text ACK releases Enter only while the same link still lists the session.
+      sendBareEnter: () => uidReady(uid, epoch) && dm.input(uid, ''),
       onToast: setToastMsg,
     });
-  }, [dm, paneCanSend]);
+  }, [dm, paneCanSend, uidReady]);
 
-  const handleAttachment = useCallback(async (uid, attachment) => {
-    if (!uidReady(uid)) { setToastMsg('未连接，图片未发送'); return; }
+  const handleAttachment = useCallback(async (uid, attachment, epoch) => {
+    if (!uidReady(uid, epoch)) { setToastMsg('未连接，图片未发送'); return; }
     try {
-      await dm.uploadAndPreview(uid, attachment);
+      await dm.uploadAndPreview(uid, attachment, epoch ?? dm.liveEpoch(uid));
     } catch (e) {
       setToastMsg(e?.message || '图片上传失败');
     }
   }, [dm, uidReady]);
 
   const handlePaneCtrlV = useCallback(async (uid) => {
-    if (!paneCanSend(uid)) return;
+    const epoch = dm.liveEpoch(uid);
+    if (!paneCanSend(uid, epoch)) return;
     try {
       const result = await readCtrlV();
+      if (!paneCanSend(uid, epoch)) return;
       if (result?.kind === 'image' && result.attachment) {
-        await handleAttachment(uid, result.attachment);
+        await handleAttachment(uid, result.attachment, epoch);
         return;
       }
       setToastMsg('剪贴板中没有图片');
     } catch (e) {
       setToastMsg(e?.message || '读取剪贴板图片失败');
     }
-  }, [handleAttachment, paneCanSend]);
+  }, [dm, handleAttachment, paneCanSend]);
 
   const handlePaneForceText = useCallback(async (uid) => {
-    if (!paneCanSend(uid)) return;
+    const epoch = dm.liveEpoch(uid);
+    if (!paneCanSend(uid, epoch)) return;
     const isWindows = nativeCapabilities.platform === 'windows';
     if (isWindows) {
       try {
@@ -1177,14 +1205,14 @@ export default function App({ seedDevices } = {}) {
         try { files = await readClipboardFiles(); } catch {}
         if (files?.length) {
           const paths = formatClipboardFiles(files);
-          if (paths && paneCanSend(uid)) {
-            handlePaneText(uid, paths);
+          if (paths && paneCanSend(uid, epoch)) {
+            handlePaneText(uid, paths, epoch);
             return;
           }
         }
         const text = await nativeCapabilities.clipboard.readText();
-        if (text && paneCanSend(uid)) {
-          handlePaneText(uid, text);
+        if (text && paneCanSend(uid, epoch)) {
+          handlePaneText(uid, text, epoch);
           return;
         }
         if (!text) {
@@ -1194,18 +1222,20 @@ export default function App({ seedDevices } = {}) {
         setToastMsg('读取剪贴板文本失败');
       }
     }
-  }, [handlePaneText, paneCanSend]);
+  }, [dm, handlePaneText, paneCanSend]);
 
   const handlePanePaste = useCallback((uid, event) => {
     // 1. 同步从 event 提取数据快照（不等待异步，防止 clipboardData 过期，裁决 §5.3）
     const snapshot = extractPasteEventSnapshot(event);
+    // The paste belongs to the link generation it happened on (H1/H2).
+    const epoch = dm.liveEpoch(uid);
     const previous = pendingPasteRef.current.get(uid) || Promise.resolve();
     const pendingPaste = previous.catch(() => {}).then(async () => {
-      if (!paneCanSend(uid)) return;
+      if (!paneCanSend(uid, epoch)) return;
 
       // 优先级 1：非空文本 (text/plain)，复用 handlePaneText，绝不自动敲回车
       if (snapshot.text) {
-        handlePaneText(uid, snapshot.text);
+        handlePaneText(uid, snapshot.text, epoch);
         return;
       }
 
@@ -1215,9 +1245,9 @@ export default function App({ seedDevices } = {}) {
         try {
           attachment = await fileToImageAttachment(snapshot.imageFile);
         } catch {}
-        if (!paneCanSend(uid)) return;
+        if (!paneCanSend(uid, epoch)) return;
         if (attachment) {
-          await handleAttachment(uid, attachment);
+          await handleAttachment(uid, attachment, epoch);
           return;
         }
         setToastMsg('图片数据读取失败');
@@ -1233,7 +1263,7 @@ export default function App({ seedDevices } = {}) {
       () => { if (pendingPasteRef.current.get(uid) === pendingPaste) pendingPasteRef.current.delete(uid); },
     );
     return pendingPaste;
-  }, [handleAttachment, handlePaneText, paneCanSend]);
+  }, [dm, handleAttachment, handlePaneText, paneCanSend]);
 
   const renderPane = useCallback((agent, dimensions) => (
     <TerminalPane
@@ -1245,7 +1275,8 @@ export default function App({ seedDevices } = {}) {
       fontFamily={settings['terminal.fontFamily']}
       fontSize={settings['terminal.fontSize']}
       focused={activeAgent ? agent.key === activeAgent.key && liveUids.has(agent.key) : false}
-      onText={(text) => handlePaneText(agent.key, text)}
+      interactive={liveUids.has(agent.key)}
+      onText={(text, epoch) => handlePaneText(agent.key, text, epoch)}
       onKey={(key) => handlePaneKey(agent.key, key)}
       onBytes={(bytes) => handlePaneBytes(agent.key, bytes)}
       onEnter={() => handlePaneEnter(agent.key)}
@@ -1484,7 +1515,7 @@ export default function App({ seedDevices } = {}) {
         icon: icon(XIcon, { strokeWidth: 2 }),
         color: 'var(--danger)',
         separator: true,
-        disabled: visibleLeaves.length <= 1,
+        disabled: visibleLeaves.length <= 1 && menu.id !== workspace.previewUid,
         onClick: () => { closeMenu(); handleClosePane(menu.id); },
       },
     ];

@@ -201,11 +201,7 @@ export function hitTestLeafPanes({ x, y, sourceUid, stageRect, leafRects, root =
  * 纯数学 Tab 栏命中与重排位置计算
  */
 export function hitTestTabBar({ x, y, sourceUid, tabBarRect, tabRects }) {
-  if (!tabBarRect || tabRects.length === 0) return null;
-  if (x < tabBarRect.x || x > tabBarRect.x + tabBarRect.w ||
-      y < tabBarRect.y - 10 || y > tabBarRect.y + tabBarRect.h + 10) {
-    return null;
-  }
+  if (!tabBarRect || tabRects.length === 0 || !inRect(tabBarRect, x, y)) return null;
 
   const sourceTab = tabRects.find((t) => t.uid === sourceUid);
   if (!sourceTab) return null;
@@ -232,6 +228,11 @@ export function hitTestTabBar({ x, y, sourceUid, tabBarRect, tabRects }) {
 }
 
 const STAGE_EDGES = new Set(['full', 'left', 'right', 'top', 'bottom']);
+
+/** Strictly inside the actual rectangle: the dead zone around the strip is not the strip. */
+function inRect(r, x, y) {
+  return !!r && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
 
 /**
  * Release reducer for lifted drags (G1/G2). A bare Tab ID never becomes a leaf.
@@ -278,18 +279,25 @@ function dropOnStage(state, uid, { targetUid = null, edge } = {}, accepting) {
   const tab = (state.tabs || []).find((t) => (t.id || t.uid) === state.activeTabId);
   if (!tab || !STAGE_EDGES.has(edge)) return state;
   const base = tab.root || null;
+  let target = targetUid;
+  if (state.previewUid) {
+    // The stage shows the preview: a distinct new UID lands beside the Tab's durable
+    // focused leaf (first leaf as fallback); the preview is cleared by the commit.
+    if (edge === 'full' || !base || uid === state.previewUid || targetUid !== state.previewUid) return state;
+    target = tab.activeUid && findLeaf(base, tab.activeUid) ? tab.activeUid : getLeaves(base)[0];
+  }
   let candidate;
   if (edge === 'full') {
     // Whole-stage only onto an empty stage.
-    if (base || state.previewUid || targetUid) return state;
+    if (base || target) return state;
     candidate = { kind: 'leaf', uid };
   } else {
-    if (state.previewUid || !base || !targetUid || targetUid === uid || !findLeaf(base, targetUid)) return state;
-    candidate = dropNode(base, uid, targetUid, edge);
+    if (!base || !target || target === uid || !findLeaf(base, target)) return state;
+    candidate = dropNode(base, uid, target, edge);
     if (!candidate || candidate === base) return state;
   }
   if (typeof accepting === 'function' && !accepting(candidate)) return state;
-  return splitSessionInActiveTab(state, targetUid, uid, edge);
+  return splitSessionInActiveTab(state, target, uid, edge);
 }
 
 /**
@@ -771,9 +779,7 @@ export class TabDragController {
           );
         }
       } else {
-        const inTabBar = this.cachedTabBarRect &&
-          x >= this.cachedTabBarRect.x && x <= this.cachedTabBarRect.x + this.cachedTabBarRect.w &&
-          y >= this.cachedTabBarRect.y - 10 && y <= this.cachedTabBarRect.y + this.cachedTabBarRect.h + 10;
+        const inTabBar = inRect(this.cachedTabBarRect, x, y);
 
         if (inTabBar && !wasInStartTabs && this.sourceKind !== 'tab') {
           this.onOpenTab && this.onOpenTab(this.sourceSessionUid, { revision: this.startRevision, source });

@@ -27,6 +27,8 @@ function focusHeldElsewhere() {
 
 /** scrollback 请求没等到回复时的兜底解锁（ms）。不解锁的话历史面板会永久卡在 pending。 */
 const SCROLLBACK_TIMEOUT_MS = 10000;
+/** A host pane already at a resized grid sends no reflow snapshot; stop waiting after this. */
+const RESIZE_SNAPSHOT_GRACE_MS = 500;
 
 /**
  * 一个分裂列的终端视图：网格落定后 subscribe → 同宽 snapshot 清屏重建 → delta 追加；
@@ -55,7 +57,7 @@ const SCROLLBACK_TIMEOUT_MS = 10000;
  * @param {string} props.agent.provider     Cursor uses a software input cursor; hide its parked xterm cursor
  */
 export default function TerminalPane({
-  agent, client, addr, subscribeBinary, focused = false, onResize,
+  agent, client, addr, subscribeBinary, focused = false, interactive, onResize,
   onText, onKey, onBytes, onEnter,
   onCtrlV, onPaste, onForceTextPaste,
   fontFamily, fontSize,
@@ -98,10 +100,25 @@ export default function TerminalPane({
   onPasteRef.current = onPaste;
   onForceTextPasteRef.current = onForceTextPaste;
 
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  const interactiveRef = useRef(interactive);
+  interactiveRef.current = interactive;
+
+  // H2: a missing/unlisted/offline pane keeps its pixels but never takes the keyboard;
+  // capture-phase so xterm's own mousedown focus never runs for it.
+  const handlePaneMouseDownCapture = useCallback((e) => {
+    if (interactiveRef.current !== false) return;
+    e.preventDefault?.();
+    e.stopPropagation?.();
+  }, []);
+
   // 窗格点击物理聚焦唤醒入口（裁决 §4.3, §4.4, §4.5）
   const handlePaneMouseDown = useCallback((e) => {
     // 只有主键（左键）有效点击可交互终端内容才同步请求聚焦
     if (e.button !== 0) return;
+    // Only the live focused pane holds the keyboard; a live sibling gets it via App focus.
+    if (!focusedRef.current || interactiveRef.current === false) return;
     // 排除项：点击历史面板及其文字、按钮、表单控件等不抢焦点
     if (e.target?.closest?.('.terminalpane-history, button, input, select, textarea, [data-no-focus="true"]')) {
       return;
@@ -166,17 +183,22 @@ export default function TerminalPane({
       initialRows = grid.rows;
     }
 
+    // Link generation when the pending input batch was typed: buffered text from an
+    // older link (or typed while offline) is never flushed onto a newer one (H1/H2).
+    let typedEpoch;
+    const typed = (fn) => (...args) => { const epoch = typedEpoch; typedEpoch = undefined; fn(...args, epoch); };
     const pump = new NativeInputPump({
       deferText: nativeCapabilities.platform !== 'macos',
-      sendText: (text) => onTextRef.current?.(text),
-      sendKey: (key) => onKeyRef.current?.(key),
-      sendBytes: (bytes) => onBytesRef.current?.(bytes),
-      sendEnter: () => onEnterRef.current?.(),
+      sendText: typed((text, epoch) => onTextRef.current?.(text, epoch)),
+      sendKey: typed((key) => onKeyRef.current?.(key)),
+      sendBytes: typed((bytes) => onBytesRef.current?.(bytes)),
+      sendEnter: typed(() => onEnterRef.current?.()),
       onUnsupported: showUnsupported,
     });
     const gate = new SameWidthController();
     let firstSub = true;
     let lastSubscribe = null;
+    let resizeGraceTimer = null;
 
     // 默认进入 TAKEOVER 模式，首订携带最终真实尺寸，彻底消除 500ms 盲等与二次弹跳
     const initialPresence = clientRef.current?.getPresence?.();
@@ -190,6 +212,9 @@ export default function TerminalPane({
     let isManualReflowing = false;
     // D1: 'preview' while a stage divider is held (signalled by SplitPanes).
     let dividerPhase = null;
+    // A settled divider step not yet reflected in this host's size: its next
+    // measurement is a real layout change even when it is only 1px.
+    let dividerStepPending = false;
     let view;
     const sendIfNeeded = (act, reason, { force = false } = {}) => {
       const fit = view?.lastFit || {};
@@ -228,10 +253,17 @@ export default function TerminalPane({
           lastSent: gate.sent,
           next: { rows: act.rows, cols: act.cols },
         });
-        // The host reflows a changed grid and answers with a fresh snapshot (sameWidth C).
+        // A host pane that changes size reflows and answers with a fresh snapshot
+        // (sameWidth C); one already at that grid answers nothing and keeps sending
+        // deltas, so the wait for a snapshot is bounded.
         if (next && clientRef.current?.resize(target, next.rows, next.cols, reason) !== false) {
           lastSubscribe = subscribeKey;
-          gate.noteSent(next.rows, next.cols);
+          const paneGrid = clientRef.current?.sessionGrid?.();
+          gate.noteResized(next.rows, next.cols, { hostMatches: paneGrid?.rows === next.rows && paneGrid?.cols === next.cols });
+          clearTimeout(resizeGraceTimer);
+          resizeGraceTimer = gate.awaitingSnapshot
+            ? setTimeout(() => { resizeGraceTimer = null; gate.settleWithoutSnapshot(); }, RESIZE_SNAPSHOT_GRACE_MS)
+            : null;
         }
         return;
       }
@@ -290,7 +322,10 @@ export default function TerminalPane({
       },
       onHistoryBoundary: () => loadHistory(),
       hideCursor: agent.provider === 'cursor',
-      onData: (data) => pump.onData(data),
+      onData: (data) => {
+        if (typedEpoch === undefined) typedEpoch = clientRef.current?.liveEpoch?.() ?? null;
+        pump.onData(data);
+      },
       onBinary: (data) => pump.onBinary(data),
       onPaste: (ev) => onPasteRef.current?.(ev),
       onCtrlV: () => onCtrlVRef.current?.(),
@@ -481,14 +516,19 @@ export default function TerminalPane({
       // A held divider only previews: the grid stays until release (D1).
       if (dividerPhase === 'preview') return;
 
-      // 2. 真实物理尺寸防抖守卫：只有当物理宽高发生真实改变（>= 2px）时才允许触发 fit
+      // 2. 真实物理尺寸防抖守卫：<2px 视为抖动；但刚落定的分隔条步进（键盘 1px）是真实布局变化，
+      //    跨格子边界时由 isFitCurrent / fit 产生真实网格变化
       const curW = host.clientWidth;
       const curH = host.clientHeight;
       if (curW === 0 || curH === 0) return;
 
       const deltaW = Math.abs(curW - lastWidthRef.current);
       const deltaH = Math.abs(curH - lastHeightRef.current);
-      if (deltaW < 2 && deltaH < 2) return;
+      if (deltaW === 0 && deltaH === 0) return;
+      if (!dividerStepPending) {
+        if (deltaW < 2 && deltaH < 2) return;
+      }
+      dividerStepPending = false;
 
       lastWidthRef.current = curW;
       lastHeightRef.current = curH;
@@ -521,20 +561,23 @@ export default function TerminalPane({
     const stage = host.closest('.terminal-stage');
     stage?.addEventListener('terminal:layout-settled', handleLayoutSettled);
 
-    // Divider held → preview only. Released: measure the committed layout once; a
-    // changed grid (including one held back during the preview) goes out exactly once.
-    // Cancelled: nothing is measured or sent; the restored layout is the old one.
+    // Divider held → preview only. Released: measure the committed layout once (a 1px
+    // step that crosses a cell boundary is a real grid change). Cancelled: the restored
+    // layout is measured by the observer as usual. Either way a grid a delayed fit
+    // committed during the hold goes out once now, so deltas are never starved.
     const handleDivider = (ev) => {
       const phase = ev?.detail?.phase;
       dividerPhase = phase === 'preview' ? 'preview' : null;
-      if (phase !== 'settled' || host.closest('.is-hidden')) return;
+      if (dividerPhase || host.closest('.is-hidden')) return;
       const curW = host.clientWidth;
       const curH = host.clientHeight;
-      if (curW > 0 && curH > 0
-          && (Math.abs(curW - lastWidthRef.current) >= 2 || Math.abs(curH - lastHeightRef.current) >= 2)) {
-        lastWidthRef.current = curW;
-        lastHeightRef.current = curH;
-        if (!view.isFitCurrent?.()) view.fit({ immediate: true, sync: true });
+      if (phase === 'settled' && curW > 0 && curH > 0) {
+        dividerStepPending = curW === lastWidthRef.current && curH === lastHeightRef.current;
+        if (!dividerStepPending) {
+          lastWidthRef.current = curW;
+          lastHeightRef.current = curH;
+          if (!view.isFitCurrent?.()) view.fit({ immediate: true, sync: true });
+        }
       }
       const act = gate.nextAction();
       if (act.type === 'subscribe' && gate.sent) sendIfNeeded(act, 'divider_settle');
@@ -611,6 +654,7 @@ export default function TerminalPane({
       wheel.dispose();
       clearTimeout(g.timer);
       clearTimeout(flashTimer);
+      clearTimeout(resizeGraceTimer);
       pump.dispose();
       if (typeof off === 'function') off();
       if (typeof offPresence === 'function') offPresence();
@@ -665,6 +709,7 @@ export default function TerminalPane({
       data-canvas-count={renderDiag.canvasCount}
       data-cols={viewRef.current?.cols ?? agent.cols ?? undefined}
       data-rows={viewRef.current?.rows ?? agent.rows ?? undefined}
+      onMouseDownCapture={handlePaneMouseDownCapture}
       onMouseDown={handlePaneMouseDown}
     >
       <div className={`terminalpane-body${presenceMode === PRESENCE_MODE.TAKEOVER ? ' is-takeover' : ''}`}>

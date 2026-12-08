@@ -1186,7 +1186,8 @@ export function saveWorkspaceToStorage(state, storage = (typeof localStorage !==
 /**
  * 辅助同步当前选中的 Tab 专属的 root 与 activeUid
  */
-function syncActiveTabFields(state) {
+function syncActiveTabFields(input) {
+  const state = pruneBindings(input);
   const tabs = state.tabs || [];
   const currentTab = tabs.find((t) => (t.id || t.uid) === state.activeTabId) || tabs[0];
 
@@ -1881,6 +1882,14 @@ function bindingMap(list, owned) {
   }
   for (const uid of conflicted) out.delete(uid);
   return out;
+}
+
+/** B3: forget a binding as soon as neither a Tab leaf nor the preview owns its UID. */
+function pruneBindings(state) {
+  if (!Array.isArray(state.sessionBindings) || state.sessionBindings.length === 0) return state;
+  const owned = ownedSessions(state);
+  const kept = state.sessionBindings.filter((b) => owned.has(b?.uid));
+  return kept.length === state.sessionBindings.length ? state : { ...state, sessionBindings: kept };
 }
 
 function sameBindings(a, b) {

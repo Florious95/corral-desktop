@@ -60,6 +60,25 @@ export class SameWidthController {
     this.painted = null;
   }
 
+  /**
+   * A settled `resize` to an already subscribed stream. A host pane that changes
+   * size answers with a reflow snapshot; one already at that size answers nothing
+   * and its live deltas continue at that grid.
+   */
+  noteResized(rows, cols, { hostMatches = false } = {}) {
+    this.sent = { rows, cols };
+    this.awaitingSnapshot = !hostMatches;
+    this.painted = hostMatches ? { rows, cols } : null;
+  }
+
+  /** No reflow snapshot came for the last resize: the host pane already had that grid. */
+  settleWithoutSnapshot() {
+    if (!this.awaitingSnapshot || !this.sent) return false;
+    this.awaitingSnapshot = false;
+    this.painted = { ...this.sent };
+    return true;
+  }
+
   /** C: paint only when this snapshot is the answer to the last send. */
   acceptSnapshot() {
     if (!this.sent || !this.grid) return false;

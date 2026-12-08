@@ -202,6 +202,7 @@ export class DeviceManager {
     this._closes = new Map();    // `${deviceId}::${reqId}` -> { deviceId, reqId, uid, ref, ok, removed, relisted, timer }
     this._creates = new Map();   // `${deviceId}::${reqId}` -> deadline timer, awaiting create_agent_result
     this._sessionDetails = new Map(); // uid -> { name, title, cwd, rows, cols, status, provider }
+    this._epochs = new Map();    // deviceId -> link generation, +1 each time a link becomes READY
     this._localHostIdentity = null; // { host_id, name, port } from /pair/whoami
     this._connected = false;
     this._deferTokenlessLocal = false;
@@ -369,6 +370,25 @@ export class DeviceManager {
 
   isReady(deviceId) {
     return this._clients.get(deviceId)?.isReady === true;
+  }
+
+  /**
+   * Link generation of a uid that its checked, ready host lists in its current accepted
+   * catalog; null otherwise. Delayed actions compare it before writing (H1/H2).
+   */
+  liveEpoch(uid) {
+    const t = this._route(uid);
+    if (!t?.client.isReady || this._listingFresh.get(t.deviceId) !== true
+      || !this._devices.some((d) => d.id === t.deviceId && d.checked)
+      || !t.client.sessionsByRef?.has(t.ref)) return null;
+    return this._epochs.get(t.deviceId) ?? 0;
+  }
+
+  /** Last catalog grid of a session's host pane, or null. */
+  sessionGrid(uid) {
+    const t = this._route(uid);
+    const s = t?.client.session?.(t.ref);
+    return Number.isInteger(s?.rows) && Number.isInteger(s?.cols) ? { rows: s.rows, cols: s.cols } : null;
   }
 
   /**
@@ -668,11 +688,15 @@ export class DeviceManager {
     return { deviceId: t.deviceId, reqId };
   }
 
-  /** Shared Ctrl+V / file-picker chain: upload once, then leave a preview. */
-  async uploadAndPreview(uid, attachment) {
+  /**
+   * Shared Ctrl+V / file-picker chain: upload once, then leave a preview — only
+   * on the link generation the action started on.
+   */
+  async uploadAndPreview(uid, attachment, epoch = this.liveEpoch(uid)) {
     const t = this._route(uid);
     const d = this._devices.find((x) => x.id === t?.deviceId);
     if (!t || !d) throw new Error('未找到设备');
+    if (epoch === null || this.liveEpoch(uid) !== epoch) throw new Error('未连接，图片未发送');
     const path = await uploadImage({
       url: d.url,
       token: d.token,
@@ -682,6 +706,7 @@ export class DeviceManager {
       nativeInvoke: this.nativeInvoke,
       fetchImpl: this.fetchImpl,
     });
+    if (this.liveEpoch(uid) !== epoch) throw new Error('连接已变化，图片未发送');
     if (!this.attachPreview(uid, path)) throw new Error('未发送图片预览');
     return { path };
   }
@@ -848,6 +873,7 @@ export class DeviceManager {
     const lvl = this._level2.get(deviceId);
     if (lvl && state === ClientState.READY) lvl.seq = null;
     const ok = state === ClientState.READY;
+    if (ok) this._epochs.set(deviceId, (this._epochs.get(deviceId) ?? 0) + 1);
     if (!ok) {
       // Requests written on the lost connection can no longer be answered on it.
       for (const close of [...this._closes.values()]) {
