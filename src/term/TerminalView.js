@@ -273,7 +273,8 @@ export class TerminalView {
     this.container.addEventListener('wheel', this._onWheel, { passive: true });
     if (typeof window !== 'undefined' && window.matchMedia && !this._customTheme) {
       this._themeMql = window.matchMedia('(prefers-color-scheme: dark)');
-      this._themeListener = (e) => this.setDark(e.matches);
+      // The app's data-theme wins over the OS: a forced light or dark theme must survive an OS change.
+      this._themeListener = () => this.setDark(detectDarkMode());
       this._themeMql.addEventListener?.('change', this._themeListener);
     }
     // 单一 textarea 唯一 paste 接缝（裁决 §5.2）

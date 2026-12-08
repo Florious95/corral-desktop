@@ -134,3 +134,40 @@ test('light mode raises too-faint foregrounds like CorralNative: minimumContrast
   light.setDark(false);
   assert.deepEqual([light.term.options.theme.background, light.term.options.minimumContrastRatio], ['#fbfaf8', 4.5]);
 });
+
+test('an OS appearance change keeps a forced app theme (and its contrast) in the terminal', () => {
+  const disposable = { dispose() {} };
+  class FakeTerminal {
+    constructor(opts) {
+      this.options = { theme: opts.theme, minimumContrastRatio: opts.minimumContrastRatio };
+      this.cols = 80;
+      this.rows = 24;
+    }
+    open() {}
+    onData() { return disposable; }
+    onScroll() { return disposable; }
+    dispose() {}
+  }
+  const listeners = [];
+  const mql = { matches: false, addEventListener: (_, fn) => listeners.push(fn), removeEventListener() {} };
+  let dataTheme = 'light';
+  const saved = { window: globalThis.window, document: globalThis.document };
+  globalThis.window = { matchMedia: () => mql };
+  globalThis.document = { documentElement: { getAttribute: () => dataTheme }, body: { classList: { contains: () => false } } };
+  try {
+    const view = new TerminalView({ addEventListener() {}, removeEventListener() {} }, { TerminalCtor: FakeTerminal });
+    view.open();
+    assert.equal(listeners.length, 1);
+    // App forces light (data-theme stays light) while the OS turns dark.
+    mql.matches = true;
+    listeners[0]({ matches: true });
+    assert.deepEqual([view.term.options.theme.background, view.term.options.minimumContrastRatio], ['#fbfaf8', 4.5]);
+    // System mode: the app follows the OS by updating data-theme first.
+    dataTheme = 'dark';
+    listeners[0]({ matches: true });
+    assert.deepEqual([view.term.options.theme.background, view.term.options.minimumContrastRatio], ['#0f1115', 1]);
+  } finally {
+    globalThis.window = saved.window;
+    globalThis.document = saved.document;
+  }
+});
