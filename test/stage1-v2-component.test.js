@@ -27,7 +27,7 @@ async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fe
   let lastRaf=0;
   const stageEl=Object.assign(box(0,60,width,500),signals());
   const strip=Object.assign(box(0,0,720,48),{querySelectorAll:()=>[]});
-  const doc=Object.assign(signals(),{documentElement:{setAttribute(){},style:{}},activeElement:null,querySelector:s=>s==='.tb-tabbar'?strip:null});
+  const doc=Object.assign(signals(),{documentElement:{setAttribute(){},getAttribute(){return null;},style:{}},activeElement:null,querySelector:s=>s==='.tb-tabbar'?strip:null});
   const WebSocket=class extends MemoryWire {constructor(url){super(url);sockets.push(this);}};
   const ResizeObserver=class{
     constructor(cb){this.cb=cb;this.owned=new Set();}
@@ -297,6 +297,7 @@ async function geometryFixture(t,layout=setup([tab('one',split(leaf(A),leaf(B),.
         const painted=[];
         const host=Object.assign(box(0,0,node.props.containerWidth,node.props.containerHeight),signals(),{
           closest:s=>s==='.terminal-stage'?f.stageEl:null,exactGrid:options.exactGrid,
+          realBuffer:options.realBuffer,isConnected:true,
           paint:(kind,bytes)=>painted.push([kind,new TextDecoder().decode(bytes)]),painted,
         });
         const term=mount(f.TerminalPane,node.props,el=>{if(el.type==='div')el.props.ref.current=host;});
@@ -686,4 +687,131 @@ test('V2R 4b/G1: valid stage drop over preview B adds the source beside durable 
   assert.deepEqual(f.paneIds(),[['tab-one',[A,AS]],['tab-source',[AS]]],'actual edge drop uses durable A as its anchor, not the dismissed preview B');
   assert.equal(f.stage().activeUid,AS);
   assert.equal(f.stage().previewUid,null);
+});
+
+// Third independent batch. Only requirements, no guesses about an eventual fix.
+test('V2R3 1/D1: same-size/no-snapshot resize retains UNIQUE arriving inside the 500ms wait',async t=>{
+  const g=await geometryFixture(t,dualAB(),{exactGrid:true,width:916});
+  const first=g.a.of('subscribe')[0];
+  g.a.delta({change:[{ref:R,cols:first.cols,rows:first.rows}]});
+  assert.equal(g.f.manager().agent(A).cols,56,'catalog starts at old width');
+  g.a.snapshot(R,'committed-old-view');
+  assert.deepEqual(g.host(A).painted,[['snapshot','committed-old-view']]);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const physical={rows:first.rows,cols:66}; // independent desktop has already resized, catalog has NOT refreshed
+  moveDivider(g,80);
+  assert.deepEqual(g.a.of('resize'),[{ref:R,...physical}], 'requested size already equals the physical PTY; Go emits no snapshot');
+  assert.equal(g.f.manager().agent(A).cols,56,'accepted catalog is deliberately still old');
+  assert.deepEqual(g.counts()[0],[1,1,0]);
+  t.mock.timers.tick(100);g.a.binary(R,'UNIQUE'); // sole copy: can paint later, but cannot discard it
+  t.mock.timers.tick(600);await Promise.resolve();
+  g.a.binary(R,'AFTER-700MS');
+  await Promise.resolve();g.render();
+  assert.deepEqual(g.counts()[0],[1,1,0], 'no replacement subscription or repeated resize');
+  const painted=g.host(A).painted.filter(([kind])=>kind==='delta').map(([,data])=>data).join('');
+  assert.equal(painted,'UNIQUEAFTER-700MS','continued live output must include the pre-deadline delta in order, once');
+});
+
+test('V2R3 2/D1: delayed fit while held and Escape leave the real xterm STATIC-LINE at 56 cols',async t=>{
+  const g=await geometryFixture(t,dualAB(),{exactGrid:true,realBuffer:true,width:916});
+  const host=g.host(A),view=host.view;
+  const line=()=>view.term.buffer.active.getLine(0)?.translateToString(true);
+  assert.deepEqual([host.clientWidth,view.term.cols,g.a.of('subscribe')[0].cols],[455,56,56]);
+  g.a.snapshot(R,'STATIC-LINE');
+  await until(()=>line()==='STATIC-LINE','real xterm parser populated line 0');
+  const before=g.counts();
+  t.mock.timers.enable({apis:['setTimeout']});
+  host.clientWidth=459;g.f.measure(host); // production ResizeObserver schedules TerminalView's own 120ms fit
+  assert.equal(view.term.cols,56,'not resized synchronously');
+  g.sep().onPointerDown(evt(455,180));g.render();
+  g.sep().onPointerMove(evt(459,180));g.f.flushRaf();g.render();
+  assert.equal(parseFloat(g.sep().style.left),459,'held visual preview moved');
+  t.mock.timers.tick(119);
+  assert.equal(line(),'STATIC-LINE','setup still has actual parsed bytes before the fit timer');
+  t.mock.timers.tick(1);
+  g.f.win.emit('keydown',event({key:'Escape'}));g.render();
+  t.mock.timers.tick(120);g.render();
+  assert.deepEqual([parseFloat(g.sep().style.left),view.term.cols],[455,56]);
+  assert.deepEqual(g.counts(),before,'held and cancelled layout cannot generate any geometry writes');
+  assert.equal(line(),'STATIC-LINE','cancelling cannot reset the real installed xterm buffer');
+});
+
+test('V2R3 3/H1/H2: pending ESC and raw X10 bytes cannot flush across an authenticated ref-reusing link',async t=>{
+  const f=await fixture(t,{layout:dualAB()});
+  let [current,b]=await pairAB(f);
+  const host=Object.assign(box(0,0,400,300),signals(),{closest:()=>null});
+  const terminal=mount(f.TerminalPane,f.terminal(A),e=>{if(e.type==='div')e.props.ref.current=host;});
+  f.cleanup.push(()=>terminal.unmount());terminal.run();
+  t.mock.timers.enable({apis:['setTimeout']});
+  const leaks={};
+  for(const [key,channel,payload] of [['escape','onData','\x1b'],['bytes','onBinary','\x1b[M ']]){
+    const oldEpoch=f.manager().liveEpoch(A);assert.notEqual(oldEpoch,null);
+    const oldInputs=current.of('input').length;
+    host.view.opts[channel](payload);
+    assert.equal(current.of('input').length,oldInputs,'the production input pump must genuinely defer this sequence');
+    f.toggle('A',false);terminal.run(f.terminal(A));
+    f.toggle('A',true);
+    const previous=current;current=f.auth('A',one(R));
+    const epoch=f.manager().liveEpoch(A);assert.notEqual(epoch,null);assert.notEqual(epoch,oldEpoch);assert.notEqual(current,previous);
+    terminal.run(f.terminal(A));
+    t.mock.timers.tick(100);await Promise.resolve();
+    leaks[key]=current.of('input').map(({req_id,...p})=>p);
+  }
+  assert.deepEqual(b.of('input'),[],'B’s equal wire ref is never an input fallback');
+  const before=current.of('input').length;
+  host.view.opts.onData('\r');await microtasks();
+  assert.deepEqual(current.of('input').slice(before).map(({req_id,...p})=>p),[{ref:R}],'fresh Enter remains canonical with no keys, bytes or attachment');
+  assert.deepEqual(leaks,{escape:[],bytes:[]},'both timer flush paths must retire their old input, not target the new A socket');
+});
+
+test('V2R3 4/H2/W3/G2: accepted removal fences stale focus, menu add and strip release before React flush',async t=>{
+  const f=await fixture(t,{layout:setup([tab('one',leaf(A)),tab('two',leaf(B))])});
+  const [a,b]=await pairAB(f);
+  const before=f.paneIds();
+  f.stage().stageRef.current=f.stageEl;
+  const h=Object.assign(box(0,0,400,300),signals(),{closest:()=>null});
+  const terminal=mount(f.TerminalPane,f.terminal(A),e=>{if(e.type==='div')e.props.ref.current=h;});
+  f.cleanup.push(()=>terminal.unmount());
+  const node=elements(terminal.run(),x=>x.props.className==='terminalpane')[0];
+  const initialFocus=h.focusCalls??0;
+  a.delta({remove:[R]});assert.equal(f.manager().liveEpoch(A),null);
+  const click=evt(110,200);
+  node.props.onMouseDownCapture?.(click);
+  node.props.onMouseDown?.(click);
+  const focus={prevented:!!click.defaultPrevented,newFocus:(h.focusCalls??0)-initialFocus};
+  a.delta({add:rows([R])});await f.catalogVisible(A);
+
+  f.side().onAgentMenu(evt(220,150),B);
+  const item=f.lookup(f.ContextMenu).items.find(x=>x.key==='add-to-tab'||x.label==='添加到当前标签页');
+  assert.ok(item&&!item.disabled,'B live when its add menu opens');
+  b.delta({remove:[R]});assert.equal(f.manager().liveEpoch(B),null);
+  item.onClick();
+  const add=f.paneIds();
+  if(add[0][1].includes(B)){f.stage().onClosePane(B);assert.deepEqual(f.paneIds(),before);}
+  b.delta({add:rows([R])});const agent=await f.catalogVisible(B);
+
+  f.side().onAgentPointerDown(evt(8,150),agent);
+  f.win.emit('pointermove',evt(214,25));f.flushRaf();
+  assert.equal(f.bar().draggingUid,B,'B actually lifted over the strip while live');
+  b.delta({remove:[R]});assert.equal(f.manager().liveEpoch(B),null);
+  f.win.emit('pointerup',evt(214,25));
+  const drop=f.paneIds();
+  assert.deepEqual({focus,add,drop},{focus:{prevented:false,newFocus:0},add:before,drop:before},
+    'all three actual actions run after the accepted removal, before the model projection catches up');
+});
+
+test('V2R3 5/K1: accepted same-ref directory move invalidates the originally selected New Agent Space',async t=>{
+  const f=await fixture(t,{layout:dualAB()});const [a,b]=await pairAB(f);
+  f.side().onSelect(uid('A',CWD));
+  f.side().onNewAgent(uid('A',CWD));
+  const form=f.lookup(f.NewAgentDialog);assert.equal(form.open,true);
+  const epoch=f.manager().liveEpoch(A);assert.notEqual(epoch,null);
+  const before=a.of('list').length;
+  a.delta({seq:a.seq+2});assert.ok(a.of('list').length>before,'actual request for fresh full catalog');
+  a.full([catalog(rows([R],OTHER),OTHER)]);
+  assert.equal(f.manager().liveEpoch(A),epoch,'same live ref and generation, not a reconnect/removal test');
+  assert.equal(f.manager().agent(A).cwd,OTHER,'authoritative accepted catalog moved the same ref');
+  form.onCreate({provider:'pi',name:'stale-directory',bypass:false}); // deliberately before React debounce
+  assert.deepEqual([a.of('create_agent'),b.of('create_agent')],[[],[]],
+    'accepted Space identity must be revalidated at submission; never create in stale /qa/cwd or retarget');
 });
