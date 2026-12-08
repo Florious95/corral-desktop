@@ -3,8 +3,10 @@ import { TerminalIcon } from '../../lib/icons.jsx';
 
 const NOT_INSTALLED = 'WSL 2 中尚未安装 Corral 会话服务，点击「重试检测」将自动安装内置服务';
 const START_FAILED = { subtitle: 'Corral 会话服务未能在 WSL 2 中启动，点击「重试检测」将重新启动' };
-const TOKEN_FAILED = { subtitle: '无法读取或写入 WSL 中的会话服务配对令牌（~/.config/corral/token），请检查该文件后点击「重试检测」' };
-const WSL_FAILED = { subtitle: 'WSL 2 命令执行失败或超时，请确认 WSL 可正常启动后点击「重试检测」' };
+const WSL_FAILED = {
+  subtitle: 'WSL 2 命令执行失败或超时。请确认 WSL 可正常启动；若所有 WSL 发行版（含 Docker）都没有正在运行的任务，可先在 PowerShell 关闭 WSL，再点击「重试检测」。',
+  commandHint: 'wsl --shutdown',
+};
 const DEFAULT_ERROR = '无法启动 Corral 会话服务，点击「重试检测」将重新安装并启动内置服务';
 /** 未单独映射的原生错误码（snake_case）只显示通用文案。 */
 const NATIVE_CODE = /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/;
@@ -48,15 +50,25 @@ const ERROR_COPY = {
   wsl_service_start_failed: START_FAILED,
   wsl_service_wait_failed: START_FAILED,
   ubuntu_not_installed: { subtitle: '尚未安装 Ubuntu 发行版，请执行命令安装：', commandHint: 'wsl --install -d Ubuntu' },
-  token_file_invalid: TOKEN_FAILED,
-  token_file_not_found: TOKEN_FAILED,
-  token_file_unavailable: TOKEN_FAILED,
-  token_file_write_failed: TOKEN_FAILED,
-  token_generation_failed: TOKEN_FAILED,
+  ubuntu_not_running: { subtitle: 'Corral 使用的 Ubuntu 尚未运行，请启动该发行版后点击「重试检测」' },
+  token_file_invalid: { subtitle: 'WSL 配对令牌为空或格式无效，Corral 未覆盖该文件。如果确认文件已损坏，先关闭 Corral 并确认该 Ubuntu 中的会话服务已停止，再备份并删除令牌文件；重开 Corral 后会重新生成，旧配对需重新建立。请勿发送令牌内容。' },
+  token_file_not_found: { subtitle: '在 Corral 使用的 Ubuntu 用户下找不到配对令牌。若已有后台，请先恢复原配对文件，不要新建另一个令牌。' },
+  token_file_unavailable: { subtitle: '无法从 WSL 读取配对令牌，请确认所选 Ubuntu 能正常运行，以及该文件可读。' },
+  token_file_write_failed: { subtitle: '无法在 WSL 中创建配对令牌，请检查 Ubuntu 用户的 Corral 配置目录是否可写、磁盘是否有可用空间。' },
+  token_generation_failed: { subtitle: 'Windows 未能生成新的配对令牌，Corral 没有写入配置。请点击「重试检测」。' },
+  token_file_unsafe: { subtitle: 'WSL 配对文件路径或归属不安全，Corral 未接管。请确认 Ubuntu 用户、目录归属及是否存在链接。' },
+  token_file_permission_denied: { subtitle: '当前 Ubuntu 用户没有访问 Corral 配置的权限。请检查该用户的配对文件和父目录权限。' },
+  token_ownership_repair_required: { subtitle: 'WSL 配对配置不属于当前用户，可能是旧版留下的 root 归属。请确认使用正确的 Ubuntu 用户，再点击「重试检测」。' },
+  token_ownership_repair_failed: { subtitle: '无法自动修复旧配对配置的归属。请检查 Ubuntu 用户和 Corral 配置目录权限，再点击「重试检测」。' },
+  token_repair_python_unavailable: {
+    subtitle: '当前 Ubuntu 缺少可运行的 Python 3，无法安全修复旧配对配置。请在 PowerShell 执行下方命令，先将 <发行版> 替换为 Corral 所用的 Ubuntu 名称，再点击「重试检测」。不要重建令牌。',
+    commandHint: 'wsl -d <发行版> -- sudo apt install python3',
+  },
   wsl_unavailable: WSL_FAILED,
   wsl_output_failed: WSL_FAILED,
   wsl_wait_failed: WSL_FAILED,
   wsl_task_failed: WSL_FAILED,
+  wsl_timeout: WSL_FAILED,
 };
 
 /**

@@ -474,13 +474,8 @@ export const nativeCapabilities = {
       const platform = detectPlatform();
       const env = detectNativeEnvironment();
       if (platform === 'windows' && env === 'tauri') {
-        try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          const token = await invoke('get_wsl_pairing_token');
-          return typeof token === 'string' && token.trim().length > 0 ? token.trim() : null;
-        } catch (_) {
-          return null;
-        }
+        const token = await invokeWsl('get_wsl_pairing_token');
+        return typeof token === 'string' && token.trim().length > 0 ? token.trim() : null;
       }
       return null;
     },
