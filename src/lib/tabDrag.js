@@ -17,12 +17,14 @@ export const HYSTERESIS_PX = 3;
 export const MIN_PANE_W = 120;
 export const MIN_PANE_H = 60;
 export const OVERLAY_BASE_SIZE = 100; // 100x100 基础尺寸供 scale GPU 合成
+/** 距四边都不少于该归一化距离的落点属于中心 50%×50%，按竖向中线分左右（原生 SplitLayout.centerCore）。 */
+export const CENTER_CORE = 0.25;
 
 /**
- * 纯几何边缘判定（全域覆盖无死角分屏 + 归一化四向 Voronoi 距离划分 + 滞回防抖）
+ * 纯几何落区判定（与原生 SplitLayout.nearestEdge / dropTarget 一致），单叶与多叶相同：
  *
- * 彻底废除中心死区！全域任何位置必有且仅有确定的分屏落点：
- * 左半区偏向左二分屏，右半区偏向右二分屏，上半区偏向上下分屏，下半区偏向下分屏。
+ * - 中心 50%×50%：按竖向中线分左右（正中取右），不滞回；
+ * - 其余：归一化最近边（同距按 左、右、上、下），边与边之间 3px 滞回防抖。
  *
  * @param {{ x: number, y: number, w: number, h: number }} rect 视口绝对像素矩形
  * @param {number} x clientX
@@ -48,14 +50,19 @@ export function edgeAt(rect, x, y, prevEdge = null, hysteresisPx = HYSTERESIS_PX
     bottom: 1 - v,
   };
 
-  // 全域覆盖：四边无死角候选，横向优先序保底对角线
+  // 同距按 左、右、上、下（稳定排序保留该顺序）
   const order = ['left', 'right', 'top', 'bottom'];
   const candidates = order.map((edge) => ({ edge, d: distMap[edge] }));
 
   candidates.sort((a, b) => a.d - b.d);
   const best = candidates[0];
 
-  // 滞回防抖处理：交界处施加像素级阈值，杜绝斜向移动时边缘高频抖动
+  // 中心 50%×50%：按竖向中线分左右，正中取右
+  if (best.d >= CENTER_CORE) {
+    return x < rect.x + rect.w / 2 ? 'left' : 'right';
+  }
+
+  // 滞回防抖处理：边与边交界处施加像素级阈值，杜绝斜向移动时边缘高频抖动
   if (prevEdge && prevEdge !== best.edge) {
     const prevCandidate = candidates.find((c) => c.edge === prevEdge);
     if (prevCandidate) {
@@ -127,23 +134,8 @@ export function hitTestLeafPanes({ x, y, sourceUid, stageRect, leafRects, root =
       }
 
       const prevEdge = (prevTarget && prevTarget.targetUid === uid) ? prevTarget.edge : null;
-
-      // 测试席与用户契约微调：
-      // 单会话场景（舞台当前仅 1 个可见 Leaf Pane）：中线划分，u < 0.5 一律为 left（左二分屏），u >= 0.5 一律为 right（右二分屏）
-      // 多窗格场景（舞台 >= 2 个 Leaf）：全域四向 Voronoi 判定（偏上/下为上下分，偏左/右为三列/左右分）
-      let edge;
-      if (leafRects.length === 1) {
-        const midX = rect.x + rect.w * 0.5;
-        if (prevEdge === 'left' && x < midX + HYSTERESIS_PX) {
-          edge = 'left';
-        } else if (prevEdge === 'right' && x >= midX - HYSTERESIS_PX) {
-          edge = 'right';
-        } else {
-          edge = (x - rect.x) / rect.w < 0.5 ? 'left' : 'right';
-        }
-      } else {
-        edge = edgeAt(rect, x, y, prevEdge);
-      }
+      // 单叶与多叶同一落区：中心按中线分左右，其余取最近边
+      const edge = edgeAt(rect, x, y, prevEdge);
 
       if (edge) {
         // 顾问加固 R3：基于 dropNode 真实候选拓扑计算预览矩形并统一执行尺寸门禁

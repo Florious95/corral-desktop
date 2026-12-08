@@ -133,9 +133,13 @@ test('web interaction matrix: edge hit testing covers all four drop zones and hy
   assert.equal(edgeAt(rect, 890, 250), 'right');
   assert.equal(edgeAt(rect, 500, 60), 'top');
   assert.equal(edgeAt(rect, 500, 540), 'bottom');
-  assert.equal(edgeAt(rect, 500, 250), 'top');
-  assert.equal(edgeAt(rect, 500, 300, 'left'), 'left');
-  assert.equal(edgeAt(rect, 500, 300, 'left', HYSTERESIS_PX), 'left');
+  // Central 50%×50%: left/right at the midline, exact middle goes right, no hysteresis (native SplitLayout).
+  assert.equal(edgeAt(rect, 500, 250), 'right');
+  assert.equal(edgeAt(rect, 500, 300, 'left'), 'right');
+  // Between edges a held edge survives a <3px lead: top leads left by 0.00275 × 800 = 2.2px here.
+  assert.equal(edgeAt(rect, 179, 98), 'top');
+  assert.equal(edgeAt(rect, 179, 98, 'left'), 'left');
+  assert.equal(edgeAt(rect, 179, 98, 'left', HYSTERESIS_PX), 'left');
   assert.ok(TOLERANCE_PX > 0 && HYSTERESIS_PX > 0 && HOLD_DELAY_MS >= 150);
 });
 

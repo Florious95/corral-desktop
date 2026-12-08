@@ -26,11 +26,12 @@ test('tabDrag: edgeAt omnipresent full-coverage and corner horizontal preference
   const rect = { x: 0, y: 0, w: 400, h: 400 };
 
   // 1. Omnipresent full-coverage: No dead zone!
-  // Left half -> 'left', Right half -> 'right', Upper part -> 'top', Lower part -> 'bottom'
+  // The central 50%×50% splits left/right at the midline (native SplitLayout); the bands take the nearest edge.
   assert.equal(edgeAt(rect, 150, 200), 'left');
   assert.equal(edgeAt(rect, 250, 200), 'right');
-  assert.equal(edgeAt(rect, 200, 150), 'top');
-  assert.equal(edgeAt(rect, 200, 250), 'bottom');
+  assert.equal(edgeAt(rect, 200, 150), 'right');
+  assert.equal(edgeAt(rect, 200, 250), 'right');
+  assert.equal(edgeAt(rect, 199, 150), 'left');
   assert.notEqual(edgeAt(rect, 200, 200), null);
 
   // 2. Left (x < 100)
@@ -959,31 +960,126 @@ test('instant drag & omnipresent dropzone: dx > 4px instant drag and empty stage
   ctrl.dispose();
 });
 
-test('single session split contract: u < 0.5 is left and u >= 0.5 is right regardless of y', () => {
+test('single session split contract: one pane uses the same native zones as several panes', () => {
   const stageRect = { x: 0, y: 0, w: 1000, h: 600 };
   const singleLeaf = [{ uid: 'single-pane', rect: { x: 0, y: 0, w: 1000, h: 600 } }];
 
-  // 1. Left half top/middle/bottom all map to 'left'
+  // 1. Left side: the center splits left; the top and bottom bands split top/bottom (previously all 'left')
   const leftTop = hitTestLeafPanes({ x: 200, y: 50, sourceUid: 'new-agent', stageRect, leafRects: singleLeaf });
-  assert.equal(leftTop.edge, 'left');
+  assert.equal(leftTop.edge, 'top');
   const leftMid = hitTestLeafPanes({ x: 450, y: 300, sourceUid: 'new-agent', stageRect, leafRects: singleLeaf });
   assert.equal(leftMid.edge, 'left');
   const leftBot = hitTestLeafPanes({ x: 100, y: 550, sourceUid: 'new-agent', stageRect, leafRects: singleLeaf });
-  assert.equal(leftBot.edge, 'left');
+  assert.equal(leftBot.edge, 'bottom');
 
-  // 2. Right half top/middle/bottom all map to 'right'
+  // 2. Right side mirrors it (previously all 'right')
   const rightTop = hitTestLeafPanes({ x: 800, y: 50, sourceUid: 'new-agent', stageRect, leafRects: singleLeaf });
-  assert.equal(rightTop.edge, 'right');
+  assert.equal(rightTop.edge, 'top');
   const rightMid = hitTestLeafPanes({ x: 550, y: 300, sourceUid: 'new-agent', stageRect, leafRects: singleLeaf });
   assert.equal(rightMid.edge, 'right');
   const rightBot = hitTestLeafPanes({ x: 900, y: 550, sourceUid: 'new-agent', stageRect, leafRects: singleLeaf });
-  assert.equal(rightBot.edge, 'right');
+  assert.equal(rightBot.edge, 'bottom');
 
-  // 3. Multi-pane uses four-way Voronoi (e.g. left pane top maps to 'top')
+  // 3. Multi-pane uses the same rule (e.g. left pane top band maps to 'top')
   const multiLeaves = [
     { uid: 'pane-left', rect: { x: 0, y: 0, w: 500, h: 600 } },
     { uid: 'pane-right', rect: { x: 500, y: 0, w: 500, h: 600 } },
   ];
   const multiTop = hitTestLeafPanes({ x: 250, y: 50, sourceUid: 'new-agent', stageRect, leafRects: multiLeaves });
   assert.equal(multiTop.edge, 'top');
+});
+
+// ——— S01-B: native SplitLayout drop zones (one pane and several panes alike) ———
+
+const pane = (uid, x, y, w, h) => ({ uid, rect: { x, y, w, h } });
+
+test('S01-B: one pane splits top/bottom near those edges (previously left/right by midline)', () => {
+  const stageRect = { x: 0, y: 0, w: 1000, h: 600 };
+  const root = { kind: 'leaf', uid: 'A' };
+  const leafRects = [pane('A', 0, 0, 1000, 600)];
+  const at = (u, v) => hitTestLeafPanes({ x: u * 1000, y: v * 600, sourceUid: 'B', stageRect, leafRects, root });
+
+  const top = at(0.5, 0.07);
+  assert.equal(top.edge, 'top');
+  assert.deepEqual(top.previewRect, project(dropNode(root, 'B', 'A', 'top'), stageRect, 6).B);
+  assert.deepEqual(top.previewRect, { x: 0, y: 0, w: 1000, h: 297 });
+  const bottom = at(0.5, 0.93);
+  assert.equal(bottom.edge, 'bottom');
+  assert.deepEqual(bottom.previewRect, { x: 0, y: 303, w: 1000, h: 297 });
+  assert.equal(at(0.3, 0.5).edge, 'left');
+  assert.equal(at(0.7, 0.5).edge, 'right');
+});
+
+test('S01-B: several panes split left/right inside the center core (previously the nearest edge)', () => {
+  const stageRect = { x: 0, y: 0, w: 1000, h: 600 };
+  const root = { kind: 'split', axis: 'x', ratio: 0.5, first: { kind: 'leaf', uid: 'A' }, second: { kind: 'leaf', uid: 'B' } };
+  const leafRects = Object.entries(project(root, stageRect, 6)).map(([uid, r]) => ({ uid, rect: r }));
+  const a = leafRects.find((l) => l.uid === 'A').rect;
+  const hit = hitTestLeafPanes({ x: a.x + a.w * 0.49, y: a.y + a.h * 0.26, sourceUid: 'C', stageRect, leafRects, root });
+  assert.equal(hit.targetUid, 'A');
+  assert.equal(hit.edge, 'left');
+  // The preview is the new leaf of the candidate tree: C | A | B equal columns.
+  assert.deepEqual(hit.previewRect, project(dropNode(root, 'C', 'A', 'left'), stageRect, 6).C);
+  assert.deepEqual(hit.previewRect, { x: 0, y: 0, w: 329, h: 600 });
+});
+
+test('S01-B: center core boundaries, exact middle and adjacent-edge hysteresis', () => {
+  const r = { x: 0, y: 0, w: 400, h: 400 };
+  assert.equal(edgeAt(r, 150, 100), 'left', 'v = .25 exactly belongs to the center');
+  assert.equal(edgeAt(r, 150, 99.9), 'top');
+  assert.equal(edgeAt(r, 250, 300), 'right', 'v = .75 exactly belongs to the center');
+  assert.equal(edgeAt(r, 250, 300.1), 'bottom');
+  assert.equal(edgeAt(r, 100, 200), 'left', 'u = .25 exactly: center, left of the midline');
+  assert.equal(edgeAt(r, 200, 200), 'right', 'exact middle goes right');
+  assert.equal(edgeAt(r, 199.9, 200), 'left');
+  // Center ignores a held edge; edges keep a held neighbour within 3px.
+  assert.equal(edgeAt(r, 210, 200, 'left'), 'right');
+  assert.equal(edgeAt(r, 50, 49, 'left'), 'left');
+  assert.equal(edgeAt(r, 50, 45, 'left'), 'top');
+  // Ties prefer left, right, top, bottom.
+  assert.equal(edgeAt(r, 50, 50), 'left');
+  assert.equal(edgeAt(r, 350, 350), 'right');
+});
+
+test('S01-B: self, gutter, outside and too-small candidates are rejected', () => {
+  const stageRect = { x: 0, y: 0, w: 1000, h: 600 };
+  const root = { kind: 'split', axis: 'x', ratio: 0.5, first: { kind: 'leaf', uid: 'A' }, second: { kind: 'leaf', uid: 'B' } };
+  const leafRects = Object.entries(project(root, stageRect, 6)).map(([uid, r]) => ({ uid, rect: r }));
+  assert.equal(hitTestLeafPanes({ x: 100, y: 300, sourceUid: 'A', stageRect, leafRects, root }).type, 'center', 'self');
+  assert.equal(hitTestLeafPanes({ x: 499, y: 300, sourceUid: 'C', stageRect, leafRects, root }), null, 'gutter');
+  assert.equal(hitTestLeafPanes({ x: 1000, y: 300, sourceUid: 'C', stageRect, leafRects, root }), null, 'outside');
+
+  // A left split of one pane fits at 246px wide (120 + 6 + 120) and not at 245px.
+  const lone = { kind: 'leaf', uid: 'A' };
+  const fits = hitTestLeafPanes({ x: 10, y: 300, sourceUid: 'B', stageRect: { x: 0, y: 0, w: 246, h: 600 }, leafRects: [pane('A', 0, 0, 246, 600)], root: lone });
+  assert.equal(fits.type, 'edge');
+  assert.equal(fits.edge, 'left');
+  const short = hitTestLeafPanes({ x: 10, y: 300, sourceUid: 'B', stageRect: { x: 0, y: 0, w: 245, h: 600 }, leafRects: [pane('A', 0, 0, 245, 600)], root: lone });
+  assert.equal(short.type, 'center', 'a 119px leaf is rejected');
+});
+
+test('S01-B: a highlighted drop released outside the stage commits nothing', () => {
+  let dropped = null;
+  const root = { kind: 'leaf', uid: 'A' };
+  const ctrl = new TabDragController({
+    getStageEl: () => ({ getBoundingClientRect: () => ({ left: 280, top: 40, width: 1000, height: 600 }) }),
+    getTabBarEl: () => null,
+    getTabs: () => [{ uid: 'A' }],
+    getRoot: () => root,
+    onDropSplit: (...args) => { dropped = args; },
+  });
+  const overlay = { style: {} };
+  ctrl.mountOverlays(overlay, { style: {} });
+  ctrl.start({ button: 0, pointerId: 1, clientX: 100, clientY: 300, target: {}, currentTarget: { setPointerCapture() {}, releasePointerCapture() {} } },
+    { uid: 'B' }, 'B', { instant: true });
+  ctrl.cachedLeafRects = [pane('A', 280, 40, 1000, 600)];
+  ctrl._onPointerMove({ pointerId: 1, clientX: 1180, clientY: 340 });
+  ctrl.lastX = 1180; ctrl.lastY = 340;
+  ctrl._processFrame();
+  assert.equal(ctrl.lastHit?.edge, 'right', 'right highlight shown over the pane');
+  assert.equal(overlay.style.opacity, '1');
+  ctrl._onPointerUp({ pointerId: 1, clientX: 150, clientY: 300 });
+  assert.equal(dropped, null);
+  assert.equal(ctrl.state, 'idle');
+  ctrl.dispose();
 });
