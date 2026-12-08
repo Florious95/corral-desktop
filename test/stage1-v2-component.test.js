@@ -188,7 +188,8 @@ test('H2 production App: B in-flight Enter survives actual A socket loss', async
   const pending=f.terminal(B).onEnter();
   a.drop();b.receive('input_ack',{req_id:tx.req_id,ok:true});
   await pending;
-  assert.deepEqual(b.of('input').map(i=>[i.ref,i.text]),[[R,'B live in flight'],[R,'']], 'no global clear from A state callback');
+  assert.deepEqual(b.of('input').map(({req_id,...payload})=>payload),
+    [{ref:R,text:'B live in flight'},{ref:R}], 'A state callback must not prevent B’s canonical bare Enter');
   assert.equal(a.of('input').length,0);
 });
 
