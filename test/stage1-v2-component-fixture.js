@@ -87,10 +87,15 @@ export function mount(Component,props={},refs=()=>{},beforeEffects=()=>{}) {
 }
 export function signals() {
   const m=new Map();
+  const key=(name,options)=>`${options===true||options?.capture?'capture':'bubble'}:${name}`;
   return {
-    addEventListener:(name,fn)=>{if(!m.has(name))m.set(name,new Set());m.get(name).add(fn);},
-    removeEventListener:(name,fn)=>m.get(name)?.delete(fn),
-    emit(name,arg={}){for(const f of [...(m.get(name)||[])])f(arg);},
+    addEventListener(name,fn,options){const id=key(name,options);if(!m.has(id))m.set(id,new Set());m.get(id).add(fn);},
+    removeEventListener:(name,fn,options)=>m.get(key(name,options))?.delete(fn),
+    emit(name,arg={},capture){
+      for(const phase of capture===undefined?[true,false]:[capture]){
+        for(const f of [...(m.get(key(name,phase))||[])])f(arg);
+      }
+    },
     dispatchEvent(e){this.emit(e.type,e);return !e.defaultPrevented;},
   };
 }

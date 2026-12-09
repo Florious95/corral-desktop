@@ -855,11 +855,13 @@ test('V2R4 b/H2: real installed xterm target cannot focus a missing A through th
     let stopped=false;
     const e=evt(70,155);e.type='mousedown';e.stopPropagation=()=>{stopped=true;};
     phase='capture';pane.props.onMouseDownCapture?.(e);
+    if(!stopped)h.emit('mousedown',e,true); // ancestor DOM capture registered by TerminalPane
     if(!stopped){phase='target';h.xtermTarget.emit('mousedown',e);}
-    if(!stopped){phase='bubble';pane.props.onMouseDown?.(e);}
+    if(!stopped){phase='bubble';h.emit('mousedown',e,false);}
+    if(!stopped)pane.props.onMouseDown?.(e);
     return [...calls];
   }
-  assert.ok(press().includes('target'),'live positive control uses xterm’s registered mousedown and actual textarea.focus path');
+  assert.deepEqual(press().filter(p=>p==='target'),['target'],'live positive control focuses once from xterm’s installed target');
   a.delta({remove:[R]});assert.equal(f.manager().liveEpoch(A),null);
   assert.deepEqual(press(),[],'after catalog removal but before React rerender, no phase may invoke textarea.focus');
 });
@@ -896,8 +898,18 @@ test('V2R4 c/D1/W4: genuine 650ms reflow does not paint OLD-SIZE-ONLY before the
   t.mock.timers.tick(450);flushXterm(g,t); // t=551, beyond old 500ms, but BEFORE actual reflow proof
   const beforeSnapshot=terminalLine(host,3);
   t.mock.timers.tick(99); // t=650, an allowed Go reflow completion
-  g.a.snapshot(R,'VERIFIED-66-COLS');flushXterm(g,t);
-  g.a.binary(R,'\x1b[3;1HFRESH-DELTA');flushXterm(g,t);
+  let parsed=false;
+  const observer=host.view.term.onWriteParsed(()=>{
+    parsed=terminalLine(host,0)==='VERIFIED-66-COLS'&&terminalLine(host,2)==='FRESH-DELTA';
+  });
+  try{
+    g.a.snapshot(R,'VERIFIED-66-COLS');
+    g.a.binary(R,'\x1b[3;1HFRESH-DELTA');
+    // The stale-delta observation and receipt times are fixed above. Drain xterm's
+    // actual parser after delivery: a canceled fake grace timer may delay its next turn.
+    for(let i=0;i<3&&!parsed;i++){t.mock.timers.tick(1000);flushXterm(g,t);await microtasks();}
+  }finally{observer.dispose();}
+  assert.ok(parsed,'xterm completed parsing the verified snapshot and fresh delta');
   assert.deepEqual([host.view.term.cols,terminalLine(host,0),terminalLine(host,2)],[66,'VERIFIED-66-COLS','FRESH-DELTA']);
   assert.deepEqual(g.counts()[0],[1,1,0]);
   assert.ok(!beforeSnapshot?.includes('OLD-SIZE-ONLY'),'no 500ms silence heuristic may paint the known old-width delta before a genuine late snapshot');
