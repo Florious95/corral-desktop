@@ -34,6 +34,38 @@ const HIDE_CURSOR = new Uint8Array([0x1b, 0x5b, 0x3f, 0x32, 0x35, 0x6c]); // ESC
 const FOLLOW_UP_RE = /^(?:\s*)(?:→|->)\s*Add a follow-up\b/;
 const FOLLOW_UP_PREFIX_RE = /^(?:\s*)(?:→|->)\s*/;
 
+/**
+ * Lay one wrapped logical line, written at `oldCols`, out again at `cols` inside the same rows
+ * (xterm 6 BufferLine internals); cells that no longer fit are cut. A non-last row spans
+ * `oldCols`, less the empty last cell xterm leaves when a wide character wrapped.
+ */
+function relayWrapped(lines, oldCols, cols) {
+  const src = lines.map((line) => line.clone());
+  const blank = new lines[0].constructor(cols);
+  for (const line of lines) {
+    if (line.length > cols) line.resize(cols);
+    line.copyCellsFrom(blank, 0, 0, cols, false);
+  }
+  let row = 0;
+  let col = 0;
+  for (let i = 0; i < src.length; i++) {
+    const s = src[i];
+    const next = src[i + 1];
+    const used = !next ? s.getTrimmedLength()
+      : oldCols - (!s.hasContent(oldCols - 1) && s.getWidth(oldCols - 1) === 1 && next.getWidth(0) === 2 ? 1 : 0);
+    for (let x = 0; x < used; x++) {
+      const w = s.getWidth(x);
+      if (w === 0) continue;
+      if (col + w > cols) {
+        if (++row === lines.length) return;
+        col = 0;
+      }
+      lines[row].copyCellsFrom(s, x, col, w, false);
+      col += w;
+    }
+  }
+}
+
 export function withHiddenCursor(bytes) {
   const hidden = new Uint8Array(bytes.byteLength + HIDE_CURSOR.byteLength);
   hidden.set(bytes);
@@ -486,13 +518,14 @@ export class TerminalView {
   }
 
   /**
-   * D1/W4: the host owns reflow. A narrower grid must not soft-wrap wider lines onto the
-   * rows below (shifting every later row away from the host's cursor addressing), so xterm
-   * resizes with its reflow off (xterm 6 disables it for a winpty backend), then each line is
-   * cut at the new width, the trim xterm itself applies after a reflow.
+   * D1/W4: the host owns reflow, so a column change never moves a row. xterm resizes with its
+   * own reflow off (xterm 6 disables it for a winpty backend; restored right after). A wrapped
+   * logical line (a row and its isWrapped continuations) is laid out again at the new width
+   * inside its own rows, cut where it no longer fits; any other line is cut at the new width.
    */
-  _resizeNarrower(cols, rows) {
+  _resizeInPlace(cols, rows) {
     const { term } = this;
+    const oldCols = term.cols;
     const options = term.options;
     const windowsPty = options?.windowsPty;
     if (options) options.windowsPty = { backend: 'winpty', buildNumber: 1 };
@@ -502,9 +535,13 @@ export class TerminalView {
       if (options) options.windowsPty = windowsPty;
     }
     for (const buffer of [term.buffer?.normal, term.buffer?.alternate]) {
-      for (let y = 0; y < (buffer?.length ?? 0); y++) {
-        const line = buffer.getLine(y)?._line;
-        if (line?.length > cols) line.resize(cols);
+      const at = (y) => buffer.getLine(y)?._line;
+      for (let y = 0; y < (buffer?.length ?? 0);) {
+        const group = [at(y++)];
+        while (y < buffer.length && at(y)?.isWrapped) group.push(at(y++));
+        if (!group[0]) continue;
+        if (group.length > 1) relayWrapped(group, oldCols, cols);
+        else if (group[0].length > cols) group[0].resize(cols);
       }
     }
   }
@@ -515,7 +552,7 @@ export class TerminalView {
       // D1/W4: a local size change keeps the painted rows. A host pane that really reflows
       // answers with a snapshot that replaces the screen; one already at this grid answers
       // nothing, and its untouched rows must stay.
-      if (cols < this.term.cols) this._resizeNarrower(cols, rows);
+      if (cols !== this.term.cols) this._resizeInPlace(cols, rows);
       else this.term.resize(cols, rows);
       if (reportDelay) this._report();
       else {
