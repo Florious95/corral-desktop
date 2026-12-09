@@ -473,6 +473,76 @@ test('D1/W4: ED2 and an identical narrow redraw cannot resurrect the erased wrap
   assert.deepEqual(rows(), [a + 'MIDDLE1234', b, 'FIXED-ROW3'], 'the live clear erased the hidden tail without disturbing the fixed row');
 });
 
+const eraseProbeRows = (term, y, count) => Array.from({ length: count }, (_, i) =>
+  term.buffer.active.getLine(y + i).translateToString(true));
+
+test('D1/W4: selective ED2 erases the hidden wrapped tail in normal and alternate buffers', { timeout: 2000 }, async t => {
+  const a = 'A'.repeat(46), b = 'B'.repeat(36), visible = a + 'MIDDLE1234' + b;
+  const initial = visible + 'TAIL5678\x1b[4;1H';
+  const erase = '\x1b[?2J', redraw = '\x1b[1;1H' + visible + '\x1b[3;1HFIXED-ROW3\x1b[4;1H';
+  const actual = {}, expected = {};
+  for (const [mode, enter] of [['normal', ''], ['alternate', '\x1b[?1049h']]) {
+    const { view, peer, calls, paint, peerWrite, resize } = wrappedResizeFixture(t, 46);
+    await paint('writeSnapshot', enter + initial); // default unprotected cells in either buffer
+    // Native xterm disables alternate-buffer reflow. Feed identical PTY bytes to a normal
+    // narrow peer for the independent erase-then-widen reference in both cases.
+    await peerWrite(initial);
+    assert.equal(view.term.buffer.active.type, mode);
+    assert.deepEqual(eraseProbeRows(view.term, 0, 3), [a + 'MIDDLE1234', b + 'TAIL5678', '']);
+    assert.deepEqual(eraseProbeRows(peer, 0, 3), [a, 'MIDDLE1234' + b, 'TAIL5678']);
+    const reset = t.mock.method(view.term, 'reset');
+    resize(46);
+    assert.deepEqual(eraseProbeRows(view.term, 0, 3), [a, 'MIDDLE1234' + b, '']);
+    await paint('writeDelta', erase);
+    await peerWrite(erase);
+    assert.deepEqual(eraseProbeRows(view.term, 0, 3), ['', '', ''], `${mode}: DECSED really erased the group`);
+    assert.deepEqual(eraseProbeRows(peer, 0, 3), ['', '', '']);
+    await paint('writeDelta', redraw);
+    await peerWrite(redraw);
+    assert.deepEqual(eraseProbeRows(view.term, 0, 3), [a, 'MIDDLE1234' + b, 'FIXED-ROW3']);
+    resize(56);
+    peer.resize(56, 25);
+    assert.deepEqual(eraseProbeRows(peer, 0, 3), [a + 'MIDDLE1234', b, 'FIXED-ROW3']);
+    assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+    actual[mode] = eraseProbeRows(view.term, 0, 3);
+    expected[mode] = eraseProbeRows(peer, 0, 3);
+  }
+  assert.deepEqual(actual, expected, 'an identical redraw must not revive the tail after selective erase');
+});
+
+test('D1/W4: ED0 below, ED1 above and ED3 with no scrollback leave an untouched wrapped tail intact', { timeout: 2000 }, async t => {
+  const a = 'A'.repeat(46), b = 'B'.repeat(36), tail = 'TAIL5678';
+  const initial = '\x1b[2;1HABOVE\x1b[8;1H' + a + 'MIDDLE1234' + b + tail + '\x1b[20;1HBELOW\x1b[17;1H';
+  const cases = [['ED0-below', '\x1b[14;1H\x1b[0J', 'ABOVE', ''],
+    ['ED1-above', '\x1b[5;46H\x1b[1J', '', 'BELOW'], ['ED3-no-scrollback', '\x1b[3J', 'ABOVE', 'BELOW']];
+  const actual = {}, expected = {};
+  for (const [label, erase, above, below] of cases) {
+    const { view, peer, calls, paint, peerWrite, resize } = wrappedResizeFixture(t, 56);
+    await paint('writeSnapshot', initial);
+    await peerWrite(initial);
+    const reset = t.mock.method(view.term, 'reset');
+    resize(46);
+    peer.resize(46, 25);
+    const visible = [a, 'MIDDLE1234' + b];
+    assert.deepEqual(eraseProbeRows(view.term, 7, 2), visible);
+    assert.deepEqual(eraseProbeRows(peer, 7, 3), [...visible, tail]);
+    await paint('writeDelta', erase);
+    await peerWrite(erase);
+    assert.deepEqual(eraseProbeRows(view.term, 7, 2), visible, `${label} did not touch the visible group`);
+    assert.deepEqual(eraseProbeRows(peer, 7, 3), [...visible, tail], `${label} did not touch the peer's tail either`);
+    resize(56);
+    peer.resize(56, 25);
+    assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+    const peerRows = eraseProbeRows(peer, 0, 25);
+    assert.deepEqual([peerRows[1], peerRows[7], peerRows[8], peerRows[19]], [above, a + 'MIDDLE1234', b + tail, below]);
+    actual[label] = eraseProbeRows(view.term, 0, 25);
+    expected[label] = peerRows;
+  }
+  assert.deepEqual(actual, expected, 'an erase away from the wrapped group must preserve its tail at its original rows');
+});
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
