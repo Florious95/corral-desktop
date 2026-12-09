@@ -70,15 +70,15 @@ function rowState(line, n) {
  * as laid out here, so a later wider grid restores them; any write to the rows (or a reset,
  * which replaces every line) drops that. `cursor` `[row, col]` inside the group moves with its
  * logical cell (a cursor clamped by the cut and not positioned since returns to its own cell);
- * returns its new `[row, col]`, or null when the cursor is elsewhere. `marks` are this buffer's
- * cursor-positioning and screen-erase counts (TerminalView._watchWrapped).
+ * returns its new `[row, col]`, or null when the cursor is elsewhere. `marks.moves` is this
+ * buffer's cursor-positioning count (TerminalView._watchWrapped).
  */
 function relayWrapped(lines, oldCols, cols, stash, cursor, marks) {
   const current = wrappedCells(lines, oldCols);
   const kept = stash.get(lines[0]);
-  // No screen erase since, and a wider grid only pads the laid-out rows with blanks, so their
-  // first `laidCols` cells decide.
-  const intact = kept && kept.erases === marks.erases && kept.lines.length === lines.length
+  // No erase reached its cells since, and a wider grid only pads the laid-out rows with blanks,
+  // so their first `laidCols` cells decide.
+  const intact = kept && !kept.erased && kept.lines.length === lines.length
     && kept.lines.every((line, i) => line === lines[i] && rowState(line, kept.laidCols) === kept.after[i]);
   const src = intact ? kept.src : lines.map((line) => line.clone());
   const srcCols = intact ? kept.cols : oldCols;
@@ -129,13 +129,15 @@ function relayWrapped(lines, oldCols, cols, stash, cursor, marks) {
     }
     moved = k === cells.length && row < lines.length ? [row, col] : [lines.length - 1, cols - 1];
   }
-  if (k === cells.length) stash.delete(lines[0]);
+  // Every row of a cut group maps to its entry, so an erase reaching any of them can find it.
+  if (k === cells.length) for (const line of lines) stash.delete(line);
   else {
-    stash.set(lines[0], {
-      lines: [...lines], src, cols: srcCols, laidCols: cols, erases: marks.erases,
+    const entry = {
+      lines: [...lines], src, cols: srcCols, laidCols: cols,
       after: lines.map((line) => rowState(line, cols)),
       cursor: moved && { target, line: lines[moved[0]], x: moved[1], moves: marks.moves },
-    });
+    };
+    for (const line of lines) stash.set(line, entry);
   }
   return moved;
 }
@@ -592,22 +594,45 @@ export class TerminalView {
   }
 
   /**
-   * Per buffer, counts of parsed output that positions the cursor (any net move, plus explicit
-   * positioning CSIs, which may land back on the same cell within one write) and of screen
-   * erases (ED), so a cut wrapped line's saved cursor or kept tail never outlives either.
-   * Observers only: each CSI hook returns false and xterm handles the sequence as usual.
+   * Observers (each CSI hook returns false; xterm handles the sequence as usual):
+   * - per buffer, a count of parsed output that positions the cursor (any net move, plus the
+   *   explicit positioning CSIs, which may land back on the same cell within one write), so a cut
+   *   wrapped line's saved cursor never outlives a move;
+   * - ED (CSI Ps J) and DECSED (CSI ? Ps J), run just before xterm erases: a cut line's kept tail
+   *   is dropped when the erase blanks one of its rows' cells with content (DECSED spares
+   *   protected cells). Ranges as xterm 6: 0 = cursor to end, 1 = start to cursor, 2 = every row;
+   *   3 only removes scrollback lines, which can never match a kept line again.
    */
   _watchWrapped() {
     const { term } = this;
-    const watch = { moves: { normal: 0, alternate: 0 }, erases: { normal: 0, alternate: 0 } };
-    const bump = (kind) => {
-      watch[kind][term.buffer.active.type]++;
+    const watch = { moves: { normal: 0, alternate: 0 } };
+    const moved = () => {
+      watch.moves[term.buffer.active.type]++;
+      return false;
+    };
+    const erase = (selective) => (params) => {
+      const ps = typeof params[0] === 'number' ? params[0] : 0;
+      const stash = this._wrapStash;
+      if (!stash || ps > 2) return false;
+      const b = term.buffer.active;
+      const x = Math.min(b.cursorX, term.cols - 1);
+      const y = Math.min(b.cursorY, term.rows - 1);
+      for (let r = ps === 0 ? y : 0; r <= (ps === 1 ? y : term.rows - 1); r++) {
+        const line = b.getLine(b.baseY + r)?._line;
+        const kept = line && stash.get(line);
+        if (!kept || kept.erased) continue;
+        const end = Math.min(ps === 1 && r === y ? x + 1 : term.cols, line.length);
+        for (let c = ps === 0 && r === y ? x : 0; c < end && !kept.erased; c++) {
+          if (line.hasContent(c) && !(selective && line.isProtected(c))) kept.erased = true;
+        }
+      }
       return false;
     };
     watch.disposables = [
-      term.onCursorMove?.(() => bump('moves')),
-      ...[...'HfABCDEFGd`ae'].map((final) => term.parser?.registerCsiHandler?.({ final }, () => bump('moves'))),
-      term.parser?.registerCsiHandler?.({ final: 'J' }, () => bump('erases')),
+      term.onCursorMove?.(moved),
+      ...[...'HfABCDEFGd`ae'].map((final) => term.parser?.registerCsiHandler?.({ final }, moved)),
+      term.parser?.registerCsiHandler?.({ final: 'J' }, erase(false)),
+      term.parser?.registerCsiHandler?.({ prefix: '?', final: 'J' }, erase(true)),
     ].filter(Boolean);
     return watch;
   }
@@ -647,7 +672,7 @@ export class TerminalView {
           continue;
         }
         const cr = cursors[b].line ? group.indexOf(cursors[b].line) : -1;
-        const marks = { moves: watch.moves[buffer.type], erases: watch.erases[buffer.type] };
+        const marks = { moves: watch.moves[buffer.type] };
         const moved = relayWrapped(group, oldCols, cols, stash, cr < 0 ? null : [cr, cursors[b].x], marks);
         const raw = buffer._buffer;
         if (moved && raw) {
