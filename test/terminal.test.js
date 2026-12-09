@@ -543,6 +543,100 @@ test('D1/W4: ED0 below, ED1 above and ED3 with no scrollback leave an untouched 
   assert.deepEqual(actual, expected, 'an erase away from the wrapped group must preserve its tail at its original rows');
 });
 
+const partialEraseA = 'A'.repeat(46), partialEraseB = 'B'.repeat(36), partialEraseTail = 'TAIL5678';
+const partialErasePrefix = partialEraseA + 'MIDDLE1234' + partialEraseB;
+const partialEraseModes = [['normal', ''], ['alternate', '\x1b[?1049h']];
+const protectCells = protect => `\x1b[${protect ? 1 : 0}"q`;
+
+for (const [label, headProtected, tailProtected, redraws] of [
+  ['all protected', true, true, [false]],
+  ['only tail protected', false, true, [false, true]],
+  ['only prefix protected', true, false, [true]],
+]) {
+  test(`D1/W4: DECSED respects per-cell protection (${label})`, { timeout: 2000 }, async t => {
+    const actual = {}, expected = {};
+    for (const [mode, enter] of partialEraseModes) for (const redraw of redraws) {
+      const { view, peer, calls, paint, peerWrite, resize } = wrappedResizeFixture(t, 46);
+      const prefix = protectCells(headProtected) + partialErasePrefix;
+      const park = protectCells(false) + '\x1b[8;1H';
+      const initial = enter + prefix + protectCells(tailProtected) + partialEraseTail + park;
+      const narrow = [partialEraseA, 'MIDDLE1234' + partialEraseB];
+      await paint('writeSnapshot', initial);
+      await peerWrite(initial);
+      assert.equal(view.term.buffer.active.type, mode);
+      assert.equal(peer.buffer.active.type, mode);
+      assert.deepEqual(eraseProbeRows(peer, 0, 3), [...narrow, partialEraseTail]);
+      const reset = t.mock.method(view.term, 'reset');
+      resize(46);
+      assert.deepEqual(eraseProbeRows(view.term, 0, 3), [...narrow, '']);
+      await paint('writeDelta', '\x1b[?2J');
+      await peerWrite('\x1b[?2J');
+      const head = headProtected ? narrow : ['', ''];
+      assert.deepEqual(eraseProbeRows(view.term, 0, 2), head);
+      assert.deepEqual(eraseProbeRows(peer, 0, 3), [...head, tailProtected ? partialEraseTail : '']);
+      if (redraw) {
+        const bytes = '\x1b[1;1H' + prefix + park; // same attributes; never redraw the last eight cells
+        await paint('writeDelta', bytes);
+        await peerWrite(bytes);
+        assert.deepEqual(eraseProbeRows(view.term, 0, 2), narrow);
+      }
+      resize(56);
+      peer.resize(56, 25);
+      assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+      assert.equal(reset.mock.callCount(), 0);
+      // Native alternate does not reflow. Compare the surviving text, not its row breaks.
+      const viewport = term => eraseProbeRows(term, 0, 25).join('');
+      const key = `${mode}/${redraw ? 'prefix redraw' : 'no redraw'}`;
+      expected[key] = (headProtected || redraw ? partialErasePrefix : '') + (tailProtected ? partialEraseTail : '');
+      assert.equal(viewport(peer), expected[key], key);
+      actual[key] = viewport(view.term);
+    }
+    assert.deepEqual(actual, expected);
+  });
+}
+
+for (const [label, modes, erase, repaint, keepTail] of [
+  ['ED0 starting at the narrow third continuation row', partialEraseModes.slice(0, 1), '\x1b[5;1H\x1b[0J', '', false],
+  ['ED1 ending at the first cell of the wrapped group', partialEraseModes, '\x1b[3;1H\x1b[1J', 'A', true],
+]) {
+  test(`D1/W4: ${label} affects only the cells in its range`, { timeout: 2000 }, async t => {
+    const actual = {}, expected = {};
+    for (const [mode, enter] of modes) {
+      const { view, peer, calls, paint, peerWrite, resize } = wrappedResizeFixture(t, 56);
+      const initial = enter + '\x1b[3;1H' + partialErasePrefix + partialEraseTail + '\x1b[8;1H';
+      const wide = [partialEraseA + 'MIDDLE1234', partialEraseB + partialEraseTail, ''];
+      await paint('writeSnapshot', initial);
+      await peerWrite(initial);
+      assert.equal(view.term.buffer.active.type, mode);
+      assert.equal(peer.buffer.active.type, mode);
+      assert.deepEqual(eraseProbeRows(view.term, 2, 3), wide);
+      assert.deepEqual(eraseProbeRows(peer, 2, 3), wide);
+      const reset = t.mock.method(view.term, 'reset');
+      resize(46);
+      peer.resize(46, 25);
+      if (!keepTail) assert.equal(eraseProbeRows(peer, 4, 1)[0], partialEraseTail);
+      await paint('writeDelta', erase);
+      await peerWrite(erase);
+      if (keepTail) {
+        const first = term => term.buffer.active.getLine(2).getCell(0).getChars();
+        assert.equal(first(view.term), '');
+        assert.equal(first(peer), '');
+      } else assert.equal(eraseProbeRows(peer, 4, 1)[0], '');
+      const park = repaint + '\x1b[8;1H'; // repaint only the erased first cell, if any
+      await paint('writeDelta', park);
+      await peerWrite(park);
+      resize(56);
+      peer.resize(56, 25);
+      assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+      assert.equal(reset.mock.callCount(), 0);
+      expected[mode] = [wide[0], partialEraseB + (keepTail ? partialEraseTail : ''), ''];
+      assert.deepEqual(eraseProbeRows(peer, 2, 3), expected[mode]);
+      actual[mode] = eraseProbeRows(view.term, 2, 3);
+    }
+    assert.deepEqual(actual, expected);
+  });
+}
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
