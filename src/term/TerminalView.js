@@ -69,14 +69,16 @@ function rowState(line, n) {
  * Cells that no longer fit are cut on screen but kept in `stash` while these rows stay exactly
  * as laid out here, so a later wider grid restores them; any write to the rows (or a reset,
  * which replaces every line) drops that. `cursor` `[row, col]` inside the group moves with its
- * logical cell (a cursor clamped by the cut and not moved since returns to its own cell);
- * returns its new `[row, col]`, or null when the cursor is elsewhere.
+ * logical cell (a cursor clamped by the cut and not positioned since returns to its own cell);
+ * returns its new `[row, col]`, or null when the cursor is elsewhere. `marks` are this buffer's
+ * cursor-positioning and screen-erase counts (TerminalView._watchWrapped).
  */
-function relayWrapped(lines, oldCols, cols, stash, cursor) {
+function relayWrapped(lines, oldCols, cols, stash, cursor, marks) {
   const current = wrappedCells(lines, oldCols);
   const kept = stash.get(lines[0]);
-  // A wider grid only pads the laid-out rows with blanks, so their first `laidCols` cells decide.
-  const intact = kept && kept.lines.length === lines.length
+  // No screen erase since, and a wider grid only pads the laid-out rows with blanks, so their
+  // first `laidCols` cells decide.
+  const intact = kept && kept.erases === marks.erases && kept.lines.length === lines.length
     && kept.lines.every((line, i) => line === lines[i] && rowState(line, kept.laidCols) === kept.after[i]);
   const src = intact ? kept.src : lines.map((line) => line.clone());
   const srcCols = intact ? kept.cols : oldCols;
@@ -84,8 +86,11 @@ function relayWrapped(lines, oldCols, cols, stash, cursor) {
   let target = null;
   if (cursor) {
     const [cr, cx] = cursor;
-    // Still where the cut put it: its own cell may be one that was cut, so use the saved one.
-    if (intact && kept.cursor?.line === lines[cr] && kept.cursor.x === cx) target = kept.cursor.target;
+    // Not positioned since the cut and still where it put it: its own cell may be one that was
+    // cut, so use the saved one.
+    if (intact && kept.cursor?.moves === marks.moves && kept.cursor.line === lines[cr] && kept.cursor.x === cx) {
+      target = kept.cursor.target;
+    }
     else {
       target = current.filter(([i, x]) => i < cr || (i === cr && x < cx)).length;
       if (cr === lines.length - 1) target += Math.max(0, cx - lines[cr].getTrimmedLength());
@@ -127,9 +132,9 @@ function relayWrapped(lines, oldCols, cols, stash, cursor) {
   if (k === cells.length) stash.delete(lines[0]);
   else {
     stash.set(lines[0], {
-      lines: [...lines], src, cols: srcCols, laidCols: cols,
+      lines: [...lines], src, cols: srcCols, laidCols: cols, erases: marks.erases,
       after: lines.map((line) => rowState(line, cols)),
-      cursor: moved && { target, line: lines[moved[0]], x: moved[1] },
+      cursor: moved && { target, line: lines[moved[0]], x: moved[1], moves: marks.moves },
     });
   }
   return moved;
@@ -587,6 +592,27 @@ export class TerminalView {
   }
 
   /**
+   * Per buffer, counts of parsed output that positions the cursor (any net move, plus explicit
+   * positioning CSIs, which may land back on the same cell within one write) and of screen
+   * erases (ED), so a cut wrapped line's saved cursor or kept tail never outlives either.
+   * Observers only: each CSI hook returns false and xterm handles the sequence as usual.
+   */
+  _watchWrapped() {
+    const { term } = this;
+    const watch = { moves: { normal: 0, alternate: 0 }, erases: { normal: 0, alternate: 0 } };
+    const bump = (kind) => {
+      watch[kind][term.buffer.active.type]++;
+      return false;
+    };
+    watch.disposables = [
+      term.onCursorMove?.(() => bump('moves')),
+      ...[...'HfABCDEFGd`ae'].map((final) => term.parser?.registerCsiHandler?.({ final }, () => bump('moves'))),
+      term.parser?.registerCsiHandler?.({ final: 'J' }, () => bump('erases')),
+    ].filter(Boolean);
+    return watch;
+  }
+
+  /**
    * D1/W4: the host owns reflow, so a column change never moves a row. xterm resizes with its
    * own reflow off (xterm 6 disables it for a winpty backend; restored right after). A wrapped
    * logical line (a row and its isWrapped continuations) is laid out again at the new width
@@ -597,6 +623,7 @@ export class TerminalView {
     const { term } = this;
     const oldCols = term.cols;
     const stash = (this._wrapStash ??= new WeakMap());
+    const watch = (this._wrapWatch ??= this._watchWrapped());
     const buffers = [term.buffer?.normal, term.buffer?.alternate].filter(Boolean);
     // Each buffer's cursor, by line and column, before xterm clamps it to the new width.
     const cursors = buffers.map((b) => ({ line: b.getLine(b.baseY + b.cursorY)?._line, x: b.cursorX }));
@@ -620,7 +647,8 @@ export class TerminalView {
           continue;
         }
         const cr = cursors[b].line ? group.indexOf(cursors[b].line) : -1;
-        const moved = relayWrapped(group, oldCols, cols, stash, cr < 0 ? null : [cr, cursors[b].x]);
+        const marks = { moves: watch.moves[buffer.type], erases: watch.erases[buffer.type] };
+        const moved = relayWrapped(group, oldCols, cols, stash, cr < 0 ? null : [cr, cursors[b].x], marks);
         const raw = buffer._buffer;
         if (moved && raw) {
           raw.y = Math.min(rows - 1, Math.max(0, start + moved[0] - raw.ybase));
@@ -1165,6 +1193,8 @@ export class TerminalView {
     }
     for (const d of this._csiDisposables || []) d?.dispose?.();
     this._csiDisposables = null;
+    for (const d of this._wrapWatch?.disposables || []) d?.dispose?.();
+    this._wrapWatch = null;
     try { this.term.dispose(); } catch { /* 已 dispose */ }
   }
 
