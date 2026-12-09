@@ -62,15 +62,41 @@ function cellState(line, c) {
 }
 
 /**
- * A kept entry still describes `lines`: the same rows, each laid-out cell either unchanged or
- * now blank (erased). Different content in any of them is a rewrite of that line.
+ * Row `i` of a kept entry still holds what was laid out there: each cell unchanged or now blank
+ * (erased). Different content in any of them is a rewrite of that line.
  */
-const keptHolds = (kept, lines) => kept.lines.length === lines.length && kept.lines.every((line, i) => line === lines[i]
-  && line.length >= kept.laidCols && kept.after[i].every((state, c) => state === cellState(line, c) || !line.hasContent(c)));
+const rowHolds = (kept, i) => kept.lines[i].length >= kept.laidCols
+  && kept.after[i].every((state, c) => state === cellState(kept.lines[i], c) || !kept.lines[i].hasContent(c));
+
+/**
+ * Check a kept entry found at buffer row `top`, dropping it when it no longer describes its line:
+ * its rows moved, a row was rewritten, or (for a line kept after a relayout) the line grew past
+ * its rows. A reserved row written since is a line of its own; the line keeps the rows before it.
+ */
+function settleKept(kept, top, at, stash) {
+  const drop = () => {
+    for (const own of kept.lines) if (stash.get(own) === kept) stash.delete(own);
+    return false;
+  };
+  if (!kept.lines.every((own, n) => at(top + n) === own)) return drop();
+  if (kept.reserved !== undefined) {
+    const written = kept.lines.findIndex((_, i) => i >= kept.reserved && !rowHolds(kept, i));
+    if (written >= 0) {
+      for (const own of kept.lines.slice(written)) if (stash.get(own) === kept) stash.delete(own);
+      kept.lines = kept.lines.slice(0, written);
+      kept.after = kept.after.slice(0, written);
+    }
+    if (at(top + kept.lines.length)?.isWrapped) return drop();
+  }
+  return kept.lines.every((_, i) => rowHolds(kept, i)) || drop();
+}
 
 const keptAlive = (kept) => kept.tail.some((t) => !t.dead);
 
-/** Kept rows that still belong to the line: live cut-off cells, or rows reserved after a widen. */
+/**
+ * Kept rows that still belong to the line: live cut-off cells, or a line laid out from a wrapped
+ * one (with any rows a widen emptied reserved for it).
+ */
 const keptUsable = (kept) => keptAlive(kept) || kept.reserved !== undefined;
 
 /**
@@ -195,7 +221,8 @@ function relayWrapped(lines, oldCols, cols, stash, cursor, marks, kept) {
     ...more,
   });
   // Rows a wider grid leaves empty are blank lines of their own (xterm drops them), reserved for
-  // the line while untouched so a narrower grid can wrap it into them again.
+  // the line while untouched so a narrower grid can wrap it into them again. A fitting line stays
+  // known as wrapped, so a narrower grid keeps what it cuts instead of dropping it.
   const used = k ? place[k - 1][0] + 1 : 0;
   for (let i = Math.max(used, 1); i < lines.length; i++) lines[i].isWrapped = false;
   let entry = null;
@@ -206,7 +233,7 @@ function relayWrapped(lines, oldCols, cols, stash, cursor, marks, kept) {
       })),
       cursor: moved && { target, line: lines[moved[0]], x: moved[1], moves: marks.moves },
     });
-  } else if (used && used < lines.length) entry = entryOf({ reserved: used });
+  } else if (used) entry = entryOf({ reserved: used });
   for (const line of lines) {
     if (entry) stash.set(line, entry);
     else stash.delete(line);
@@ -675,7 +702,7 @@ export class TerminalView {
    *   (DECSED spares protected cells). Ranges as xterm 6: 0 = cursor to end, 1 = start to cursor,
    *   2 = every row; 3 only removes scrollback lines, which can never match a kept line again.
    *   It also clears those rows' wrap flags as xterm does. Erased cells on the line's own rows are
-   *   simply blank now (see keptHolds). Kept rows it cuts off from their line become lines of their
+   *   simply blank now (see rowHolds). Kept rows it cuts off from their line become lines of their
    *   own on the rows they wrapped to, when the erase leaves those rows empty.
    */
   _watchWrapped() {
@@ -705,10 +732,7 @@ export class TerminalView {
         if (kept?.lines[0] !== line) continue;
         const at = (n) => b.getLine(n)?._line;
         // Rewritten since it was cut (or its rows moved): nothing of it is kept any more.
-        if (!kept.lines.every((own, n) => at(i + n) === own) || !keptHolds(kept, kept.lines)) {
-          for (const own of kept.lines) if (stash.get(own) === kept) stash.delete(own);
-          continue;
-        }
+        if (!settleKept(kept, i, at, stash)) continue;
         for (const t of kept.tail) {
           const r = i - b.baseY + t.r;
           if (!t.dead && !(selective && t.prot) && (hit(r, t.c) || (t.w === 2 && hit(r, t.c + 1)))) t.dead = true;
@@ -730,8 +754,37 @@ export class TerminalView {
       }
       return false;
     };
+    // EL / DECSEL / ECH / DCH / ICH on a row where kept cells would have wrapped to: first note any
+    // write there since the cut (it may be erased back to blank now), then the cells this one
+    // reaches (DECSEL sparing protected ones) can no longer be put back onto that row.
+    const edit = (range, selective = false) => (params) => {
+      const stash = this._wrapStash;
+      if (!stash) return false;
+      const b = term.buffer.active;
+      const at = (n) => b.getLine(n)?._line;
+      const x = Math.min(b.cursorX, term.cols - 1);
+      const y = Math.min(b.cursorY, term.rows - 1);
+      const [from, to] = range(typeof params[0] === 'number' ? params[0] : 0, x);
+      for (let i = 0; i < b.length; i++) {
+        const line = at(i);
+        const kept = line && stash.get(line);
+        if (kept?.lines[0] !== line || !kept.tail.length) continue;
+        markOverwritten(kept, i, at);
+        for (const t of kept.tail) {
+          if (i - b.baseY + t.r === y && t.c + t.w > from && t.c < to && !(selective && t.prot)) t.over = true;
+        }
+      }
+      return false;
+    };
+    const inLine = (ps, x) => [[x, term.cols], [0, x + 1], [0, term.cols]][ps] ?? [0, 0];
+    const toEnd = (_, x) => [x, term.cols];
     watch.disposables = [
       term.onCursorMove?.(moved),
+      term.parser?.registerCsiHandler?.({ final: 'K' }, edit(inLine)),
+      term.parser?.registerCsiHandler?.({ prefix: '?', final: 'K' }, edit(inLine, true)),
+      term.parser?.registerCsiHandler?.({ final: 'X' }, edit((n, x) => [x, x + (n || 1)])),
+      term.parser?.registerCsiHandler?.({ final: 'P' }, edit(toEnd)),
+      term.parser?.registerCsiHandler?.({ final: '@' }, edit(toEnd)),
       ...[...'HfABCDEFGd`ae'].map((final) => term.parser?.registerCsiHandler?.({ final }, moved)),
       term.parser?.registerCsiHandler?.({ final: 'J' }, erase(false)),
       term.parser?.registerCsiHandler?.({ prefix: '?', final: 'J' }, erase(true)),
@@ -770,8 +823,7 @@ export class TerminalView {
         // A cut line with live kept cells stays one line even where an erase cleared its rows'
         // wrap flags; otherwise the flags group the rows.
         const e = stash.get(at(y));
-        const kept = e?.lines[0] === at(y) && keptUsable(e) && e.lines.every((line, i) => at(y + i) === line)
-          && keptHolds(e, e.lines) ? e : null;
+        const kept = e?.lines[0] === at(y) && keptUsable(e) && settleKept(e, y, at, stash) ? e : null;
         // Where an erase split the line's own rows, the earlier parts are lines of their own:
         // the kept entry covers only the last part, and the rows are read again.
         const cut = kept ? kept.lines.findLastIndex((line, i) => i > 0 && i < (kept.reserved ?? kept.lines.length)
