@@ -420,6 +420,59 @@ test('D1/W4: narrow combining and underline edits each invalidate stale wrapped-
   assert.deepEqual(actual, expected, 'each independent cell edit survives widening and disallows the stale hidden tail');
 });
 
+test('D1/W4: explicit narrow CUP away-and-back replaces the stashed cursor in normal and alternate buffers', { timeout: 2000 }, async t => {
+  const a = 'A'.repeat(46), b = 'B'.repeat(36), tail = 'TAIL5678';
+  const cursor = term => [term.buffer.active.cursorX, term.buffer.active.cursorY];
+  const row2 = term => term.buffer.active.getLine(1).translateToString(true);
+  const actual = {}, expected = {};
+  for (const [mode, enter] of [['normal', ''], ['alternate', '\x1b[?1049h']]) {
+    const { view, peer, calls, paint, peerWrite, resize } = wrappedResizeFixture(t, 56);
+    const initial = enter + a + 'MIDDLE1234' + b + tail;
+    await paint('writeSnapshot', initial);
+    await peerWrite(initial);
+    assert.equal(view.term.buffer.active.type, mode);
+    assert.deepEqual(cursor(view.term), [44, 1]);
+    const reset = t.mock.method(view.term, 'reset');
+    resize(46);
+    assert.deepEqual(cursor(view.term), [45, 1], `${mode} cursor was clamped by shrink`);
+    await paint('writeDelta', '\x1b[2;1H');
+    assert.deepEqual(cursor(view.term), [0, 1]);
+    await paint('writeDelta', '\x1b[2;46H');
+    assert.deepEqual(cursor(view.term), [45, 1], `${mode} deliberately returned to the same coordinates`);
+    resize(56);
+    const restored = cursor(view.term);
+    assert.equal(row2(view.term), b + tail, 'CUP did not change the wrapped text');
+    // Logical cell 46 + 45 (zero-based) maps to column 35 in the second 56-column row.
+    await peerWrite('\x1b[2;36H');
+    assert.deepEqual(cursor(peer), [35, 1]);
+    await paint('writeDelta', '!');
+    await peerWrite('!');
+    assert.equal(row2(peer), 'B'.repeat(35) + '!' + tail);
+    assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+    actual[mode] = { cursor: restored, row2: row2(view.term) };
+    expected[mode] = { cursor: [35, 1], row2: row2(peer) };
+  }
+  assert.deepEqual(actual, expected, 'cursor movement is a real mutation even when it ends at its clamped coordinates');
+});
+
+test('D1/W4: ED2 and an identical narrow redraw cannot resurrect the erased wrapped tail', { timeout: 2000 }, async t => {
+  const { view, calls, paint, resize } = wrappedResizeFixture(t, 56);
+  const a = 'A'.repeat(46), b = 'B'.repeat(36), visible = a + 'MIDDLE1234' + b;
+  const rows = () => Array.from({ length: 3 }, (_, y) => view.term.buffer.active.getLine(y).translateToString(true));
+  await paint('writeSnapshot', visible + 'TAIL5678\x1b[4;1H');
+  assert.deepEqual(rows(), [a + 'MIDDLE1234', b + 'TAIL5678', '']);
+  const reset = t.mock.method(view.term, 'reset');
+  resize(46);
+  assert.deepEqual(rows(), [a, 'MIDDLE1234' + b, '']);
+  await paint('writeDelta', '\x1b[2J\x1b[1;1H' + visible + '\x1b[3;1HFIXED-ROW3\x1b[4;1H');
+  assert.deepEqual(rows(), [a, 'MIDDLE1234' + b, 'FIXED-ROW3'], 'the original two rows now happen to look identical');
+  resize(56);
+  assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+  assert.equal(reset.mock.callCount(), 0);
+  assert.deepEqual(rows(), [a + 'MIDDLE1234', b, 'FIXED-ROW3'], 'the live clear erased the hidden tail without disturbing the fixed row');
+});
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
