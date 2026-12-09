@@ -34,107 +34,119 @@ const HIDE_CURSOR = new Uint8Array([0x1b, 0x5b, 0x3f, 0x32, 0x35, 0x6c]); // ESC
 const FOLLOW_UP_RE = /^(?:\s*)(?:→|->)\s*Add a follow-up\b/;
 const FOLLOW_UP_PREFIX_RE = /^(?:\s*)(?:→|->)\s*/;
 
-/** Logical cells `[row, x, width]` of a wrapped line laid out `cols` wide (xterm 6 BufferLine). */
-function wrappedCells(lines, cols) {
+/**
+ * Logical cells `[line, x, width, row]` of a wrapped line laid out `cols` wide (xterm 6
+ * BufferLine). A non-last row spans `cols`, less the empty last cell xterm leaves when a wide
+ * char wrapped; the last row is trimmed unless a kept tail follows (`tailWidth`: width of its
+ * first cell), in which case it counts in full too.
+ */
+function wrappedCells(lines, cols, tailWidth = 0) {
   const cells = [];
   lines.forEach((line, i) => {
-    const next = lines[i + 1];
-    // A non-last row spans `cols`, less the empty last cell xterm leaves when a wide char wrapped.
-    const used = !next ? line.getTrimmedLength()
-      : cols - (!line.hasContent(cols - 1) && line.getWidth(cols - 1) === 1 && next.getWidth(0) === 2 ? 1 : 0);
+    const last = i === lines.length - 1;
+    const nextWidth = last ? tailWidth : lines[i + 1].getWidth(0);
+    const used = last && !tailWidth ? line.getTrimmedLength()
+      : cols - (!line.hasContent(cols - 1) && line.getWidth(cols - 1) === 1 && nextWidth === 2 ? 1 : 0);
     for (let x = 0; x < used; x++) {
       const w = line.getWidth(x);
-      if (w) cells.push([i, x, w]);
+      if (w) cells.push([line, x, w, i]);
     }
   });
   return cells;
 }
 
-/**
- * A row's first `n` cells as text: characters (combined ones included), width, colours and the
- * extended underline / hyperlink attributes (xterm 6 side tables), plus its wrap flag.
- */
-function rowState(line, n) {
-  if (line.length < n) return null;
-  const out = [line.isWrapped];
-  for (let i = 0; i < n; i++) {
-    const ext = line._extendedAttrs?.[i];
-    out.push(line.getString(i), line.getWidth(i), line.getFg(i), line.getBg(i), ext ? `${ext.ext}:${ext.urlId}` : '');
-  }
-  return out.join('|');
+/** A cell as text: characters (combined ones included), width, colours, extended underline / hyperlink. */
+function cellState(line, c) {
+  const ext = line._extendedAttrs?.[c];
+  return `${line.getString(c)}|${line.getWidth(c)}|${line.getFg(c)}|${line.getBg(c)}|${ext ? `${ext.ext}:${ext.urlId}` : ''}`;
 }
 
 /**
- * Lay one wrapped logical line (written at `oldCols`) out again at `cols` inside its own rows.
- * Cells that no longer fit are cut on screen but kept in `stash` while these rows stay exactly
- * as laid out here, so a later wider grid restores them; any write to the rows (or a reset,
- * which replaces every line) drops that. `cursor` `[row, col]` inside the group moves with its
- * logical cell (a cursor clamped by the cut and not positioned since returns to its own cell);
- * returns its new `[row, col]`, or null when the cursor is elsewhere. `marks.moves` is this
- * buffer's cursor-positioning count (TerminalView._watchWrapped).
+ * A kept entry still describes `lines`: the same rows, each laid-out cell either unchanged or
+ * now blank (erased). Different content in any of them is a rewrite of that line.
  */
-function relayWrapped(lines, oldCols, cols, stash, cursor, marks) {
-  const current = wrappedCells(lines, oldCols);
-  const kept = stash.get(lines[0]);
-  // No erase reached its cells since, and a wider grid only pads the laid-out rows with blanks,
-  // so their first `laidCols` cells decide.
-  const intact = kept && !kept.erased && kept.lines.length === lines.length
-    && kept.lines.every((line, i) => line === lines[i] && rowState(line, kept.laidCols) === kept.after[i]);
-  const src = intact ? kept.src : lines.map((line) => line.clone());
-  const srcCols = intact ? kept.cols : oldCols;
-  const cells = intact ? wrappedCells(src, srcCols) : current;
+const keptHolds = (kept, lines) => kept.lines.length === lines.length && kept.lines.every((line, i) => line === lines[i]
+  && line.length >= kept.laidCols && kept.after[i].every((state, c) => state === cellState(line, c) || !line.hasContent(c)));
+
+const keptAlive = (kept) => kept.tail.some((t) => !t.dead);
+
+/**
+ * Lay one wrapped logical line (written at `oldCols`) out again at `cols` inside its own rows.
+ * `kept` (valid, with live cells, or null) is what an earlier cut left: its rows' current cells
+ * come first, then its tail cells (an erased one is a blank). Cells that no longer fit are cut on
+ * screen and kept in `stash` (under every row of the line) with the place each would have
+ * wrapped to below these rows at `cols` and its DECSCA protection, so an erase reaching that
+ * place drops just that cell (TerminalView._watchWrapped) and a later wider grid restores the
+ * rest. `cursor` `[row, col]` inside the line moves with its logical cell (a cursor clamped by
+ * the cut and not positioned since returns to its own cell); returns its new `[row, col]`, or
+ * null when the cursor is elsewhere. `marks.moves` is this buffer's cursor-positioning count.
+ */
+function relayWrapped(lines, oldCols, cols, stash, cursor, marks, kept) {
+  const blankCell = new lines[0].constructor(1);
+  const tail = kept ? kept.tail.flatMap((t) => (t.dead ? Array.from({ length: t.w }, () => [blankCell, 0, 1]) : [[t.s, t.x, t.w]])) : [];
+  const clones = lines.map((line) => line.clone());
+  const current = wrappedCells(clones, oldCols, tail[0]?.[2] ?? 0);
+  const cells = [...current, ...tail];
   let target = null;
   if (cursor) {
     const [cr, cx] = cursor;
     // Not positioned since the cut and still where it put it: its own cell may be one that was
     // cut, so use the saved one.
-    if (intact && kept.cursor?.moves === marks.moves && kept.cursor.line === lines[cr] && kept.cursor.x === cx) {
+    if (kept?.cursor?.moves === marks.moves && kept.cursor.line === lines[cr] && kept.cursor.x === cx) {
       target = kept.cursor.target;
-    }
-    else {
-      target = current.filter(([i, x]) => i < cr || (i === cr && x < cx)).length;
-      if (cr === lines.length - 1) target += Math.max(0, cx - lines[cr].getTrimmedLength());
+    } else {
+      target = current.filter(([, x, , i]) => i < cr || (i === cr && x < cx)).length;
+      if (cr === lines.length - 1 && !tail.length) target += Math.max(0, cx - clones[cr].getTrimmedLength());
     }
   }
   const blank = new lines[0].constructor(cols);
-  for (const line of lines) {
+  lines.forEach((line, i) => {
     if (line.length > cols) line.resize(cols);
     line.copyCellsFrom(blank, 0, 0, cols, false);
-  }
+    if (i) line.isWrapped = true;
+  });
+  // Where every cell lands at `cols`, rows past the line's own being virtual.
+  const place = [];
   let row = 0;
   let col = 0;
-  let k = 0;
-  let moved = null;
-  for (; k < cells.length; k++) {
-    const [i, x, w] = cells[k];
+  for (const [, , w] of cells) {
     if (col + w > cols) {
-      if (row + 1 === lines.length) break;
       row++;
       col = 0;
     }
-    if (k === target) moved = [row, col];
-    lines[row].copyCellsFrom(src[i], x, col, w, false);
+    place.push([row, col]);
     col += w;
   }
-  if (target !== null && !moved) {
-    // Past the content blank cells continue the layout; past the group's rows, its last cell.
-    if (k === cells.length) {
-      for (let e = k; e < target; e++) {
+  let k = 0;
+  for (; k < cells.length && place[k][0] < lines.length; k++) {
+    const [s, x, w] = cells[k];
+    lines[place[k][0]].copyCellsFrom(s, x, place[k][1], w, false);
+  }
+  let moved = null;
+  if (target !== null) {
+    if (target < cells.length) moved = place[target];
+    else {
+      // Past the content blank cells continue the layout.
+      for (let e = cells.length; e < target; e++) {
         if (col >= cols) {
           row++;
           col = 0;
         }
         col++;
       }
+      moved = [row, col];
     }
-    moved = k === cells.length && row < lines.length ? [row, col] : [lines.length - 1, cols - 1];
+    if (moved[0] >= lines.length) moved = [lines.length - 1, cols - 1];
   }
-  // Every row of a cut group maps to its entry, so an erase reaching any of them can find it.
   if (k === cells.length) for (const line of lines) stash.delete(line);
   else {
     const entry = {
-      lines: [...lines], src, cols: srcCols, laidCols: cols,
-      after: lines.map((line) => rowState(line, cols)),
+      lines: [...lines],
+      laidCols: cols,
+      after: lines.map((line) => Array.from({ length: cols }, (_, c) => cellState(line, c))),
+      tail: cells.slice(k).map(([s, x, w], h) => ({
+        s, x, w, r: place[k + h][0], c: place[k + h][1], prot: Boolean(s.isProtected(x)), dead: false,
+      })),
       cursor: moved && { target, line: lines[moved[0]], x: moved[1], moves: marks.moves },
     };
     for (const line of lines) stash.set(line, entry);
@@ -598,10 +610,11 @@ export class TerminalView {
    * - per buffer, a count of parsed output that positions the cursor (any net move, plus the
    *   explicit positioning CSIs, which may land back on the same cell within one write), so a cut
    *   wrapped line's saved cursor never outlives a move;
-   * - ED (CSI Ps J) and DECSED (CSI ? Ps J), run just before xterm erases: a cut line's kept tail
-   *   is dropped when the erase blanks one of its rows' cells with content (DECSED spares
-   *   protected cells). Ranges as xterm 6: 0 = cursor to end, 1 = start to cursor, 2 = every row;
-   *   3 only removes scrollback lines, which can never match a kept line again.
+   * - ED (CSI Ps J) and DECSED (CSI ? Ps J), run just before xterm erases: each kept tail cell of
+   *   a cut line, at the place it would have wrapped to, dies when the erase reaches that place
+   *   (DECSED spares protected cells). Ranges as xterm 6: 0 = cursor to end, 1 = start to cursor,
+   *   2 = every row; 3 only removes scrollback lines, which can never match a kept line again.
+   *   Erased cells on the line's own rows are simply blank now (see keptHolds).
    */
   _watchWrapped() {
     const { term } = this;
@@ -617,13 +630,15 @@ export class TerminalView {
       const b = term.buffer.active;
       const x = Math.min(b.cursorX, term.cols - 1);
       const y = Math.min(b.cursorY, term.rows - 1);
-      for (let r = ps === 0 ? y : 0; r <= (ps === 1 ? y : term.rows - 1); r++) {
-        const line = b.getLine(b.baseY + r)?._line;
+      // Viewport row/col the erase reaches; rows below the screen count as below the cursor.
+      const hit = (r, c) => r >= 0 && (ps === 2 || (ps === 0 ? r > y || (r === y && c >= x) : r < y || (r === y && c <= x)));
+      for (let i = 0; i < b.length; i++) {
+        const line = b.getLine(i)?._line;
         const kept = line && stash.get(line);
-        if (!kept || kept.erased) continue;
-        const end = Math.min(ps === 1 && r === y ? x + 1 : term.cols, line.length);
-        for (let c = ps === 0 && r === y ? x : 0; c < end && !kept.erased; c++) {
-          if (line.hasContent(c) && !(selective && line.isProtected(c))) kept.erased = true;
+        if (kept?.lines[0] !== line) continue;
+        for (const t of kept.tail) {
+          const r = i - b.baseY + t.r;
+          if (!t.dead && !(selective && t.prot) && (hit(r, t.c) || (t.w === 2 && hit(r, t.c + 1)))) t.dead = true;
         }
       }
       return false;
@@ -664,8 +679,14 @@ export class TerminalView {
       const at = (y) => buffer.getLine(y)?._line;
       for (let y = 0; y < buffer.length;) {
         const start = y;
-        const group = [at(y++)];
-        while (y < buffer.length && at(y)?.isWrapped) group.push(at(y++));
+        // A cut line with live kept cells stays one line even where an erase cleared its rows'
+        // wrap flags; otherwise the flags group the rows.
+        const e = stash.get(at(y));
+        const kept = e?.lines[0] === at(y) && keptAlive(e) && e.lines.every((line, i) => at(y + i) === line)
+          && keptHolds(e, e.lines) ? e : null;
+        const group = kept ? [...kept.lines] : [at(y)];
+        if (!kept) while (start + group.length < buffer.length && at(start + group.length)?.isWrapped) group.push(at(start + group.length));
+        y += group.length;
         if (!group[0]) continue;
         if (group.length === 1) {
           if (group[0].length > cols) group[0].resize(cols);
@@ -673,7 +694,7 @@ export class TerminalView {
         }
         const cr = cursors[b].line ? group.indexOf(cursors[b].line) : -1;
         const marks = { moves: watch.moves[buffer.type] };
-        const moved = relayWrapped(group, oldCols, cols, stash, cr < 0 ? null : [cr, cursors[b].x], marks);
+        const moved = relayWrapped(group, oldCols, cols, stash, cr < 0 ? null : [cr, cursors[b].x], marks, kept);
         const raw = buffer._buffer;
         if (moved && raw) {
           raw.y = Math.min(rows - 1, Math.max(0, start + moved[0] - raw.ybase));
