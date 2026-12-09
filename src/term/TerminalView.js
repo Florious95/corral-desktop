@@ -485,13 +485,38 @@ export class TerminalView {
     this._fixedGrid = null;
   }
 
+  /**
+   * D1/W4: the host owns reflow. A narrower grid must not soft-wrap wider lines onto the
+   * rows below (shifting every later row away from the host's cursor addressing), so xterm
+   * resizes with its reflow off (xterm 6 disables it for a winpty backend), then each line is
+   * cut at the new width, the trim xterm itself applies after a reflow.
+   */
+  _resizeNarrower(cols, rows) {
+    const { term } = this;
+    const options = term.options;
+    const windowsPty = options?.windowsPty;
+    if (options) options.windowsPty = { backend: 'winpty', buildNumber: 1 };
+    try {
+      term.resize(cols, rows);
+    } finally {
+      if (options) options.windowsPty = windowsPty;
+    }
+    for (const buffer of [term.buffer?.normal, term.buffer?.alternate]) {
+      for (let y = 0; y < (buffer?.length ?? 0); y++) {
+        const line = buffer.getLine(y)?._line;
+        if (line?.length > cols) line.resize(cols);
+      }
+    }
+  }
+
   _commitGrid(cols, rows, { reportDelay = true } = {}) {
     geomTrace('grid_commit', { ref: this.traceRef, rows, cols, report_delay: reportDelay });
     if (cols !== this.term.cols || rows !== this.term.rows) {
       // D1/W4: a local size change keeps the painted rows. A host pane that really reflows
       // answers with a snapshot that replaces the screen; one already at this grid answers
       // nothing, and its untouched rows must stay.
-      this.term.resize(cols, rows);
+      if (cols < this.term.cols) this._resizeNarrower(cols, rows);
+      else this.term.resize(cols, rows);
       if (reportDelay) this._report();
       else {
         this._lastDims = `${rows}x${cols}`;
