@@ -251,6 +251,50 @@ test('D1/W4: silent settled shrink preserves fixed rows without wrapping obsolet
   }
 });
 
+test('D1/W4: a silent shrink and widen preserve the original soft-wrapped logical line', { timeout: 2000 }, async t => {
+  class BufferTerminal extends Terminal { open() {} }
+  const { view, container, calls } = makeView({ TerminalCtor: BufferTerminal,
+    initialCols: 56, initialRows: 25, cellMetrics: { w: 8, h: 16 } });
+  const peer = new Terminal({ cols: 56, rows: 25, scrollback: 0 });
+  const screen = term => {
+    const buffer = term.buffer.active;
+    return { rows: Array.from({ length: 3 }, (_, row) => buffer.getLine(row).translateToString(true)),
+      secondRowWrapped: buffer.getLine(1).isWrapped };
+  };
+  const prefix = 'A'.repeat(46);
+  const initial = prefix + 'MIDDLE1234TAIL\x1b[3;1HFIXED-ROW3\x1b[4;1H';
+  const wide = { rows: [prefix + 'MIDDLE1234', 'TAIL', 'FIXED-ROW3'], secondRowWrapped: true };
+  const narrow = { rows: [prefix, 'MIDDLE1234TAIL', 'FIXED-ROW3'], secondRowWrapped: true };
+  try {
+    view.open();
+    assert.equal(view.term.options.scrollback, 0, 'use the shipped local scrollback');
+    await new Promise(resolve => {
+      const parsed = view.term.onWriteParsed(() => { parsed.dispose(); resolve(); });
+      view.writeSnapshot(new TextEncoder().encode(initial));
+    });
+    await new Promise(resolve => peer.write(initial, resolve));
+    assert.deepEqual(screen(view.term), wide, 'real xterm wrapped TAIL before any resize');
+    assert.deepEqual(screen(peer), wide);
+    assert.equal(view.term.buffer.active.cursorY, 3);
+    const reset = t.mock.method(view.term, 'reset');
+    const seen = [];
+    for (const [cols, expected] of [[46, narrow], [56, wide]]) {
+      container.clientWidth = cols * 8;
+      view.fit({ immediate: true, sync: true });
+      assert.equal(view.term.cols, cols);
+      peer.resize(cols, 25);
+      assert.deepEqual(screen(peer), expected);
+      seen.push(screen(view.term));
+    }
+    assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]], 'one initial grid report and exactly two settled resizes');
+    assert.equal(reset.mock.callCount(), 0, 'both resizes are silent; no reset or snapshot');
+    assert.deepEqual(seen, [narrow, wide], 'true wrapped text must not be discarded or move the fixed row');
+  } finally {
+    view.dispose();
+    peer.dispose();
+  }
+});
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
