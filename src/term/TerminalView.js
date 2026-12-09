@@ -638,7 +638,8 @@ export class TerminalView {
    *   (DECSED spares protected cells). Ranges as xterm 6: 0 = cursor to end, 1 = start to cursor,
    *   2 = every row; 3 only removes scrollback lines, which can never match a kept line again.
    *   It also clears those rows' wrap flags as xterm does. Erased cells on the line's own rows are
-   *   simply blank now (see keptHolds).
+   *   simply blank now (see keptHolds). Kept rows it cuts off from their line become lines of their
+   *   own on the rows they wrapped to, when the erase leaves those rows empty.
    */
   _watchWrapped() {
     const { term } = this;
@@ -659,6 +660,8 @@ export class TerminalView {
       const hit = (r, c) => r >= 0 && (ps === 2 || (ps === 0 ? r > y || (r === y && c >= x) : r < y || (r === y && c <= x)));
       const unwraps = (r) => r >= 0 && (ps === 2 || (ps === 0 ? r > y || (r === y && x === 0)
         : r <= y || (r === y + 1 && x + 1 >= term.cols)));
+      // A row cell this erase leaves standing (content outside its reach, or DECSED-protected).
+      const stands = (line, r, c) => line.hasContent(c) && !(hit(r, c) && !(selective && line.isProtected(c)));
       for (let i = 0; i < b.length; i++) {
         const line = b.getLine(i)?._line;
         const kept = line && stash.get(line);
@@ -668,6 +671,17 @@ export class TerminalView {
           if (!t.dead && !(selective && t.prot) && (hit(r, t.c) || (t.w === 2 && hit(r, t.c + 1)))) t.dead = true;
           if (unwraps(r)) kept.unwrapped.add(t.r);
         }
+        // Cut off from the line, the kept rows are lines of their own, which xterm shows on the
+        // rows they wrapped to: put what survives there, if this erase leaves those rows empty.
+        if (!kept.unwrapped.has(kept.tail[0].r)) continue;
+        const rows = [...new Set(kept.tail.map((t) => t.r))];
+        const real = rows.map((r) => b.getLine(i + r)?._line);
+        const free = real.every((row, n) => row && row.length >= kept.laidCols
+          && !Array.from({ length: row.length }, (_, c) => stands(row, i - b.baseY + rows[n], c)).some(Boolean));
+        if (!free) continue;
+        for (const t of kept.tail) if (!t.dead) b.getLine(i + t.r)._line.copyCellsFrom(t.s, t.x, t.c, t.w, false);
+        real.forEach((row, n) => { row.isWrapped = !kept.unwrapped.has(rows[n]); });
+        for (const own of kept.lines) stash.delete(own);
       }
       return false;
     };
@@ -712,11 +726,23 @@ export class TerminalView {
         const e = stash.get(at(y));
         const kept = e?.lines[0] === at(y) && keptAlive(e) && e.lines.every((line, i) => at(y + i) === line)
           && keptHolds(e, e.lines) ? e : null;
+        // Where an erase split the line's own rows, the earlier parts are lines of their own:
+        // the kept entry covers only the last part, and the rows are read again.
+        const cut = kept ? kept.lines.findLastIndex((line, i) => i > 0 && !line.isWrapped) : -1;
+        if (cut > 0) {
+          for (const line of kept.lines.slice(0, cut)) stash.delete(line);
+          kept.lines = kept.lines.slice(cut);
+          kept.after = kept.after.slice(cut);
+          for (const t of kept.tail) t.r -= cut;
+          kept.unwrapped = new Set([...kept.unwrapped].map((r) => r - cut));
+          kept.cursor = null;
+          continue;
+        }
         const group = kept ? [...kept.lines] : [at(y)];
         if (!kept) while (start + group.length < buffer.length && at(start + group.length)?.isWrapped) group.push(at(start + group.length));
         y += group.length;
         if (!group[0]) continue;
-        if (group.length === 1) {
+        if (group.length === 1 && !kept) {
           if (group[0].length > cols) group[0].resize(cols);
           continue;
         }
