@@ -758,6 +758,135 @@ test('D1/W4: partial DECSCA selective erase preserves the empty rows and leading
   assert.deepEqual(actual, expected);
 });
 
+function decCells(term, row, cols = term.cols) {
+  const line = term.buffer.active.getLine(row - 1);
+  return Array.from({ length: cols }, (_, col) => {
+    const cell = line.getCell(col);
+    return [cell.getChars(), Boolean(cell.isProtected())];
+  });
+}
+
+function decCellDifferences(term, peer, phase) {
+  const diffs = [];
+  const actual = decHardScreen(term), expected = decHardScreen(peer);
+  for (let row = 1; row <= 12; row++) {
+    const a = actual[row - 1], e = expected[row - 1];
+    if (a.text !== e.text || a.isWrapped !== e.isWrapped) diffs.push({ phase, row, actual: a, expected: e });
+    const ac = decCells(term, row), ec = decCells(peer, row);
+    for (let col = 0; col < ac.length; col++) {
+      if (ac[col][0] !== ec[col][0] || ac[col][1] !== ec[col][1]) {
+        diffs.push({ phase, row, col: col + 1, actual: ac[col], expected: ec[col] });
+      }
+    }
+  }
+  return diffs;
+}
+
+test('D1/W4: DECSED cannot revive protected tail cells overwritten by live narrow output', { timeout: 2000 }, async t => {
+  const diffs = [];
+  for (const [mode, enter] of partialEraseModes) for (const write of ['', 'REPLACED', 'R']) {
+    const { view, peer, calls, reset, both, resize } = await decHardFixture(t, mode, enter);
+    const label = `${mode}/${write || 'untouched'}`;
+    await both((write ? '\x1b[5;1H' + write : '') + '\x1b[8;1H');
+    assert.deepEqual(decHardCursor(view.term), [8, 1]);
+    assert.deepEqual(decHardCursor(peer), [8, 1]);
+    for (const row of [3, 4]) assert.deepEqual(decCells(view.term, row), decCells(peer, row));
+    const before = Array.from(partialEraseTail, (ch, i) => i < write.length ? [write[i], false] : [ch, true]);
+    const visible = decCells(view.term, 5, 8);
+    assert.deepEqual(decCells(peer, 5, 8), before);
+    assert.deepEqual(visible.slice(0, write.length), before.slice(0, write.length), `${label}: writes match before erase`);
+    // For the untouched suffix normalize only genuinely hidden empty cells to the peer value.
+    const projected = visible.map((cell, i) => i >= write.length && cell[0] === '' && !cell[1] ? before[i] : cell);
+    assert.deepEqual(projected, before, `${label}: the visible projection did not change other cells`);
+    const after = before.map((cell, i) => i < write.length ? ['', false] : cell);
+    await both('\x1b[?2J');
+    for (const [phase, cols] of [['erased at 46', 46], ['first widen', 56], ['second shrink', 46], ['second widen', 56]]) {
+      if (view.term.cols !== cols) resize(cols);
+      assert.deepEqual(decCells(peer, 5, 8), after, `${label}/${phase}`);
+      const delta = decCellDifferences(view.term, peer, `${label}/${phase}`);
+      if (!write) assert.deepEqual(delta, [], 'the untouched protected tail is the positive control');
+      else diffs.push(...delta);
+    }
+    assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46], [12, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+  }
+  assert.deepEqual(diffs, []);
+});
+
+async function decEditFixture(t, initial, peerInitial = initial, peerWidth = 56) {
+  class BufferTerminal extends Terminal { open() {} }
+  const { view, container, calls } = makeView({ TerminalCtor: BufferTerminal,
+    initialCols: 56, initialRows: 12, cellMetrics: { w: 8, h: 16 } });
+  container.clientHeight = 12 * 16;
+  const peer = new Terminal({ cols: peerWidth, rows: 12, scrollback: 0 });
+  t.after(() => { view.dispose(); peer.dispose(); });
+  const encoder = new TextEncoder();
+  const paint = (method, text) => new Promise(resolve => {
+    const parsed = view.term.onWriteParsed(() => { parsed.dispose(); resolve(); });
+    view[method](encoder.encode(text));
+  });
+  const peerWrite = text => new Promise(resolve => peer.write(text, resolve));
+  const both = async text => { await paint('writeDelta', text); await peerWrite(text); };
+  const resize = cols => {
+    container.clientWidth = cols * 8;
+    view.fit({ immediate: true, sync: true });
+    if (peer.cols !== cols) peer.resize(cols, 12);
+    assert.equal(view.term.cols, cols);
+  };
+  view.open();
+  assert.equal(view.term.options.scrollback, 0);
+  await paint('writeSnapshot', initial);
+  await peerWrite(peerInitial);
+  const reset = t.mock.method(view.term, 'reset');
+  resize(46);
+  return { view, peer, calls, reset, both, resize };
+}
+
+test('D1/W4: ?0J cannot restore a hidden tail invalidated by a combining-cell edit', { timeout: 2000 }, async t => {
+  const prefix = '\x1b[3;1He\u0301' + 'A'.repeat(45) + decHardMiddle;
+  const park = '\x1b[8;1H';
+  const initial = prefix + protectCells(true) + partialEraseTail + protectCells(false) + park;
+  const diffs = [];
+  for (const erase of [false, true]) {
+    // A narrow peer seeded with the authoritative visible cells represents an invalidated local stash.
+    const { view, peer, calls, reset, both, resize } = await decEditFixture(t, initial, prefix + park, 46);
+    assert.deepEqual(decCellDifferences(view.term, peer, 'narrow visible cells'), []);
+    await both('\x1b[3;1He\u0300' + park);
+    assert.deepEqual(decCells(view.term, 3, 1), [['e\u0300', false]]);
+    assert.deepEqual(decCellDifferences(view.term, peer, 'after edit'), []);
+    if (erase) await both('\x1b[5;1H\x1b[?0J' + park);
+    resize(56);
+    assert.deepEqual(decCells(peer, 5, 8), Array.from({ length: 8 }, () => ['', false]));
+    assert.equal(decHardScreen(peer).some(row => row.text.includes(partialEraseTail)), false);
+    const delta = decCellDifferences(view.term, peer, erase ? 'with ?0J' : 'without ?0J');
+    if (erase) diffs.push(...delta);
+    else assert.deepEqual(delta, [], 'ordinary widening already respects the edit');
+    assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+  }
+  assert.deepEqual(diffs, []);
+});
+
+test('D1/W4: partial ED0 leaves a hard empty row; a later FRESH never rejoins the old group', { timeout: 2000 }, async t => {
+  const park = '\x1b[8;1H';
+  const { view, peer, calls, reset, both, resize } = await decEditFixture(t, '\x1b[3;1H' + partialErasePrefix + partialEraseTail + park);
+  await both('\x1b[4;11H\x1b[0J' + park);
+  assert.deepEqual(eraseProbeRows(view.term, 2, 3), [partialEraseA, 'MIDDLE1234', '']);
+  assert.deepEqual(eraseProbeRows(peer, 2, 3), [partialEraseA, 'MIDDLE1234', '']);
+  resize(56);
+  assert.deepEqual(decHardScreen(peer)[3], { text: '', isWrapped: false });
+  const diffs = decCellDifferences(view.term, peer, 'widen after ED0');
+  await both('\x1b[4;1HFRESH');
+  assert.deepEqual(decHardScreen(peer)[3], { text: 'FRESH', isWrapped: false });
+  diffs.push(...decCellDifferences(view.term, peer, 'addressed FRESH at 56'));
+  resize(46);
+  const fresh = term => decHardScreen(term).filter(row => row.text.includes('FRESH'));
+  assert.deepEqual(fresh(peer), [{ text: 'FRESH', isWrapped: false }]);
+  assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46]]);
+  assert.equal(reset.mock.callCount(), 0);
+  assert.deepEqual({ diffs, fresh: fresh(view.term) }, { diffs: [], fresh: fresh(peer) });
+});
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
