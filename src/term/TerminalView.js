@@ -50,30 +50,46 @@ function wrappedCells(lines, cols) {
   return cells;
 }
 
-/** `line` still holds every cell of `laid` (a wider grid only pads it with blanks). */
-const stillHolds = (line, laid) => line.isWrapped === laid.isWrapped && line.length >= laid.length
-  && laid._data.every((v, i) => v === line._data[i]);
+/**
+ * A row's first `n` cells as text: characters (combined ones included), width, colours and the
+ * extended underline / hyperlink attributes (xterm 6 side tables), plus its wrap flag.
+ */
+function rowState(line, n) {
+  if (line.length < n) return null;
+  const out = [line.isWrapped];
+  for (let i = 0; i < n; i++) {
+    const ext = line._extendedAttrs?.[i];
+    out.push(line.getString(i), line.getWidth(i), line.getFg(i), line.getBg(i), ext ? `${ext.ext}:${ext.urlId}` : '');
+  }
+  return out.join('|');
+}
 
 /**
  * Lay one wrapped logical line (written at `oldCols`) out again at `cols` inside its own rows.
  * Cells that no longer fit are cut on screen but kept in `stash` while these rows stay exactly
  * as laid out here, so a later wider grid restores them; any write to the rows (or a reset,
  * which replaces every line) drops that. `cursor` `[row, col]` inside the group moves with its
- * logical cell; returns its new `[row, col]`, or null when the cursor is elsewhere.
+ * logical cell (a cursor clamped by the cut and not moved since returns to its own cell);
+ * returns its new `[row, col]`, or null when the cursor is elsewhere.
  */
 function relayWrapped(lines, oldCols, cols, stash, cursor) {
   const current = wrappedCells(lines, oldCols);
   const kept = stash.get(lines[0]);
+  // A wider grid only pads the laid-out rows with blanks, so their first `laidCols` cells decide.
   const intact = kept && kept.lines.length === lines.length
-    && kept.lines.every((line, i) => line === lines[i] && stillHolds(line, kept.after[i]));
+    && kept.lines.every((line, i) => line === lines[i] && rowState(line, kept.laidCols) === kept.after[i]);
   const src = intact ? kept.src : lines.map((line) => line.clone());
   const srcCols = intact ? kept.cols : oldCols;
   const cells = intact ? wrappedCells(src, srcCols) : current;
   let target = null;
   if (cursor) {
     const [cr, cx] = cursor;
-    target = current.filter(([i, x]) => i < cr || (i === cr && x < cx)).length;
-    if (cr === lines.length - 1) target += Math.max(0, cx - lines[cr].getTrimmedLength());
+    // Still where the cut put it: its own cell may be one that was cut, so use the saved one.
+    if (intact && kept.cursor?.line === lines[cr] && kept.cursor.x === cx) target = kept.cursor.target;
+    else {
+      target = current.filter(([i, x]) => i < cr || (i === cr && x < cx)).length;
+      if (cr === lines.length - 1) target += Math.max(0, cx - lines[cr].getTrimmedLength());
+    }
   }
   const blank = new lines[0].constructor(cols);
   for (const line of lines) {
@@ -95,8 +111,6 @@ function relayWrapped(lines, oldCols, cols, stash, cursor) {
     lines[row].copyCellsFrom(src[i], x, col, w, false);
     col += w;
   }
-  if (k < cells.length) stash.set(lines[0], { lines: [...lines], src, cols: srcCols, after: lines.map((line) => line.clone()) });
-  else stash.delete(lines[0]);
   if (target !== null && !moved) {
     // Past the content blank cells continue the layout; past the group's rows, its last cell.
     if (k === cells.length) {
@@ -109,6 +123,14 @@ function relayWrapped(lines, oldCols, cols, stash, cursor) {
       }
     }
     moved = k === cells.length && row < lines.length ? [row, col] : [lines.length - 1, cols - 1];
+  }
+  if (k === cells.length) stash.delete(lines[0]);
+  else {
+    stash.set(lines[0], {
+      lines: [...lines], src, cols: srcCols, laidCols: cols,
+      after: lines.map((line) => rowState(line, cols)),
+      cursor: moved && { target, line: lines[moved[0]], x: moved[1] },
+    });
   }
   return moved;
 }
