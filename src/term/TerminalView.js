@@ -34,13 +34,47 @@ const HIDE_CURSOR = new Uint8Array([0x1b, 0x5b, 0x3f, 0x32, 0x35, 0x6c]); // ESC
 const FOLLOW_UP_RE = /^(?:\s*)(?:→|->)\s*Add a follow-up\b/;
 const FOLLOW_UP_PREFIX_RE = /^(?:\s*)(?:→|->)\s*/;
 
+/** Logical cells `[row, x, width]` of a wrapped line laid out `cols` wide (xterm 6 BufferLine). */
+function wrappedCells(lines, cols) {
+  const cells = [];
+  lines.forEach((line, i) => {
+    const next = lines[i + 1];
+    // A non-last row spans `cols`, less the empty last cell xterm leaves when a wide char wrapped.
+    const used = !next ? line.getTrimmedLength()
+      : cols - (!line.hasContent(cols - 1) && line.getWidth(cols - 1) === 1 && next.getWidth(0) === 2 ? 1 : 0);
+    for (let x = 0; x < used; x++) {
+      const w = line.getWidth(x);
+      if (w) cells.push([i, x, w]);
+    }
+  });
+  return cells;
+}
+
+/** `line` still holds every cell of `laid` (a wider grid only pads it with blanks). */
+const stillHolds = (line, laid) => line.isWrapped === laid.isWrapped && line.length >= laid.length
+  && laid._data.every((v, i) => v === line._data[i]);
+
 /**
- * Lay one wrapped logical line, written at `oldCols`, out again at `cols` inside the same rows
- * (xterm 6 BufferLine internals); cells that no longer fit are cut. A non-last row spans
- * `oldCols`, less the empty last cell xterm leaves when a wide character wrapped.
+ * Lay one wrapped logical line (written at `oldCols`) out again at `cols` inside its own rows.
+ * Cells that no longer fit are cut on screen but kept in `stash` while these rows stay exactly
+ * as laid out here, so a later wider grid restores them; any write to the rows (or a reset,
+ * which replaces every line) drops that. `cursor` `[row, col]` inside the group moves with its
+ * logical cell; returns its new `[row, col]`, or null when the cursor is elsewhere.
  */
-function relayWrapped(lines, oldCols, cols) {
-  const src = lines.map((line) => line.clone());
+function relayWrapped(lines, oldCols, cols, stash, cursor) {
+  const current = wrappedCells(lines, oldCols);
+  const kept = stash.get(lines[0]);
+  const intact = kept && kept.lines.length === lines.length
+    && kept.lines.every((line, i) => line === lines[i] && stillHolds(line, kept.after[i]));
+  const src = intact ? kept.src : lines.map((line) => line.clone());
+  const srcCols = intact ? kept.cols : oldCols;
+  const cells = intact ? wrappedCells(src, srcCols) : current;
+  let target = null;
+  if (cursor) {
+    const [cr, cx] = cursor;
+    target = current.filter(([i, x]) => i < cr || (i === cr && x < cx)).length;
+    if (cr === lines.length - 1) target += Math.max(0, cx - lines[cr].getTrimmedLength());
+  }
   const blank = new lines[0].constructor(cols);
   for (const line of lines) {
     if (line.length > cols) line.resize(cols);
@@ -48,22 +82,35 @@ function relayWrapped(lines, oldCols, cols) {
   }
   let row = 0;
   let col = 0;
-  for (let i = 0; i < src.length; i++) {
-    const s = src[i];
-    const next = src[i + 1];
-    const used = !next ? s.getTrimmedLength()
-      : oldCols - (!s.hasContent(oldCols - 1) && s.getWidth(oldCols - 1) === 1 && next.getWidth(0) === 2 ? 1 : 0);
-    for (let x = 0; x < used; x++) {
-      const w = s.getWidth(x);
-      if (w === 0) continue;
-      if (col + w > cols) {
-        if (++row === lines.length) return;
-        col = 0;
-      }
-      lines[row].copyCellsFrom(s, x, col, w, false);
-      col += w;
+  let k = 0;
+  let moved = null;
+  for (; k < cells.length; k++) {
+    const [i, x, w] = cells[k];
+    if (col + w > cols) {
+      if (row + 1 === lines.length) break;
+      row++;
+      col = 0;
     }
+    if (k === target) moved = [row, col];
+    lines[row].copyCellsFrom(src[i], x, col, w, false);
+    col += w;
   }
+  if (k < cells.length) stash.set(lines[0], { lines: [...lines], src, cols: srcCols, after: lines.map((line) => line.clone()) });
+  else stash.delete(lines[0]);
+  if (target !== null && !moved) {
+    // Past the content blank cells continue the layout; past the group's rows, its last cell.
+    if (k === cells.length) {
+      for (let e = k; e < target; e++) {
+        if (col >= cols) {
+          row++;
+          col = 0;
+        }
+        col++;
+      }
+    }
+    moved = k === cells.length && row < lines.length ? [row, col] : [lines.length - 1, cols - 1];
+  }
+  return moved;
 }
 
 export function withHiddenCursor(bytes) {
@@ -521,11 +568,16 @@ export class TerminalView {
    * D1/W4: the host owns reflow, so a column change never moves a row. xterm resizes with its
    * own reflow off (xterm 6 disables it for a winpty backend; restored right after). A wrapped
    * logical line (a row and its isWrapped continuations) is laid out again at the new width
-   * inside its own rows, cut where it no longer fits; any other line is cut at the new width.
+   * inside its own rows (see relayWrapped: a live cursor in it moves with its cell, a cut tail
+   * comes back on a wider grid); any other line is cut at the new width for good.
    */
   _resizeInPlace(cols, rows) {
     const { term } = this;
     const oldCols = term.cols;
+    const stash = (this._wrapStash ??= new WeakMap());
+    const buffers = [term.buffer?.normal, term.buffer?.alternate].filter(Boolean);
+    // Each buffer's cursor, by line and column, before xterm clamps it to the new width.
+    const cursors = buffers.map((b) => ({ line: b.getLine(b.baseY + b.cursorY)?._line, x: b.cursorX }));
     const options = term.options;
     const windowsPty = options?.windowsPty;
     if (options) options.windowsPty = { backend: 'winpty', buildNumber: 1 };
@@ -534,16 +586,26 @@ export class TerminalView {
     } finally {
       if (options) options.windowsPty = windowsPty;
     }
-    for (const buffer of [term.buffer?.normal, term.buffer?.alternate]) {
+    buffers.forEach((buffer, b) => {
       const at = (y) => buffer.getLine(y)?._line;
-      for (let y = 0; y < (buffer?.length ?? 0);) {
+      for (let y = 0; y < buffer.length;) {
+        const start = y;
         const group = [at(y++)];
         while (y < buffer.length && at(y)?.isWrapped) group.push(at(y++));
         if (!group[0]) continue;
-        if (group.length > 1) relayWrapped(group, oldCols, cols);
-        else if (group[0].length > cols) group[0].resize(cols);
+        if (group.length === 1) {
+          if (group[0].length > cols) group[0].resize(cols);
+          continue;
+        }
+        const cr = cursors[b].line ? group.indexOf(cursors[b].line) : -1;
+        const moved = relayWrapped(group, oldCols, cols, stash, cr < 0 ? null : [cr, cursors[b].x]);
+        const raw = buffer._buffer;
+        if (moved && raw) {
+          raw.y = Math.min(rows - 1, Math.max(0, start + moved[0] - raw.ybase));
+          raw.x = moved[1];
+        }
       }
-    }
+    });
   }
 
   _commitGrid(cols, rows, { reportDelay = true } = {}) {
