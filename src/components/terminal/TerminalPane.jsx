@@ -27,8 +27,12 @@ function focusHeldElsewhere() {
 
 /** scrollback 请求没等到回复时的兜底解锁（ms）。不解锁的话历史面板会永久卡在 pending。 */
 const SCROLLBACK_TIMEOUT_MS = 10000;
-/** A host pane already at a resized grid sends no reflow snapshot; stop waiting after this. */
-const RESIZE_SNAPSHOT_GRACE_MS = 500;
+/**
+ * A host pane already at a resized grid sends no reflow snapshot; stop waiting after this.
+ * Core may take up to 800ms (reflow hard cap) before a changed-grid snapshot, so the wait
+ * outlasts that budget.
+ */
+const RESIZE_SNAPSHOT_GRACE_MS = 1000;
 
 /**
  * 一个分裂列的终端视图：网格落定后 subscribe → 同宽 snapshot 清屏重建 → delta 追加；
@@ -180,6 +184,10 @@ export default function TerminalPane({
     // Link generation the pending input batch was typed on: buffered text, keys, bytes
     // or Enter from an older link (or typed while offline) never reach a newer one (H1/H2).
     let typedEpoch = null;
+    const seedEpoch = () => {
+      // A new batch starts when nothing is buffered; a continuing one keeps its origin.
+      if (!pump.pending) typedEpoch = clientRef.current?.liveEpoch ? clientRef.current.liveEpoch() : undefined;
+    };
     const pump = new NativeInputPump({
       deferText: nativeCapabilities.platform !== 'macos',
       sendText: (text) => onTextRef.current?.(text, typedEpoch),
@@ -330,12 +338,8 @@ export default function TerminalPane({
       },
       onHistoryBoundary: () => loadHistory(),
       hideCursor: agent.provider === 'cursor',
-      onData: (data) => {
-        // A new batch starts when nothing is buffered; a continuing one keeps its origin.
-        if (!pump.pending) typedEpoch = clientRef.current?.liveEpoch ? clientRef.current.liveEpoch() : undefined;
-        pump.onData(data);
-      },
-      onBinary: (data) => pump.onBinary(data),
+      onData: (data) => { seedEpoch(); pump.onData(data); },
+      onBinary: (data) => { seedEpoch(); pump.onBinary(data); },
       onPaste: (ev) => onPasteRef.current?.(ev),
       onCtrlV: () => onCtrlVRef.current?.(),
       onForceTextPaste: () => onForceTextPasteRef.current?.(),
@@ -362,6 +366,13 @@ export default function TerminalPane({
       wheel.onWheel(ev);
     };
     host.addEventListener('wheel', onWheel, { capture: true, passive: false });
+    // H2: xterm's own target mousedown focuses its textarea before any React handler runs.
+    // A pane the host's current catalog no longer has never takes the press (no focus,
+    // no mouse report); it stops here without preventDefault.
+    const onMouseDownGuard = (ev) => {
+      if (clientRef.current?.liveEpoch && clientRef.current.liveEpoch() === null) ev.stopPropagation();
+    };
+    host.addEventListener('mousedown', onMouseDownGuard, true);
 
     // fetchOlder/acceptScrollback 直接读写这个对象上的 pendingScrollback / nextScrollbackLine。
     const g = {
@@ -700,6 +711,7 @@ export default function TerminalPane({
       stage?.removeEventListener('terminal:layout-settled', handleLayoutSettled);
       stage?.removeEventListener('terminal:divider', handleDivider);
       host.removeEventListener('wheel', onWheel, { capture: true });
+      host.removeEventListener('mousedown', onMouseDownGuard, true);
       wheel.dispose();
       clearTimeout(g.timer);
       clearTimeout(flashTimer);

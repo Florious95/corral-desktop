@@ -488,11 +488,9 @@ export class TerminalView {
   _commitGrid(cols, rows, { reportDelay = true } = {}) {
     geomTrace('grid_commit', { ref: this.traceRef, rows, cols, report_delay: reportDelay });
     if (cols !== this.term.cols || rows !== this.term.rows) {
-      // C: 有旧快照时先 reset 再 resize，避免把捕获宽度 A 的格子 wrap 进宽度 B。
-      if (this._hasPainted) {
-        this.term.reset();
-        this._hasPainted = false;
-      }
+      // D1/W4: a local size change keeps the painted rows. A host pane that really reflows
+      // answers with a snapshot that replaces the screen; one already at this grid answers
+      // nothing, and its untouched rows must stay.
       this.term.resize(cols, rows);
       if (reportDelay) this._report();
       else {
