@@ -1028,6 +1028,81 @@ for (const [name, cases] of [
   });
 }
 
+for (const fixed of [true, false]) {
+  test(`D1/W4: shifting an independent ${fixed ? 'protected FIXED-ROW5' : 'EL2-created NEW-ROW5'} cannot edit the preceding wrapped tail`, { timeout: 2000 }, async t => {
+    const diffs = [];
+    for (const [mode, enter] of partialEraseModes) for (const op of ['', '1@', '1P']) {
+      class BufferTerminal extends Terminal { open() {} }
+      const { view, container, calls } = makeView({ TerminalCtor: BufferTerminal,
+        initialCols: 56, initialRows: 12, cellMetrics: { w: 8, h: 16 } });
+      container.clientHeight = 12 * 16;
+      // A native normal peer reflows the group at 46; address its same hard-row object,
+      // not the numeric row which happens to hold Corral's hard row before widening.
+      const peer = new Terminal({ cols: 56, rows: 12, scrollback: 0 });
+      t.after(() => { view.dispose(); peer.dispose(); });
+      const encoder = new TextEncoder();
+      const paint = (method, text) => new Promise(resolve => {
+        const parsed = view.term.onWriteParsed(() => { parsed.dispose(); resolve(); });
+        view[method](encoder.encode(text));
+      });
+      const peerWrite = text => new Promise(resolve => peer.write(text, resolve));
+      const resize = cols => {
+        container.clientWidth = cols * 8;
+        view.fit({ immediate: true, sync: true });
+        peer.resize(cols, 12);
+        assert.equal(view.term.cols, cols);
+      };
+      const mark = fixed ? 'FIXED-ROW5' : 'NEW-ROW5', park = '\x1b[8;1H';
+      const initial = (fixed ? '\x1b[5;1H' + protectCells(true) + mark : '') + '\x1b[3;1H' + protectCells(true)
+        + partialErasePrefix + partialEraseTail + protectCells(false) + park;
+      const protectedTail = Array.from(partialEraseTail, ch => [ch, true]);
+      view.open();
+      assert.equal(view.term.options.scrollback, 0);
+      await paint('writeSnapshot', enter + initial);
+      await peerWrite(initial);
+      assert.equal(view.term.buffer.active.type, mode);
+      assert.deepEqual(decCellDifferences(view.term, peer, 'initial 56'), []);
+      const reset = t.mock.method(view.term, 'reset');
+      resize(46);
+      assert.deepEqual(decCells(peer, 5, 8), protectedTail, 'native peer reflow put the real tail on row 5');
+      if (!fixed) {
+        await paint('writeDelta', '\x1b[5;1H\x1b[2K' + mark + park);
+        await peerWrite('\x1b[6;1H\x1b[2K' + mark + park);
+      }
+      const peerRow = decHardScreen(peer).findIndex(row => row.text === mark) + 1;
+      assert.equal(peerRow, 6, 'operate on the peer’s same independent object, below its real tail');
+      assert.deepEqual(decHardScreen(view.term)[4], { text: mark, isWrapped: false });
+      assert.deepEqual(decHardScreen(peer)[peerRow - 1], { text: mark, isWrapped: false });
+      const shift = row => `\x1b[${row};1H` + (op ? `\x1b[${op}` : '') + park;
+      await paint('writeDelta', shift(5));
+      await peerWrite(shift(peerRow));
+      const shifted = op === '1@' ? ' ' + mark : op === '1P' ? mark.slice(1) : mark;
+      const cells = Array.from(shifted, ch => ch === ' ' ? ['', false] : [ch, fixed]);
+      const ownRow = { text: shifted, isWrapped: false };
+      assert.deepEqual(decCells(view.term, 5, cells.length), cells);
+      assert.deepEqual(decCells(peer, peerRow, cells.length), cells);
+      assert.deepEqual(decHardScreen(view.term)[4], ownRow);
+      assert.deepEqual(decHardScreen(peer)[peerRow - 1], ownRow);
+      const want = decHardRows(partialEraseA + 'MIDDLE1234', partialEraseB + partialEraseTail, shifted);
+      want[3].isWrapped = true;
+      for (const [phase, cols] of [['first widen', 56], ['second shrink', 46], ['second widen', 56]]) {
+        resize(cols);
+        if (cols !== 56) continue;
+        const label = `${mode}/${op || 'unshifted'}/${phase}`;
+        assert.deepEqual(decHardScreen(peer), want, label);
+        assert.deepEqual(decCells(peer, 4).slice(36, 44), protectedTail);
+        assert.deepEqual(decCells(view.term, 5, cells.length), cells, 'the addressed hard row itself changed as requested');
+        const delta = decCellDifferences(view.term, peer, label);
+        if (op) diffs.push(...delta);
+        else assert.deepEqual(delta, [], 'the same independent row without a shift keeps the tail');
+      }
+      assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46], [12, 56]]);
+      assert.equal(reset.mock.callCount(), 0);
+    }
+    assert.deepEqual(diffs, []);
+  });
+}
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
