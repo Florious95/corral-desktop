@@ -87,10 +87,15 @@ export function mount(Component,props={},refs=()=>{},beforeEffects=()=>{}) {
 }
 export function signals() {
   const m=new Map();
+  const key=(name,options)=>`${options===true||options?.capture?'capture':'bubble'}:${name}`;
   return {
-    addEventListener:(name,fn)=>{if(!m.has(name))m.set(name,new Set());m.get(name).add(fn);},
-    removeEventListener:(name,fn)=>m.get(name)?.delete(fn),
-    emit(name,arg={}){for(const f of [...(m.get(name)||[])])f(arg);},
+    addEventListener(name,fn,options){const id=key(name,options);if(!m.has(id))m.set(id,new Set());m.get(id).add(fn);},
+    removeEventListener:(name,fn,options)=>m.get(key(name,options))?.delete(fn),
+    emit(name,arg={},capture){
+      for(const phase of capture===undefined?[true,false]:[capture]){
+        for(const f of [...(m.get(key(name,phase))||[])])f(arg);
+      }
+    },
     dispatchEvent(e){this.emit(e.type,e);return !e.defaultPrevented;},
   };
 }
@@ -102,9 +107,20 @@ export function override(init) {
 export function event(props={}) {
   return {button:0,key:'',pointerId:1,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},...props};
 }
-// Only xterm's DOM renderer is suppressed here; resize, reset, ANSI parsing and
-// the active buffer are the installed xterm implementation, not fixture strings.
-class BufferTerminal extends Terminal { open(){} }
+// The renderer is bypassed, not the installed xterm parser, buffer or mouse handler.
+class BufferTerminal extends Terminal {
+  open(host){
+    if(!host.bindRealMouse)return;
+    const target=Object.assign(signals(),{classList:{add(){},remove(){}}});
+    const core=this._core;
+    core.element=target;
+    core._document=signals();
+    core._selectionService={enable(){},disable(){},shouldForceSelection(){return false;}};
+    core.textarea={focus:()=>host.noteTextareaFocus(),blur(){}};
+    core.bindMouse(); // actual @xterm/xterm v6 target listener, including textarea.focus()
+    host.xtermTarget=target;
+  }
+}
 export class TerminalView {
   constructor(host,opts){
     if(host.realBuffer) {

@@ -690,7 +690,7 @@ test('V2R 4b/G1: valid stage drop over preview B adds the source beside durable 
 });
 
 // Third independent batch. Only requirements, no guesses about an eventual fix.
-test('V2R3 1/D1: same-size/no-snapshot resize retains UNIQUE arriving inside the 500ms wait',async t=>{
+test('V2R3 1/D1: same-size/no-snapshot resize retains UNIQUE arriving inside the reflow wait',async t=>{
   const g=await geometryFixture(t,dualAB(),{exactGrid:true,width:916});
   const first=g.a.of('subscribe')[0];
   g.a.delta({change:[{ref:R,cols:first.cols,rows:first.rows}]});
@@ -704,12 +704,12 @@ test('V2R3 1/D1: same-size/no-snapshot resize retains UNIQUE arriving inside the
   assert.equal(g.f.manager().agent(A).cols,56,'accepted catalog is deliberately still old');
   assert.deepEqual(g.counts()[0],[1,1,0]);
   t.mock.timers.tick(100);g.a.binary(R,'UNIQUE'); // sole copy: can paint later, but cannot discard it
-  t.mock.timers.tick(600);await Promise.resolve();
-  g.a.binary(R,'AFTER-700MS');
+  t.mock.timers.tick(1000);await Promise.resolve(); // 1100ms permits Core’s 800ms server wait and overhead
+  g.a.binary(R,'AFTER-1100MS');
   await Promise.resolve();g.render();
   assert.deepEqual(g.counts()[0],[1,1,0], 'no replacement subscription or repeated resize');
   const painted=g.host(A).painted.filter(([kind])=>kind==='delta').map(([,data])=>data).join('');
-  assert.equal(painted,'UNIQUEAFTER-700MS','continued live output must include the pre-deadline delta in order, once');
+  assert.equal(painted,'UNIQUEAFTER-1100MS','continued live output must include the pre-deadline delta in order, once');
 });
 
 test('V2R3 2/D1: delayed fit while held and Escape leave the real xterm STATIC-LINE at 56 cols',async t=>{
@@ -814,4 +814,103 @@ test('V2R3 5/K1: accepted same-ref directory move invalidates the originally sel
   form.onCreate({provider:'pi',name:'stale-directory',bypass:false}); // deliberately before React debounce
   assert.deepEqual([a.of('create_agent'),b.of('create_agent')],[[],[]],
     'accepted Space identity must be revalidated at submission; never create in stale /qa/cwd or retarget');
+});
+
+test('V2R4 a/H2: fresh X10 onBinary works with no onData in either epoch, but old held bytes never replay',async t=>{
+  const f=await fixture(t,{layout:dualAB()});const [a,b]=await pairAB(f);
+  const host=Object.assign(box(0,0,400,300),signals(),{closest:()=>null});
+  const pane=mount(f.TerminalPane,f.terminal(A),e=>{if(e.type==='div')e.props.ref.current=host;});
+  f.cleanup.push(()=>pane.unmount());pane.run();
+  t.mock.timers.enable({apis:['setTimeout']});
+  const old=f.manager().liveEpoch(A);assert.notEqual(old,null);
+  const raw='\x1b[M !!', expected={ref:R,bytes:Buffer.from(raw,'latin1').toString('base64')}; // valid left-press X10
+  const payloads=s=>s.of('input').map(({req_id,...payload})=>payload);
+  host.view.opts.onBinary(raw); // real TerminalPane callback → NativeInputPump; no preceding onData at all
+  const first=payloads(a);
+  host.view.opts.onBinary('\x1b[M '); // genuinely held until the incomplete-input timer
+  assert.deepEqual(payloads(a),first,'only complete raw input can reach the wire immediately');
+  f.toggle('A',false);pane.run(f.terminal(A));f.toggle('A',true);
+  const next=f.auth('A',one(R));assert.notEqual(next,a);
+  const epoch=f.manager().liveEpoch(A);assert.notEqual(epoch,null);assert.notEqual(epoch,old);
+  pane.run(f.terminal(A));t.mock.timers.tick(100);await Promise.resolve();
+  assert.deepEqual(payloads(next),[],'with no earlier onData, pre-uncheck bytes are still from the retired epoch');
+  host.view.opts.onBinary(raw);
+  assert.deepEqual(payloads(b),[]);
+  assert.deepEqual({first,after:payloads(next)},{first:[expected],after:[expected]},
+    'a fresh raw press must reach each live socket immediately, with no Enter/text primer');
+});
+
+test('V2R4 b/H2: real installed xterm target cannot focus a missing A through the capture→target→bubble path',async t=>{
+  const f=await fixture(t,{layout:dualAB()});const [a]=await pairAB(f);
+  const calls=[];let phase='mount';
+  const h=Object.assign(box(0,0,455,500),signals(),{
+    closest:()=>null,isConnected:true,realBuffer:true,bindRealMouse:true,noteTextareaFocus:()=>calls.push(phase),
+  });
+  const mounted=mount(f.TerminalPane,f.terminal(A),e=>{if(e.type==='div')e.props.ref.current=h;});
+  f.cleanup.push(()=>mounted.unmount());
+  const pane=elements(mounted.run(),x=>x.props.className==='terminalpane')[0];
+  assert.ok(h.xtermTarget,'installed xterm bound its own target listener');
+  function press(){
+    calls.length=0;
+    let stopped=false;
+    const e=evt(70,155);e.type='mousedown';e.stopPropagation=()=>{stopped=true;};
+    phase='capture';pane.props.onMouseDownCapture?.(e);
+    if(!stopped)h.emit('mousedown',e,true); // ancestor DOM capture registered by TerminalPane
+    if(!stopped){phase='target';h.xtermTarget.emit('mousedown',e);}
+    if(!stopped){phase='bubble';h.emit('mousedown',e,false);}
+    if(!stopped)pane.props.onMouseDown?.(e);
+    return [...calls];
+  }
+  assert.deepEqual(press().filter(p=>p==='target'),['target'],'live positive control focuses once from xterm’s installed target');
+  a.delta({remove:[R]});assert.equal(f.manager().liveEpoch(A),null);
+  assert.deepEqual(press(),[],'after catalog removal but before React rerender, no phase may invoke textarea.focus');
+});
+
+const terminalLine=(host,row)=>host.view.term.buffer.active.getLine(row)?.translateToString(true);
+function flushXterm(g,t){g.f.flushRaf();t.mock.timers.tick(1);}
+
+test('V2R4 c/D1/W4: real xterm keeps untouched STATIC-LINE on a silent 56→66 resize and paints UNIQUE on row 3',async t=>{
+  const g=await geometryFixture(t,dualAB(),{exactGrid:true,realBuffer:true,width:916});
+  const host=g.host(A), old=g.a.of('subscribe')[0], target={rows:old.rows,cols:66};
+  assert.equal(host.view.term.cols,56);
+  g.a.delta({change:[{ref:R,rows:old.rows,cols:56}]});
+  assert.equal(g.f.manager().agent(A).cols,56,'catalog is old; remote PTY is already at target');
+  g.a.snapshot(R,'\x1b[1;1HSTATIC-LINE');
+  await until(()=>terminalLine(host,0)==='STATIC-LINE','installed xterm displays untouched row 1 before release');
+  t.mock.timers.enable({apis:['setTimeout']});
+  moveDivider(g,80);
+  assert.deepEqual(g.a.of('resize'),[{ref:R,...target}]);
+  t.mock.timers.tick(100);g.a.binary(R,'\x1b[3;1HUNIQUE'); // no resize snapshot; this cursor-addressed delta never rewrites row 1
+  t.mock.timers.tick(1000);flushXterm(g,t);
+  assert.deepEqual(g.counts()[0],[1,1,0]);
+  assert.deepEqual([host.view.term.cols,terminalLine(host,0),terminalLine(host,2)],
+    [66,'STATIC-LINE','UNIQUE'],'a silent same-size server operation is not permission to wipe unmodified xterm rows');
+});
+
+test('V2R4 c/D1/W4: genuine 650ms reflow does not paint OLD-SIZE-ONLY before the verified snapshot',async t=>{
+  const g=await geometryFixture(t,dualAB(),{exactGrid:true,realBuffer:true,width:916});
+  const host=g.host(A);
+  g.a.snapshot(R,'BASELINE');
+  await until(()=>terminalLine(host,0)==='BASELINE','real installed xterm original snapshot');
+  t.mock.timers.enable({apis:['setTimeout']});
+  moveDivider(g,80);assert.deepEqual(g.counts()[0],[1,1,0]);
+  t.mock.timers.tick(100);g.a.binary(R,'\x1b[4;1HOLD-SIZE-ONLY'); // bytes already in flight at the old grid
+  t.mock.timers.tick(450);flushXterm(g,t); // t=551, beyond old 500ms, but BEFORE actual reflow proof
+  const beforeSnapshot=terminalLine(host,3);
+  t.mock.timers.tick(99); // t=650, an allowed Go reflow completion
+  let parsed=false;
+  const observer=host.view.term.onWriteParsed(()=>{
+    parsed=terminalLine(host,0)==='VERIFIED-66-COLS'&&terminalLine(host,2)==='FRESH-DELTA';
+  });
+  try{
+    g.a.snapshot(R,'VERIFIED-66-COLS');
+    g.a.binary(R,'\x1b[3;1HFRESH-DELTA');
+    // The stale-delta observation and receipt times are fixed above. Drain xterm's
+    // actual parser after delivery: a canceled fake grace timer may delay its next turn.
+    for(let i=0;i<3&&!parsed;i++){t.mock.timers.tick(1000);flushXterm(g,t);await microtasks();}
+  }finally{observer.dispose();}
+  assert.ok(parsed,'xterm completed parsing the verified snapshot and fresh delta');
+  assert.deepEqual([host.view.term.cols,terminalLine(host,0),terminalLine(host,2)],[66,'VERIFIED-66-COLS','FRESH-DELTA']);
+  assert.deepEqual(g.counts()[0],[1,1,0]);
+  assert.ok(!beforeSnapshot?.includes('OLD-SIZE-ONLY'),'no 500ms silence heuristic may paint the known old-width delta before a genuine late snapshot');
 });

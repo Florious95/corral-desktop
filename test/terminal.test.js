@@ -4,12 +4,12 @@
  *   ② 视口滚到顶（line<=0 且上次 >0）触发拉更早历史。
  * 外加只读历史面板的 ANSI 解析。
  *
- * xterm 用注入的 FakeTerminal 替身（TerminalView 的 TerminalCtor 选项），容器也是纯对象 ——
- * 不需要 jsdom，`node --test` 直接跑。
+ * 几何事件用 FakeTerminal；屏幕内容回归使用真实 xterm parser/buffer，不挂 DOM renderer。
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 
 import { TerminalView } from '../src/term/TerminalView.js';
 import { setNativeEngineForTests, resetNativeEngineForTests } from '../src/core/nativeCapabilities.js';
@@ -208,19 +208,47 @@ test('顶部上滚滚轮触发拉历史（scrollback=0 时 onScroll 永不触发
   view.dispose();
 });
 
-test('C: after snapshot, settled shrink resets before resize (no wrap of old cells)', async () => {
-  const { view, container } = makeView();
-  view.open();
-  await sleep(200);
-  view.writeSnapshot(new Uint8Array([0x41]));
-  const resetsAfterPaint = view.term.resets;
-  container.clientWidth = 400;
-  view.fit();
-  await sleep(200);
-  assert.ok(view.term.resets > resetsAfterPaint, 'old snapshot cleared before narrower grid');
-  assert.equal(view.term.cols, 50);
-  assert.equal(view._hasPainted, false);
-  view.dispose();
+test('D1/W4: silent settled shrink preserves fixed rows without wrapping obsolete cells into them', { timeout: 2000 }, async () => {
+  // Skip the DOM renderer, not the installed ANSI parser or its buffer/resize behavior.
+  class BufferTerminal extends Terminal { open() {} }
+  const { view, container, calls } = makeView({ TerminalCtor: BufferTerminal,
+    initialCols: 56, initialRows: 25, cellMetrics: { w: 8, h: 16 } });
+  const peer = new Terminal({ cols: 46, rows: 25, scrollback: 0 });
+  const line = (term, row) => term.buffer.active.getLine(row).translateToString(true);
+  const screen = term => Array.from({ length: 4 }, (_, row) => line(term, row));
+  const bytes = new TextEncoder();
+  const paint = (method, data) => new Promise(resolve => {
+    const parsed = view.term.onWriteParsed(() => { parsed.dispose(); resolve(); });
+    view[method](bytes.encode(data));
+  });
+  const row1 = 'A'.repeat(46);
+  const fixedRows = '\x1b[2;1HFIXED-ROW2\x1b[3;1HOLD-ROW3';
+  try {
+    view.open();
+    await paint('writeSnapshot', row1 + 'OVERFLOW' + fixedRows);
+    assert.deepEqual(screen(view.term), [row1 + 'OVERFLOW', 'FIXED-ROW2', 'OLD-ROW3', '']);
+    // The peer already owns width 46. Its redraw cannot address the stale cols 47–56.
+    const redraw = '\x1b[1;1H' + row1 + fixedRows;
+    await paint('writeDelta', redraw);
+    await new Promise(resolve => peer.write(redraw, resolve));
+    container.clientWidth = 46 * 8;
+    view.fit({ immediate: true, sync: true });
+    assert.deepEqual(calls.resize, [[25, 56], [25, 46]]);
+    assert.equal(view.term.cols, 46);
+    // Same-size Core resize emits no snapshot. A subsequent delta only addresses row 3.
+    const next = '\x1b[3;1H\x1b[2KNEW-ROW3';
+    await new Promise(resolve => peer.write(next, resolve));
+    await paint('writeDelta', next);
+    const silent = screen(view.term);
+    const expected = [row1, 'FIXED-ROW2', 'NEW-ROW3', ''];
+    assert.deepEqual(screen(peer), expected);
+    await paint('writeSnapshot', '\x1b[3;1HFRESH-SNAPSHOT');
+    assert.deepEqual(screen(view.term), ['', '', 'FRESH-SNAPSHOT', ''], 'a genuine snapshot still replaces the screen');
+    assert.deepEqual(silent, expected, 'neither clearing unchanged rows nor wrapping stale right-edge cells is valid');
+  } finally {
+    view.dispose();
+    peer.dispose();
+  }
 });
 
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
