@@ -364,6 +364,62 @@ test('D1/W4: a silent resize round trip does not lose a wrapped tail beyond narr
   assert.deepEqual(rows(view.term), rows(peer), 'widening restores all wrapped text without requiring a snapshot');
 });
 
+test('D1/W4: widening restores a live cursor beyond the stashed wrapped tail', { timeout: 2000 }, async t => {
+  const { view, peer, calls, paint, peerWrite, resize } = wrappedResizeFixture(t, 56);
+  const row2 = 'B'.repeat(36) + 'TAIL5678';
+  const initial = 'A'.repeat(46) + 'MIDDLE1234' + row2;
+  const cursor = term => [term.buffer.active.cursorX, term.buffer.active.cursorY];
+  const line2 = term => term.buffer.active.getLine(1).translateToString(true);
+  await paint('writeSnapshot', initial);
+  await peerWrite(initial);
+  assert.deepEqual(cursor(view.term), [44, 1], 'no cursor repositioning after the wrapped output');
+  assert.equal(line2(view.term), row2);
+  assert.equal(view.term.buffer.active.getLine(1).isWrapped, true);
+  const reset = t.mock.method(view.term, 'reset');
+  resize(46);
+  resize(56);
+  const restored = cursor(view.term);
+  assert.equal(line2(view.term), row2, 'the text is back before the next printable tests its cursor');
+  assert.deepEqual(cursor(peer), [44, 1]);
+  await paint('writeDelta', '!');
+  await peerWrite('!');
+  assert.equal(line2(peer), row2 + '!');
+  assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+  assert.equal(reset.mock.callCount(), 0);
+  assert.deepEqual({ cursor: restored, row2: line2(view.term) }, { cursor: [44, 1], row2: line2(peer) },
+    'recover both the stashed tail and the cursor that was live beyond the narrow screen');
+});
+
+test('D1/W4: narrow combining and underline edits each invalidate stale wrapped-tail restoration', { timeout: 2000 }, async t => {
+  const b = 'B'.repeat(36);
+  const cases = [
+    { kind: 'combining', old: 'e\u0301', edit: 'e\u0300', read: cell => cell.getChars(), before: 'e\u0301', after: 'e\u0300' },
+    { kind: 'underline', old: '\x1b[4:3mU\x1b[0m', edit: '\x1b[4:2mU\x1b[0m',
+      read: cell => cell.getUnderlineStyle(), before: 3, after: 2 }, // curly → double
+  ];
+  const actual = {}, expected = {};
+  for (const { kind, old, edit, read, before, after } of cases) {
+    const { view, calls, paint, resize } = wrappedResizeFixture(t, 56);
+    const first = () => read(view.term.buffer.active.getLine(0).getCell(0));
+    const second = () => view.term.buffer.active.getLine(1).translateToString(true);
+    await paint('writeSnapshot', old + 'A'.repeat(45) + 'MIDDLE1234' + b + 'TAIL5678\x1b[4;1H');
+    assert.equal(first(), before, kind);
+    assert.equal(second(), b + 'TAIL5678');
+    assert.equal(view.term.buffer.active.getLine(1).isWrapped, true);
+    const reset = t.mock.method(view.term, 'reset');
+    resize(46);
+    assert.equal(second(), 'MIDDLE1234' + b, 'the old tail is outside the narrow two-row group');
+    await paint('writeDelta', '\x1b[1;1H' + edit + '\x1b[4;1H');
+    assert.equal(first(), after, `${kind} edit is visible at 46 columns`);
+    resize(56);
+    assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+    actual[kind] = { cell: first(), row2: second() };
+    expected[kind] = { cell: after, row2: b };
+  }
+  assert.deepEqual(actual, expected, 'each independent cell edit survives widening and disallows the stale hidden tail');
+});
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
