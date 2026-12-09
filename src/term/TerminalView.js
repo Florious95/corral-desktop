@@ -145,11 +145,12 @@ function absorbBelow(kept, top, at) {
 /**
  * A kept cell whose wrapped-to place was written since its line was cut is overwritten there (as
  * in xterm, where it would have sat on that row): it can no longer be put back onto that row.
+ * A row that is a line of its own (see noteBelow) changes only that line.
  */
 function markOverwritten(kept, top, at) {
   for (const t of kept.tail) {
     const below = kept.below?.get(t.r);
-    if (!below || at(top + t.r) !== below.line || cellState(below.line, t.c) !== below.states[t.c]) t.over = true;
+    if (!below || at(top + t.r) !== below.line || (!below.own && cellState(below.line, t.c) !== below.states[t.c])) t.over = true;
   }
 }
 
@@ -831,7 +832,7 @@ export class TerminalView {
     // write there since the cut (it may be erased back to blank now), then the cells this one
     // reaches (DECSEL sparing protected ones) can no longer be put back onto that row. An EL that
     // clears the row's wrap flag in xterm (to the end from column 0, or all of it) makes that row
-    // a line of its own.
+    // a line of its own. On a row that already is one (see noteBelow), these edit only that line.
     const edit = (range, selective = false, unwraps = () => false) => (params) => {
       const stash = this._wrapStash;
       if (!stash) return false;
@@ -846,17 +847,20 @@ export class TerminalView {
         const kept = line && stash.get(line);
         if (kept?.lines[0] !== line || !kept.tail.length) continue;
         markOverwritten(kept, i, at);
+        const r = y - (i - b.baseY);
+        const below = kept.below?.get(r);
+        if (below?.own) continue;
         for (const t of kept.tail) {
-          if (i - b.baseY + t.r === y && t.c + t.w > from && t.c < to && !(selective && t.prot)) t.over = true;
+          if (t.r === r && t.c + t.w > from && t.c < to && !(selective && t.prot)) t.over = true;
         }
-        const below = kept.below?.get(y - (i - b.baseY));
         if (below && unwraps(ps, x)) below.own = true;
       }
       return false;
     };
     const inLine = (ps, x) => [[x, term.cols], [0, x + 1], [0, term.cols]][ps] ?? [0, 0];
     const elUnwraps = (ps, x) => ps === 2 || (ps === 0 && x === 0);
-    // DCH / ICH move the cells after the cursor on that row: the kept cells there move with them.
+    // DCH / ICH move the cells after the cursor on that row: the kept cells there move with them,
+    // unless that row is a line of its own.
     const shift = (dir) => (params) => {
       const stash = this._wrapStash;
       if (!stash) return false;
@@ -871,7 +875,7 @@ export class TerminalView {
         if (kept?.lines[0] !== line || !kept.tail.length) continue;
         markOverwritten(kept, i, at);
         const r = y - (i - b.baseY);
-        if (kept.tail.some((t) => t.r === r)) shiftKeptRow(kept, r, x, n, dir);
+        if (kept.tail.some((t) => t.r === r) && !kept.below?.get(r)?.own) shiftKeptRow(kept, r, x, n, dir);
       }
       return false;
     };
