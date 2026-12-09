@@ -935,6 +935,42 @@ test('D1/W4: DECSED never revives the old protected tail after newer REPLACED ou
   assert.deepEqual(diffs, []);
 });
 
+const decShiftTail = Array.from('AIL5678', ch => [ch, true]);
+const decShiftBlank = ['', false];
+for (const [kind, cases] of [
+  ['DCH', [
+    ['1P', 'R', 'AIL5678', [...decShiftTail, decShiftBlank, decShiftBlank]],
+    ['1P', '', 'AIL5678', [...decShiftTail, decShiftBlank, decShiftBlank]],
+    ['8P', 'R', '', Array.from({ length: 9 }, () => decShiftBlank)],
+  ]],
+  ['ICH', [['1@', 'R', '  AIL5678', [decShiftBlank, decShiftBlank, ...decShiftTail]]]],
+]) {
+  test(`D1/W4: narrow ${kind} shifts surviving DECSCA cells through DECSED and width round trips`, { timeout: 2000 }, async t => {
+    const diffs = [];
+    for (const [mode, enter] of partialEraseModes) for (const joined of [true, false]) {
+      for (const [op, first, text, expected] of cases) {
+        const { view, peer, calls, reset, both, resize } = await decHardFixture(t, mode, enter);
+        const label = `${mode}/${joined ? 'one write' : 'separate writes'}/${op}/${first || 'no overwrite'}`;
+        const steps = [...(first ? ['\x1b[5;1H' + first] : []), '\x1b[5;1H\x1b[' + op, '\x1b[8;1H\x1b[?2J'];
+        assert.deepEqual(decCells(peer, 5, 8), Array.from(partialEraseTail, ch => [ch, true]));
+        if (joined) await both(steps.join(''));
+        else for (const bytes of steps) await both(bytes);
+        for (const [phase, cols] of [['after DECSED', 46], ['first widen', 56], ['second shrink', 46], ['second widen', 56]]) {
+          if (view.term.cols !== cols) resize(cols);
+          assert.deepEqual(decCells(peer, 5, 9), expected, `${label}/${phase}`);
+          assert.deepEqual(decHardScreen(peer)[4], { text, isWrapped: false });
+          const delta = decCellDifferences(view.term, peer, `${label}/${phase}`);
+          if (op === '8P') assert.deepEqual(delta, [], 'deleting all eight cells remains the positive control');
+          else diffs.push(...delta);
+        }
+        assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46], [12, 56]]);
+        assert.equal(reset.mock.callCount(), 0);
+      }
+    }
+    assert.deepEqual(diffs, []);
+  });
+}
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
