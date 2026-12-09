@@ -295,6 +295,75 @@ test('D1/W4: a silent shrink and widen preserve the original soft-wrapped logica
   }
 });
 
+function wrappedResizeFixture(t, peerCols) {
+  class BufferTerminal extends Terminal { open() {} }
+  const { view, container, calls } = makeView({ TerminalCtor: BufferTerminal,
+    initialCols: 56, initialRows: 25, cellMetrics: { w: 8, h: 16 } });
+  const peer = new Terminal({ cols: peerCols, rows: 25, scrollback: 0 });
+  t.after(() => { view.dispose(); peer.dispose(); });
+  const encoder = new TextEncoder();
+  const paint = (method, text) => new Promise(resolve => {
+    const parsed = view.term.onWriteParsed(() => { parsed.dispose(); resolve(); });
+    view[method](encoder.encode(text));
+  });
+  const peerWrite = text => new Promise(resolve => peer.write(text, resolve));
+  const resize = cols => {
+    container.clientWidth = cols * 8;
+    view.fit({ immediate: true, sync: true });
+    assert.equal(view.term.cols, cols);
+  };
+  view.open();
+  assert.equal(view.term.options.scrollback, 0, 'use the shipped local scrollback');
+  return { view, peer, calls, paint, peerWrite, resize };
+}
+
+test('D1/W4: silent shrink keeps the live cursor at the end of a reflowed wrapped line', { timeout: 2000 }, async t => {
+  const { view, peer, calls, paint, peerWrite, resize } = wrappedResizeFixture(t, 46);
+  const initial = 'A'.repeat(46) + 'MIDDLE1234TAIL';
+  const cursor = term => [term.buffer.active.cursorX, term.buffer.active.cursorY];
+  const row2 = term => term.buffer.active.getLine(1).translateToString(true);
+  await paint('writeSnapshot', initial);
+  await peerWrite(initial);
+  assert.deepEqual(cursor(view.term), [4, 1], 'the live cursor is still right after the wrapped TAIL');
+  assert.equal(row2(view.term), 'TAIL');
+  assert.equal(view.term.buffer.active.getLine(1).isWrapped, true);
+  const reset = t.mock.method(view.term, 'reset');
+  resize(46); // no snapshot and no subsequent cursor-positioning control sequence
+  const afterShrink = cursor(view.term);
+  const expectedCursor = cursor(peer);
+  assert.deepEqual(expectedCursor, [14, 1]);
+  await paint('writeDelta', '!');
+  await peerWrite('!');
+  assert.equal(row2(peer), 'MIDDLE1234TAIL!');
+  assert.deepEqual(calls.resize, [[25, 56], [25, 46]]);
+  assert.equal(reset.mock.callCount(), 0);
+  assert.deepEqual({ cursor: afterShrink, row2: row2(view.term) }, { cursor: expectedCursor, row2: row2(peer) },
+    'an unaddressed printable must append at the live reflowed cursor, not overwrite earlier cells');
+});
+
+test('D1/W4: a silent resize round trip does not lose a wrapped tail beyond narrow two-row capacity', { timeout: 2000 }, async t => {
+  const { view, peer, calls, paint, peerWrite, resize } = wrappedResizeFixture(t, 56);
+  const a = 'A'.repeat(46), b = 'B'.repeat(36);
+  const wide = [a + 'MIDDLE1234', b + 'TAIL5678', ''];
+  const initial = wide[0] + wide[1] + '\x1b[4;1H';
+  const rows = term => Array.from({ length: 3 }, (_, y) => term.buffer.active.getLine(y).translateToString(true));
+  await paint('writeSnapshot', initial);
+  await peerWrite(initial);
+  assert.deepEqual(rows(view.term), wide);
+  assert.equal(view.term.buffer.active.getLine(1).isWrapped, true);
+  assert.equal(view.term.buffer.active.cursorY, 3);
+  const reset = t.mock.method(view.term, 'reset');
+  resize(46);
+  peer.resize(46, 25);
+  assert.deepEqual(rows(peer), [a, 'MIDDLE1234' + b, 'TAIL5678'], 'the logical line is longer than 2×46 cells');
+  resize(56);
+  peer.resize(56, 25);
+  assert.deepEqual(rows(peer), wide);
+  assert.deepEqual(calls.resize, [[25, 56], [25, 46], [25, 56]]);
+  assert.equal(reset.mock.callCount(), 0);
+  assert.deepEqual(rows(view.term), rows(peer), 'widening restores all wrapped text without requiring a snapshot');
+});
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
