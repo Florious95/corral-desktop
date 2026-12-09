@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { DeviceManager } from './core/devices.js';
+import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED } from './core/devices.js';
 import { isLocalUrl } from './core/local.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
@@ -32,8 +32,6 @@ import {
   createWorkspaceTab,
   switchWorkspaceTab,
   closeWorkspaceTab,
-  openSessionInActiveTab,
-  splitSessionInActiveTab,
   pinWorkspaceTab,
   reorderWorkspaceTabs,
   closeOtherWorkspaceTabs,
@@ -42,6 +40,10 @@ import {
   resetWorkspaceTabTitle,
   getAllWorkspaceSessions,
   smartOpenSession,
+  addSessionToActiveTab,
+  reconcileWorkspaceListing,
+  layoutFits,
+  isBlankTab,
   closeWorkspacePane,
   updateSplitRatio,
   removeSessionFromWorkspace,
@@ -54,11 +56,12 @@ import {
   closeOtherTabs,
   closeRightTabs,
   dropNode,
-  reorderTabs,
   findLeaf,
   removeNode,
 } from './lib/workspaceLayout.js';
-import { TabDragController } from './lib/tabDrag.js';
+import { TabDragController, resolveWorkspaceDrop } from './lib/tabDrag.js';
+import { resolveSidebarSelection, resolveNewAgentAnchor, isNewAgentShortcut } from './lib/workspaceIntents.js';
+import { projectLayoutAgents, focusedAgent } from './lib/layoutAgents.js';
 import { getAgentFavKey, isAgentFav, toggleAgentFav } from './lib/favorites.js';
 import { isSameSpaceKey } from './lib/wslPath.js';
 import { nativeCapabilities } from './core/nativeCapabilities.js';
@@ -91,6 +94,15 @@ const LS = {
   },
 };
 
+/** r2 goes through the frozen release reducer: own pin class only, identities and roots kept. */
+function reorderTabs(state, fromIndex, toIndex) {
+  const tabId = state?.tabs?.[fromIndex]?.id;
+  return tabId ? resolveWorkspaceDrop(state, { kind: 'tab', tabId }, { kind: 'strip', toIndex }, {}) : state;
+}
+
+const newTabId = () => `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+const deviceOfUid = (uid) => String(uid).slice(0, Math.max(0, String(uid).indexOf('::')));
+
 /** ws://10.10.10.87:9900/ws → "10.10.10.87:9900 · WebSocket" */
 function deviceSub(url) {
   try { return `${new URL(url).host} · WebSocket` } catch { return 'WebSocket' }
@@ -112,9 +124,6 @@ export default function App({ seedDevices } = {}) {
   const [createPending, setCreatePending] = useState(null);
   const [closePending, setClosePending] = useState(null);
   const closePendingRef = useRef(null);
-  closePendingRef.current = closePending;
-  const activeCloseRef = useRef(null);
-  const [dismissedUids, setDismissedUids] = useState(new Set());
   const [closeConfirmAgent, setCloseConfirmAgent] = useState(null);
   const lifecycleTimerRef = useRef(new Map());
   const handledLifecycleNonceRef = useRef(null);
@@ -125,6 +134,11 @@ export default function App({ seedDevices } = {}) {
   };
 
   const onErrorRef = useRef(null);
+  const onCloseOutcomeRef = useRef(null);
+  const onWorkspaceCatalogRef = useRef(null);
+  // W2: each new link of a host may auto-open from its first nonempty catalog only.
+  const autoOpenArmedRef = useRef(new Set());
+  const catalogsRef = useRef(new Map()); // deviceId → last trusted catalog (Session[])
 
   if (dmRef.current === null) {
     dmRef.current = new DeviceManager({
@@ -132,10 +146,20 @@ export default function App({ seedDevices } = {}) {
       autoLocal: true,
       onModelChange: (ws) => setWorkspaces(ws),
       onDeviceChange: (ds) => {
+        const present = new Set(ds.map((d) => d.id));
+        for (const id of [...prevDevState.current.keys()]) {
+          if (!present.has(id)) {
+            prevDevState.current.delete(id);
+            ackGate.current.flush(ACK_CLEARED, id);
+          }
+        }
         for (const d of ds) {
           const prev = prevDevState.current.get(d.id);
           prevDevState.current.set(d.id, d.state);
-          if (prev && prev !== d.state) ackGate.current.flush();
+          // Host-scoped: another host's text→ACK→Enter survives this one's state change.
+          if (prev && prev !== d.state) ackGate.current.flush(ACK_CLEARED, d.id);
+          if (prev !== d.state && d.state === 'ready') autoOpenArmedRef.current.add(d.id);
+          else if (d.state !== 'ready') autoOpenArmedRef.current.delete(d.id);
         }
         setDevices(ds);
       },
@@ -147,6 +171,8 @@ export default function App({ seedDevices } = {}) {
         if (!r.ok && r.reason !== ACK_TIMEOUT && r.reason !== ACK_CLEARED) toastInputFail(r.reason);
       },
       onLifecycleResult: (r) => setLifecycleEvent({ ...r, nonce: `${Date.now()}-${Math.random()}` }),
+      onCloseOutcome: (o) => onCloseOutcomeRef.current?.(o),
+      onWorkspaceCatalog: (e) => onWorkspaceCatalogRef.current?.(e),
       onCapabilityChange: () => setCapabilityRevision((v) => v + 1),
       // ⛔ message 由 DeviceManager 保证不含 token
       onError: (err) => onErrorRef.current?.(err),
@@ -224,6 +250,17 @@ export default function App({ seedDevices } = {}) {
   const [draggingUid, setDraggingUid] = useState(null);
   const workspaceRevisionRef = useRef(0);
 
+  /** The given UIDs their checked, ready host lists right now (not the last render). */
+  const liveNow = useCallback((...uids) => new Set(uids.filter((uid) => uid && dmRef.current.liveEpoch(uid) !== null)), []);
+
+  /** Candidate tree judged against the current stage (120×60 leaves). */
+  const acceptsStage = useCallback((root) => {
+    const el = stageRef.current;
+    const w = el?.clientWidth || 0;
+    const h = el?.clientHeight || 0;
+    return w > 0 && h > 0 && layoutFits(root, { x: 0, y: 0, w, h });
+  }, []);
+
   const dragCtrl = useRef(null);
   if (!dragCtrl.current) {
     dragCtrl.current = new TabDragController({
@@ -238,14 +275,19 @@ export default function App({ seedDevices } = {}) {
           const revVal = snapshot ? snapshot.revision : startRevision;
           const expectedRoot = startRoot || snapshot?.root;
 
-          // 原子校验（顾问 R2）：
-          if (revVal !== undefined && workspaceRevisionRef.current !== revVal) {
-            return prev;
-          }
-          if (expectedRoot && prev?.root !== expectedRoot) {
-            return prev;
-          }
-          return splitSessionInActiveTab(prev, targetUid, sourceUid, edge);
+          // 原子校验（顾问 R2）：revision / root drift since the lift makes the release stale.
+          const stale = (revVal !== undefined && workspaceRevisionRef.current !== revVal)
+            || Boolean(expectedRoot && prev?.root !== expectedRoot);
+          // A Tab header resolves to its durable focused live session, never its Tab ID.
+          const source = snapshot?.source || { kind: 'agent', uid: sourceUid };
+          const sessionUid = source.kind === 'tab'
+            ? prev?.tabs?.find((t) => (t.id || t.uid) === source.tabId)?.activeUid
+            : source.uid;
+          return resolveWorkspaceDrop(prev, source, { kind: 'stage', targetUid, edge }, {
+            liveUids: liveNow(sessionUid),
+            accepting: acceptsStage,
+            stale,
+          });
         });
       },
       onReorderTabs: (fromIndex, toIndex, startRevision, sourceUid, startTabs) => {
@@ -280,8 +322,13 @@ export default function App({ seedDevices } = {}) {
       onStateChange: (state, info) => {
         setDraggingUid(state === 'dragging' ? info?.uid : null);
       },
-      onOpenTab: (uid) => {
-        setWorkspace((prev) => openSessionInActiveTab(prev, uid));
+      // r1 (Windows only): an Agent card released over the strip opens in the active Tab.
+      onOpenTab: (uid, snapshot) => {
+        setWorkspace((prev) => resolveWorkspaceDrop(prev, { kind: 'agent', uid }, { kind: 'strip', toIndex: null }, {
+          liveUids: liveNow(uid),
+          accepting: acceptsStage,
+          stale: snapshot?.revision !== undefined && workspaceRevisionRef.current !== snapshot.revision,
+        }));
       },
     });
   }
@@ -294,11 +341,16 @@ export default function App({ seedDevices } = {}) {
   }, []);
 
   const handleTabPointerDown = useCallback((e, tab, title) => {
-    dragCtrl.current?.start(e, tab, title);
+    // Only a non-active, non-blank header with a live focused session can drop on the stage.
+    const tabId = tab.id || tab.uid;
+    const uid = tab.activeUid;
+    const sessionUid = tabId !== workspaceRef.current.activeTabId && !isBlankTab(tab)
+      && uid && dmRef.current.liveEpoch(uid) !== null ? uid : null;
+    dragCtrl.current?.start(e, tab, title, { kind: 'tab', sessionUid });
   }, []);
 
   const handleAgentPointerDown = useCallback((e, ag) => {
-    dragCtrl.current?.start(e, { uid: ag.key }, ag.title, { instant: true });
+    dragCtrl.current?.start(e, { uid: ag.key }, ag.title, { instant: true, kind: 'agent' });
   }, []);
 
   // 服务端删掉会话时的 190ms 退场动画：行先留着播动画，再卸载
@@ -313,6 +365,8 @@ export default function App({ seedDevices } = {}) {
     // let an empty local token create the anonymous compatibility client: it
     // opens the socket and sends `list` before the daemon can authenticate.
     if (nativeCapabilities.platform !== 'windows') dm.connectAll();
+    // Windows: checked hosts link now; a tokenless local waits for the WSL bootstrap's token.
+    else dm.connectAll({ deferTokenlessLocal: true });
     setDevices(dm.devices);
     setWorkspaces(dm.workspaces);
   }, [dm]);
@@ -359,10 +413,7 @@ export default function App({ seedDevices } = {}) {
   const multiDevice = isMultiDeviceEnv && (activeDevices.length > 1 || distinctWorkspaceDevices > 1);
 
   const spaces = useMemo(() => workspaces.map((w) => {
-    const rawSessions = w.sessions || [];
-    const sessions = dismissedUids.size > 0
-      ? rawSessions.filter((s) => !dismissedUids.has(s.uid))
-      : rawSessions;
+    const sessions = w.sessions || [];
     const workingCount = sessions.filter((s) => s.state === 'working' || s.status === 'working').length;
     const hasWorking = workingCount > 0;
     const hasIdle = sessions.some((s) => s.state === 'idle' || s.status === 'idle');
@@ -381,7 +432,7 @@ export default function App({ seedDevices } = {}) {
       state,
       sessions,
     };
-  }), [workspaces, localById, urlById, dismissedUids]);
+  }), [workspaces, localById, urlById]);
 
   const newAgentTarget = useMemo(
     () => workspaces.find((w) => isSameSpaceKey(w.spaceKey, newAgentSpace)) || null,
@@ -398,7 +449,6 @@ export default function App({ seedDevices } = {}) {
     const out = [];
     for (const w of workspaces) {
       for (const s of w.sessions || []) {
-        if (dismissedUids.has(s.uid)) continue;
         // 服务端协议中，s.name 是权威提取的准确会话展示名（如 "桌面端leader"）；
         // s.title 仅作为底层的 OSC 窗口外壳兜底。
         const sessionName = s.name || s.title || '';
@@ -424,7 +474,7 @@ export default function App({ seedDevices } = {}) {
       }
     }
     return out;
-  }, [workspaces, localById, urlById, favSet, dismissedUids]);
+  }, [workspaces, localById, urlById, favSet]);
 
   const agentByKey = useMemo(() => new Map(allAgents.map((a) => [a.key, a])), [allAgents]);
   const favCount = useMemo(() => allAgents.reduce((count, agent) => count + (agent.fav ? 1 : 0), 0), [allAgents]);
@@ -435,6 +485,14 @@ export default function App({ seedDevices } = {}) {
     allAgents.filter((a) => a.fav && (a.state === 'working' || a.status === 'working')).length
   ), [allAgents]);
   liveAgentKeysRef.current = new Set(allAgents.map((a) => a.key));
+  const readyDeviceIds = useMemo(
+    () => new Set(devices.filter((d) => d.checked && d.state === 'ready').map((d) => d.id)),
+    [devices],
+  );
+  const liveUids = useMemo(
+    () => new Set(allAgents.filter((a) => readyDeviceIds.has(a.deviceId)).map((a) => a.key)),
+    [allAgents, readyDeviceIds],
+  );
 
   const activeSpaceKey = (activeKey && agentByKey.get(activeKey)?.spaceKey) || null;
 
@@ -443,8 +501,15 @@ export default function App({ seedDevices } = {}) {
   // 1. 冷启动异步 listing 到达时 activeSpaceKey 从 null 变为字符串，精准触发一次并定位到当前活跃会话目录；
   // 2. 用户在左侧手动切换其他 Space 时，activeKey 与 activeSpaceKey 均未变，effect 绝不触发，严禁弹回；
   // 3. 服务端常规 listing 刷新时标量未变，effect 绝不触发；仅在右侧切换 Tab 时精准响应。
+  // Follow once per navigation (a cold start resolves it once); a Space that merely
+  // reappears in a catalog after a reset to All is not navigation (H3).
+  const [navSeq, setNavSeq] = useState(0);
+  const followedRef = useRef(null);
   useEffect(() => {
     if (!settings.directoryTracking || !activeKey || !activeSpaceKey) return;
+    const navigation = `${activeKey}\n${navSeq}`;
+    if (followedRef.current === navigation) return;
+    followedRef.current = navigation;
 
     // 自动展开 Spaces 与 Agents，标记展开状态
     setSpacesOpen(true);
@@ -459,9 +524,10 @@ export default function App({ seedDevices } = {}) {
         el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     });
-  }, [settings.directoryTracking, activeKey, activeSpaceKey]);
+  }, [settings.directoryTracking, activeKey, activeSpaceKey, navSeq]);
 
-  // 服务端删会话 → 标记 closing → CLOSE_MS 后真正卸载并剔出分裂列
+  // 行从列表消失 → 标记 closing → CLOSE_MS 后卸载侧栏行。消失不是关闭：
+  // 列表抖动、筛选、重连都会让行消失，工作台布局只由确认的远端关闭修改。
   const prevAgents = useRef([]);
   const ghostTimers = useRef(new Map());
   useEffect(() => {
@@ -480,9 +546,6 @@ export default function App({ seedDevices } = {}) {
         ghostTimers.current.delete(a.key);
         setGhosts((g) => g.filter((x) => x.key !== a.key));
         setClosing((c) => { const next = { ...c }; delete next[a.key]; return next });
-        setWorkspace((prev) => removeSessionFromWorkspace(prev, a.key));
-        shims.current.delete(a.key);
-        pendingPasteRef.current.delete(a.key);
       }, CLOSE_MS));
     }
   }, [allAgents]);
@@ -497,13 +560,62 @@ export default function App({ seedDevices } = {}) {
     ...ghosts.filter((g) => !agentByKey.has(g.key) && matchSelected(g)),
   ], [allAgents, ghosts, agentByKey, matchSelected]);
 
+  /* ——— H3：侧栏选择。Space 真正离开投影才回落 All；Agent 行仅在可见时保留，不自动重选 ——— */
+  const [sidebarAgentUid, setSidebarAgentUid] = useState(null);
+  // Navigation (focus change) selects its row; refreshes and reappearance never do.
+  useEffect(() => { setSidebarAgentUid(activeKey || null); }, [activeKey]);
+  useEffect(() => {
+    // A checked host whose fresh catalog has not arrived yet has not removed anything.
+    const pending = (key) => {
+      const id = deviceOfUid(key);
+      return checkedDevices.some((d) => d.id === id) && !(readyDeviceIds.has(id) && catalogsRef.current.has(id));
+    };
+    const spaceKeys = new Set(spaces.map((sp) => sp.key));
+    if (spaces.some((sp) => isSameSpaceKey(sp.key, selected)) || (typeof selected === 'string' && pending(selected))) {
+      spaceKeys.add(selected);
+    }
+    const { spaceKey } = resolveSidebarSelection({ spaceKey: selected, agentUid: null }, spaceKeys, new Set());
+    const visible = new Set(allAgents
+      .filter((a) => (spaceKey === 'all' ? true : spaceKey === 'fav' ? a.fav : isSameSpaceKey(a.spaceKey, spaceKey)))
+      .map((a) => a.key));
+    if (sidebarAgentUid && pending(sidebarAgentUid)) visible.add(sidebarAgentUid);
+    const next = resolveSidebarSelection({ spaceKey: selected, agentUid: sidebarAgentUid }, spaceKeys, visible);
+    if (next.spaceKey !== selected) setSelected(next.spaceKey);
+    if (next.agentUid !== sidebarAgentUid) setSidebarAgentUid(next.agentUid);
+  }, [spaces, allAgents, selected, sidebarAgentUid, checkedDevices, readyDeviceIds]);
+
+  const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
+  // B1/B3: an ownership change learns exact bindings from the last trusted catalogs.
+  // Every owner is passed as pending, so this never rebinds and never auto-opens.
+  const openKeysSig = openKeys.join('\n');
+  useEffect(() => {
+    const selectedDeviceIds = new Set(dm.devices.filter((d) => d.checked).map((d) => d.id));
+    setWorkspace((prev) => {
+      let next = prev;
+      for (const [deviceId, sessions] of catalogsRef.current) {
+        if (!selectedDeviceIds.has(deviceId) || !dm.isReady(deviceId)) continue;
+        next = reconcileWorkspaceListing(next, deviceId, sessions, {
+          selectedDeviceIds,
+          liveUids: new Set(),
+          pendingCloseUids: new Set(getAllWorkspaceSessions(next)),
+        }).state;
+      }
+      return next;
+    });
+  }, [dm, openKeysSig]);
+  const knownLayoutAgentsRef = useRef(new Map());
+  const layoutAgentByKey = useMemo(() => {
+    const { byKey, known } = projectLayoutAgents(agentByKey, openKeys, knownLayoutAgentsRef.current);
+    knownLayoutAgentsRef.current = known;
+    return byKey;
+  }, [agentByKey, openKeys]);
+
   const panes = useMemo(
-    () => visibleLeaves.map((k) => agentByKey.get(k)).filter(Boolean),
-    [visibleLeaves, agentByKey],
+    () => visibleLeaves.map((k) => layoutAgentByKey.get(k)).filter(Boolean),
+    [visibleLeaves, layoutAgentByKey],
   );
 
-  const activeAgent = (activeKey && agentByKey.get(activeKey)) || panes[0] || null;
-  const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
+  const activeAgent = focusedAgent(activeKey, layoutAgentByKey, panes);
 
   /* ——— 设备派生 ——— */
   const popoverDevices = useMemo(() => devices.map((d) => ({
@@ -526,6 +638,8 @@ export default function App({ seedDevices } = {}) {
 
   const anyDeviceOnline = devices.some((d) => d.state === 'ready');
   const localWslOnline = devices.some((d) => d.state === 'ready' && isLocalUrl(d.url));
+  // H1: no local heal/bootstrap/connect (and no WSL outage card) for an unchecked local device.
+  const localWslChecked = devices.some((d) => d.checked && isLocalUrl(d.url));
 
   /* ——— Windows WSL 2 自动环境自检与连接自愈状态机 ——— */
   const [wslState, setWslState] = useState('idle'); // 'idle' | 'checking' | 'installing' | 'starting' | 'unready' | 'error'
@@ -534,18 +648,28 @@ export default function App({ seedDevices } = {}) {
   const previousWslOnline = useRef(null);
   const wslStartPromiseRef = useRef(null);
 
+  const localChecked = useCallback(() => dm.devices.some((d) => d.checked && isLocalUrl(d.url)), [dm]);
+
   const syncLocalTokenAndConnect = useCallback(async () => {
+    if (!localChecked()) return false;
     const token = await nativeCapabilities.wsl.readServiceToken();
-    if (!token) return false;
+    if (!token || !localChecked()) return false;
     if (dm.getDeviceToken('local') !== token) {
       dm.updateDevice('local', { token });
     }
     dm.connect('local');
     return true;
-  }, [dm]);
+  }, [dm, localChecked]);
 
   const checkAndHealWsl = useCallback(() => {
     if (nativeCapabilities.platform !== 'windows') return Promise.resolve(false);
+    // H1: unchecking Local stops the heal at the next step (no install/start/token read).
+    const aborted = () => {
+      if (localChecked()) return false;
+      setWslState('idle');
+      return true;
+    };
+    if (aborted()) return Promise.resolve(false);
     if (wslStartPromiseRef.current) return wslStartPromiseRef.current;
 
     const operation = (async () => {
@@ -553,6 +677,7 @@ export default function App({ seedDevices } = {}) {
       setWslError('');
       try {
         const status = await nativeCapabilities.wsl.checkEnvironment();
+        if (aborted()) return false;
         setWslEnvStatus(status);
         // WSL/Ubuntu are hard prerequisites; tmux is not a reason to stop
         // before the daemon/token path runs. The bundled daemon owns the
@@ -566,6 +691,7 @@ export default function App({ seedDevices } = {}) {
         if (!status.service_installed) {
           setWslState('installing');
           await nativeCapabilities.wsl.installService();
+          if (aborted()) return false;
           status.service_installed = true;
           setWslEnvStatus((prev) => ({
             ...(prev || status),
@@ -577,7 +703,10 @@ export default function App({ seedDevices } = {}) {
         // immediately; a starting daemon is polled natively at 25ms cadence.
         setWslState('starting');
         await nativeCapabilities.wsl.startService('agentmirrord');
-        if (!await syncLocalTokenAndConnect()) {
+        if (aborted()) return false;
+        const synced = await syncLocalTokenAndConnect();
+        if (aborted()) return false;
+        if (!synced) {
           throw new Error('无法获取 WSL 会话服务配对令牌');
         }
         return true;
@@ -592,7 +721,7 @@ export default function App({ seedDevices } = {}) {
       wslStartPromiseRef.current = null;
     });
     return wslStartPromiseRef.current;
-  }, [syncLocalTokenAndConnect]);
+  }, [localChecked, syncLocalTokenAndConnect]);
 
   useEffect(() => {
     const isWin = nativeCapabilities.platform === 'windows';
@@ -624,6 +753,17 @@ export default function App({ seedDevices } = {}) {
     }
   }, [wslState, devices]);
 
+  // Re-checking local starts its bootstrap check afresh (unchecking already stopped its link).
+  const previousLocalChecked = useRef(dm.devices.some((d) => d.checked && isLocalUrl(d.url)));
+  useEffect(() => {
+    const was = previousLocalChecked.current;
+    previousLocalChecked.current = localWslChecked;
+    if (nativeCapabilities.platform !== 'windows' || was === localWslChecked) return;
+    previousWslOnline.current = localWslChecked ? false : null;
+    if (localWslChecked) checkAndHealWsl();
+    else setWslState('idle');
+  }, [localWslChecked, checkAndHealWsl]);
+
   /* ——— level2：选中某个 Space 才订二级状态流（一台设备同时只能订一个 cwd） ——— */
   useEffect(() => {
     if (selected === 'all' || selected === 'fav') {
@@ -642,34 +782,45 @@ export default function App({ seedDevices } = {}) {
   }, [dm, selected]);
 
   /* ——— 会话动作 ——— */
-  const openAgent = useCallback((key) => {
+  const openAgent = useCallback((key, gesture = 'single') => {
     if (dragCtrl.current?.suppressClickUntil && Date.now() < dragCtrl.current.suppressClickUntil) {
       return;
     }
+    if (dm.liveEpoch(key) === null) return;
     geomTrace('activate', { ref: key });
-    setWorkspace((prev) => smartOpenSession(prev, key));
+    setSidebarAgentUid(key);
+    setNavSeq((n) => n + 1);
+    const tabId = gesture === 'double' ? newTabId() : undefined;
+    setWorkspace((prev) => smartOpenSession(prev, key, { gesture, tabId }));
   }, []);
 
   const toggleFav = useCallback((agent) => {
     setFavs((prev) => toggleAgentFav(prev, agent.spaceKey, agent));
   }, []);
 
+  // K1 anchor: live sessions of ready hosts only; never another host's matching ref.
+  const newAgentAnchorRef = useRef(null);
   const openNewAgentDialog = useCallback((spaceKey) => {
-    const target = workspaces.find((w) => isSameSpaceKey(w.spaceKey, spaceKey));
-    const anchor = target?.sessions?.find((session) => `${target.deviceId}::${session.ref}` === activeKey)
-      || target?.sessions?.[0];
+    const sessions = workspaces.flatMap((w) => (readyDeviceIds.has(w.deviceId)
+      ? (w.sessions || []).map((s) => ({ uid: s.uid, deviceId: w.deviceId, ref: s.ref, cwd: s.cwd, name: s.name, spaceKey: w.spaceKey }))
+      : []));
+    const key = spaceKey === 'all' || spaceKey === 'fav' || !spaceKey
+      ? spaceKey
+      : (workspaces.find((w) => isSameSpaceKey(w.spaceKey, spaceKey))?.spaceKey || spaceKey);
+    const anchor = resolveNewAgentAnchor(key, activeKey, sessions);
     if (!anchor?.ref) {
       setToastMsg('该目录没有可用的 Agent 锚点');
       return;
     }
-    setNewAgentSpace(spaceKey);
-  }, [workspaces, activeKey]);
+    newAgentAnchorRef.current = anchor.uid;
+    setNewAgentSpace(anchor.spaceKey);
+  }, [workspaces, activeKey, readyDeviceIds]);
 
   const handleCreateAgent = useCallback(({ name, provider, bypass }) => {
     const target = newAgentTarget;
-    const anchor = target?.sessions?.find((session) => `${target.deviceId}::${session.ref}` === activeKey)
-      || target?.sessions?.[0];
-    const anchorRef = anchor?.ref;
+    // Revalidate the anchor chosen when the dialog opened; never silently retarget.
+    const anchor = target?.sessions?.find((session) => session.uid === newAgentAnchorRef.current);
+    const anchorRef = anchor && isSameSpaceKey(dm.liveSpaceKey(anchor.uid), target.spaceKey) ? anchor.ref : null;
     if (!target || !anchorRef) {
       setToastMsg('该目录没有可用的 Agent 锚点');
       return;
@@ -696,48 +847,57 @@ export default function App({ seedDevices } = {}) {
       setToastMsg('创建请求超时，等待会话列表确认');
     }, LIFECYCLE_TIMEOUT_MS));
     setCreatePending(result);
-  }, [dm, newAgentTarget, activeKey]);
+  }, [dm, newAgentTarget]);
 
-  const handleUnsupportedClose = useCallback((closingUid, deviceId, reqId) => {
-    const targetUid = closingUid || activeCloseRef.current?.uid || closePendingRef.current?.uid;
-    const targetDeviceId = deviceId || activeCloseRef.current?.deviceId || closePendingRef.current?.deviceId;
-    const targetReqId = reqId || activeCloseRef.current?.reqId || closePendingRef.current?.reqId;
+  onErrorRef.current = ({ code, message }) => {
+    setToastMsg(code === 'auth' ? message
+      : code === CLOSE_MAYBE_UNSUPPORTED ? '远端可能不支持关闭 Agent；本地工作区保持不变，关闭状态待核'
+        : `${code}：${message}`);
+  };
 
-    if (targetDeviceId && targetReqId) {
-      const timerKey = `close:${targetDeviceId}:${targetReqId}`;
-      clearTimeout(lifecycleTimerRef.current.get(timerKey));
-      lifecycleTimerRef.current.delete(timerKey);
+  // DeviceManager reports each close once. Only 'closed' (this request's ok
+  // result + its own host's catalog dropping the ref) edits the workspace.
+  onCloseOutcomeRef.current = ({ deviceId, reqId, uid, outcome, reason }) => {
+    if (closePendingRef.current?.deviceId === deviceId && closePendingRef.current.reqId === reqId) {
+      closePendingRef.current = null;
+      setClosePending(null);
     }
-    activeCloseRef.current = null;
-    closePendingRef.current = null;
-    setClosePending(null);
-
-    if (targetUid) {
-      setDismissedUids((prev) => new Set([...prev, targetUid]));
-      setWorkspace((prev) => removeSessionFromWorkspace(prev, targetUid));
-      shims.current.delete(targetUid);
-      pendingPasteRef.current.delete(targetUid);
+    if (outcome === 'closed') {
+      setWorkspace((prev) => removeSessionFromWorkspace(prev, uid));
+      shims.current.delete(uid);
+      pendingPasteRef.current.delete(uid);
     }
-    setToastMsg('服务端当前不支持远端销毁会话，已从工作台移出');
-  }, []);
+    setToastMsg({
+      closed: 'Agent 已关闭',
+      failed: `Agent 关闭失败：${reason || '未知原因'}`,
+      unsupported: '远端不支持关闭 Agent；本地工作区保持不变',
+      timeout: '关闭请求超时，状态待核',
+      disconnected: '连接已断开，关闭状态待核',
+    }[outcome]);
+  };
 
-  onErrorRef.current = ({ deviceId, code, message }) => {
-    const isUnsupported = code === 'unsupported_type'
-      || code === 'unknown frame type'
-      || message?.includes('unsupported_type')
-      || message?.includes('unknown frame type');
-
-    if (isUnsupported && (activeCloseRef.current || closePendingRef.current)) {
-      handleUnsupportedClose();
-      return;
-    }
-    setToastMsg(code === 'auth' ? message : `${code}：${message}`);
+  // One trusted catalog of a checked host: B1–B3 reconcile, then W2 at most once per link.
+  onWorkspaceCatalogRef.current = ({ deviceId, sessions, pendingCloseUids }) => {
+    catalogsRef.current.set(deviceId, sessions);
+    const armed = sessions.length > 0 && autoOpenArmedRef.current.delete(deviceId);
+    const selectedDeviceIds = new Set(dm.devices.filter((d) => d.checked).map((d) => d.id));
+    const live = new Set(dm.workspaces.flatMap((w) => (dm.isReady(w.deviceId) ? w.sessions.map((x) => x.uid) : [])));
+    setWorkspace((prev) => {
+      const { state, autoOpenUid } = reconcileWorkspaceListing(prev, deviceId, sessions, {
+        selectedDeviceIds,
+        liveUids: live,
+        pendingCloseUids,
+      });
+      const tab = state.tabs?.find((t) => (t.id || t.uid) === state.activeTabId);
+      const implicitBlank = !state.previewUid && !!tab && isBlankTab(tab) && tab.isImplicitBlank === true;
+      return autoOpenUid && (armed || implicitBlank) ? smartOpenSession(state, autoOpenUid, { gesture: 'single' }) : state;
+    });
   };
 
   const submitCloseAgent = useCallback((agent) => {
     setCloseConfirmAgent(null);
     if (!agent?.key) return;
-    if (activeCloseRef.current || closePending) {
+    if (closePendingRef.current) {
       setToastMsg('已有关闭请求处理中');
       return;
     }
@@ -746,25 +906,9 @@ export default function App({ seedDevices } = {}) {
       setToastMsg('关闭请求未发送：设备未连接');
       return;
     }
-    const pendingObj = { ...result, uid: agent.key, agent };
-    activeCloseRef.current = pendingObj;
-    closePendingRef.current = pendingObj;
-    setClosePending(pendingObj);
-
-    const timerKey = `close:${result.deviceId}:${result.reqId}`;
-    clearTimeout(lifecycleTimerRef.current.get(timerKey));
-    lifecycleTimerRef.current.set(timerKey, setTimeout(() => {
-      lifecycleTimerRef.current.delete(timerKey);
-      if (activeCloseRef.current?.deviceId === result.deviceId && activeCloseRef.current?.reqId === result.reqId) {
-        activeCloseRef.current = null;
-        closePendingRef.current = null;
-      }
-      setClosePending((pending) => (
-        pending?.deviceId === result.deviceId && pending.reqId === result.reqId ? null : pending
-      ));
-      setToastMsg('关闭请求超时，状态待核');
-    }, LIFECYCLE_TIMEOUT_MS));
-  }, [dm, closePending]);
+    closePendingRef.current = { ...result, uid: agent.key };
+    setClosePending(closePendingRef.current);
+  }, [dm]);
 
   const closeAgent = useCallback((agent) => {
     if (!agent?.key) return;
@@ -804,35 +948,7 @@ export default function App({ seedDevices } = {}) {
         setCreatePending(null);
       }
     }
-    if (kind === 'close_session_result') {
-      const isTarget = (activeCloseRef.current?.deviceId === deviceId && activeCloseRef.current?.reqId === reqId)
-        || (closePending?.deviceId === deviceId && closePending.reqId === reqId);
-      if (isTarget && !closePending?.awaitingListing) {
-        const timerKey = `close:${deviceId}:${reqId}`;
-        if (payload.ok === true) {
-          // Keep the workspace reference until the authoritative listing removes
-          // this ref; the existing disappearance effect then performs cleanup.
-          setClosePending((prev) => (prev ? { ...prev, awaitingListing: true } : { deviceId, reqId, awaitingListing: true }));
-        } else {
-          clearTimeout(lifecycleTimerRef.current.get(timerKey));
-          lifecycleTimerRef.current.delete(timerKey);
-          const closingUid = activeCloseRef.current?.uid || closePending?.uid;
-          const isUnsupported = payload.reason === 'unsupported_type'
-            || payload.reason === 'unknown frame type'
-            || payload.code === 'unsupported_type';
-
-          if (isUnsupported) {
-            handleUnsupportedClose(closingUid, deviceId, reqId);
-          } else {
-            activeCloseRef.current = null;
-            closePendingRef.current = null;
-            setClosePending(null);
-            setToastMsg(`Agent 关闭失败：${payload.reason || '未知原因'}`);
-          }
-        }
-      }
-    }
-  }, [lifecycleEvent, createPending, closePending]);
+  }, [lifecycleEvent, createPending]);
 
   useEffect(() => {
     if (!createPending?.ref) return;
@@ -847,16 +963,15 @@ export default function App({ seedDevices } = {}) {
     setToastMsg('Agent 已创建');
   }, [createPending, agentByKey]);
 
+  // H1: a create whose host is no longer checked and ready cannot be confirmed; it is never replayed.
   useEffect(() => {
-    if (!closePending?.awaitingListing || agentByKey.has(closePending.uid)) return;
-    const timerKey = `close:${closePending.deviceId}:${closePending.reqId}`;
+    if (!createPending || readyDeviceIds.has(createPending.deviceId)) return;
+    const timerKey = `create:${createPending.deviceId}:${createPending.reqId}`;
     clearTimeout(lifecycleTimerRef.current.get(timerKey));
     lifecycleTimerRef.current.delete(timerKey);
-    activeCloseRef.current = null;
-    closePendingRef.current = null;
-    setClosePending(null);
-    setToastMsg('Agent 已关闭');
-  }, [closePending, agentByKey]);
+    setCreatePending(null);
+    setToastMsg('连接已断开，创建状态待核');
+  }, [createPending, readyDeviceIds]);
 
   useEffect(() => () => {
     for (const timer of lifecycleTimerRef.current.values()) clearTimeout(timer);
@@ -914,6 +1029,45 @@ export default function App({ seedDevices } = {}) {
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [handleCreateTab]);
 
+  // K1: Windows Ctrl+N opens the existing New Agent dialog for the selected Space
+  // (All/Favorites: the focused session's). Capture phase, so the terminal never sees it.
+  const openNewAgentDialogRef = useRef(openNewAgentDialog);
+  openNewAgentDialogRef.current = openNewAgentDialog;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  useEffect(() => {
+    if (nativeCapabilities.platform !== 'windows') return undefined;
+    const handleNewAgentKey = (e) => {
+      const el = e.target || document.activeElement;
+      const editing = !!el && !el.classList?.contains('xterm-helper-textarea')
+        && Boolean(el.matches?.('input, textarea, select') || el.isContentEditable);
+      const modal = Boolean(el?.closest?.('[role="dialog"]') || document.querySelector('[aria-modal="true"]'));
+      if (!isNewAgentShortcut({
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey,
+        repeat: e.repeat,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
+        editing,
+        modal,
+      })) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openNewAgentDialogRef.current(selectedRef.current);
+    };
+    window.addEventListener('keydown', handleNewAgentKey, true);
+    return () => window.removeEventListener('keydown', handleNewAgentKey, true);
+  }, []);
+
+  // W3: commit on the Tab the menu was opened for; a stale menu or lost source does nothing.
+  const handleAddToActiveTab = useCallback((uid, tabId) => {
+    if (dm.liveEpoch(uid) === null) return;
+    setWorkspace((prev) => (prev.activeTabId !== tabId ? prev : addSessionToActiveTab(prev, uid, acceptsStage)));
+  }, [dm, acceptsStage]);
+
   const handleClosePane = useCallback((uid) => {
     setWorkspace((prev) => closeWorkspacePane(prev, uid));
   }, []);
@@ -951,6 +1105,9 @@ export default function App({ seedDevices } = {}) {
         scrollWheel: (_ref, delta) => dm.scrollWheel(uid, delta),
         scrollback: (_ref, fromLine, count) => dm.scrollback(uid, fromLine, count)?.reqId ?? null,
         getPresence: () => dm.getPresence(uid),
+        /** Current link generation if the host lists this uid right now, else null. */
+        liveEpoch: () => dm.liveEpoch(uid),
+        sessionGrid: () => dm.sessionGrid(uid),
         /** 监听本会话的 presence 变化（是否有手机在线等） */
         onPresence: (fn) => {
           const handler = (evt) => { if (evt.uid === uid) fn(evt); };
@@ -970,74 +1127,80 @@ export default function App({ seedDevices } = {}) {
   }, [dm]);
 
   /* ——— 原生输入：xterm onData → 该列 uid ——— */
-  const uidReady = useCallback((uid) => {
-    const i = String(uid).indexOf('::');
-    const deviceId = i === -1 ? uid : uid.slice(0, i);
-    return dm.isReady(deviceId);
+  // H1/H2: input goes only to a session its own checked, ready host lists in its current
+  // accepted catalog (checked synchronously, not via the debounced model), and a
+  // delayed action only on the link generation it started on. Never retargeted.
+  const uidReady = useCallback((uid, epoch) => {
+    const now = dm.liveEpoch(uid);
+    return now !== null && (epoch === undefined || epoch === now);
   }, [dm]);
 
-  const handlePaneText = useCallback((uid, text) => {
-    if (!uidReady(uid)) { setToastMsg('未连接，未发送'); return }
+  const handlePaneText = useCallback((uid, text, epoch) => {
+    if (!uidReady(uid, epoch)) { setToastMsg('未连接，未发送'); return }
     const sent = dm.input(uid, text);
     if (!sent) { setToastMsg('未发送'); return }
     ackGate.current.noteText(uid, sent);
   }, [dm, uidReady]);
 
-  const handlePaneKey = useCallback((uid, key) => {
-    if (!uidReady(uid)) { setToastMsg('未连接，未发送'); return }
+  const handlePaneKey = useCallback((uid, key, epoch) => {
+    if (!uidReady(uid, epoch)) { setToastMsg('未连接，未发送'); return }
     ackGate.current.takePending(uid);
     if (!dm.keys(uid, key)) setToastMsg('未发送');
   }, [dm, uidReady]);
 
-  const handlePaneBytes = useCallback((uid, bytes) => {
-    if (!uidReady(uid)) { setToastMsg('未连接，未发送'); return }
+  const handlePaneBytes = useCallback((uid, bytes, epoch) => {
+    if (!uidReady(uid, epoch)) { setToastMsg('未连接，未发送'); return }
     if (!dm.inputBytes(uid, bytes)) setToastMsg('未发送');
   }, [dm, uidReady]);
 
-  const paneCanSend = useCallback((uid) => (
-    visibleLeavesRef.current.includes(uid)
-      && liveAgentKeysRef.current.has(uid)
-      && uidReady(uid)
+  const paneCanSend = useCallback((uid, epoch) => (
+    visibleLeavesRef.current.includes(uid) && uidReady(uid, epoch)
   ), [uidReady]);
 
-  const handlePaneEnter = useCallback(async (uid) => {
+  const handlePaneEnter = useCallback(async (uid, typedEpoch) => {
+    const epoch = dm.liveEpoch(uid);
+    if (epoch === null || (typedEpoch !== undefined && typedEpoch !== epoch)) { setToastMsg('未连接，未发送'); return; }
     const pendingPaste = pendingPasteRef.current.get(uid);
     if (pendingPaste) await pendingPaste.catch(() => {});
-    if (!paneCanSend(uid)) return;
+    if (!paneCanSend(uid, epoch)) return;
     await submitPaneEnter({
       ready: true,
       pending: ackGate.current.takePending(uid),
       waitAck: (sent) => ackGate.current.waitAck(sent),
-      sendBareEnter: () => dm.input(uid, ''),
+      // A held text ACK releases Enter only while the same link still lists the session.
+      sendBareEnter: () => uidReady(uid, epoch) && dm.input(uid, ''),
       onToast: setToastMsg,
     });
-  }, [dm, paneCanSend]);
+  }, [dm, paneCanSend, uidReady]);
 
-  const handleAttachment = useCallback(async (uid, attachment) => {
-    if (!uidReady(uid)) { setToastMsg('未连接，图片未发送'); return; }
+  const handleAttachment = useCallback(async (uid, attachment, epoch) => {
+    if (!uidReady(uid, epoch)) { setToastMsg('未连接，图片未发送'); return; }
     try {
-      await dm.uploadAndPreview(uid, attachment);
+      await dm.uploadAndPreview(uid, attachment, epoch ?? dm.liveEpoch(uid));
     } catch (e) {
       setToastMsg(e?.message || '图片上传失败');
     }
   }, [dm, uidReady]);
 
   const handlePaneCtrlV = useCallback(async (uid) => {
-    if (!paneCanSend(uid)) return;
+    const epoch = dm.liveEpoch(uid);
+    if (!paneCanSend(uid, epoch)) return;
     try {
       const result = await readCtrlV();
+      if (!paneCanSend(uid, epoch)) return;
       if (result?.kind === 'image' && result.attachment) {
-        await handleAttachment(uid, result.attachment);
+        await handleAttachment(uid, result.attachment, epoch);
         return;
       }
       setToastMsg('剪贴板中没有图片');
     } catch (e) {
       setToastMsg(e?.message || '读取剪贴板图片失败');
     }
-  }, [handleAttachment, paneCanSend]);
+  }, [dm, handleAttachment, paneCanSend]);
 
   const handlePaneForceText = useCallback(async (uid) => {
-    if (!paneCanSend(uid)) return;
+    const epoch = dm.liveEpoch(uid);
+    if (!paneCanSend(uid, epoch)) return;
     const isWindows = nativeCapabilities.platform === 'windows';
     if (isWindows) {
       try {
@@ -1045,14 +1208,14 @@ export default function App({ seedDevices } = {}) {
         try { files = await readClipboardFiles(); } catch {}
         if (files?.length) {
           const paths = formatClipboardFiles(files);
-          if (paths && paneCanSend(uid)) {
-            handlePaneText(uid, paths);
+          if (paths && paneCanSend(uid, epoch)) {
+            handlePaneText(uid, paths, epoch);
             return;
           }
         }
         const text = await nativeCapabilities.clipboard.readText();
-        if (text && paneCanSend(uid)) {
-          handlePaneText(uid, text);
+        if (text && paneCanSend(uid, epoch)) {
+          handlePaneText(uid, text, epoch);
           return;
         }
         if (!text) {
@@ -1062,18 +1225,20 @@ export default function App({ seedDevices } = {}) {
         setToastMsg('读取剪贴板文本失败');
       }
     }
-  }, [handlePaneText, paneCanSend]);
+  }, [dm, handlePaneText, paneCanSend]);
 
   const handlePanePaste = useCallback((uid, event) => {
     // 1. 同步从 event 提取数据快照（不等待异步，防止 clipboardData 过期，裁决 §5.3）
     const snapshot = extractPasteEventSnapshot(event);
+    // The paste belongs to the link generation it happened on (H1/H2).
+    const epoch = dm.liveEpoch(uid);
     const previous = pendingPasteRef.current.get(uid) || Promise.resolve();
     const pendingPaste = previous.catch(() => {}).then(async () => {
-      if (!paneCanSend(uid)) return;
+      if (!paneCanSend(uid, epoch)) return;
 
       // 优先级 1：非空文本 (text/plain)，复用 handlePaneText，绝不自动敲回车
       if (snapshot.text) {
-        handlePaneText(uid, snapshot.text);
+        handlePaneText(uid, snapshot.text, epoch);
         return;
       }
 
@@ -1083,9 +1248,9 @@ export default function App({ seedDevices } = {}) {
         try {
           attachment = await fileToImageAttachment(snapshot.imageFile);
         } catch {}
-        if (!paneCanSend(uid)) return;
+        if (!paneCanSend(uid, epoch)) return;
         if (attachment) {
-          await handleAttachment(uid, attachment);
+          await handleAttachment(uid, attachment, epoch);
           return;
         }
         setToastMsg('图片数据读取失败');
@@ -1101,7 +1266,7 @@ export default function App({ seedDevices } = {}) {
       () => { if (pendingPasteRef.current.get(uid) === pendingPaste) pendingPasteRef.current.delete(uid); },
     );
     return pendingPaste;
-  }, [handleAttachment, handlePaneText, paneCanSend]);
+  }, [dm, handleAttachment, handlePaneText, paneCanSend]);
 
   const renderPane = useCallback((agent, dimensions) => (
     <TerminalPane
@@ -1112,16 +1277,17 @@ export default function App({ seedDevices } = {}) {
       isVisible={dimensions?.isVisible !== undefined ? dimensions.isVisible : true}
       fontFamily={settings['terminal.fontFamily']}
       fontSize={settings['terminal.fontSize']}
-      focused={activeAgent ? agent.key === activeAgent.key : false}
-      onText={(text) => handlePaneText(agent.key, text)}
-      onKey={(key) => handlePaneKey(agent.key, key)}
-      onBytes={(bytes) => handlePaneBytes(agent.key, bytes)}
-      onEnter={() => handlePaneEnter(agent.key)}
+      focused={activeAgent ? agent.key === activeAgent.key && liveUids.has(agent.key) : false}
+      interactive={liveUids.has(agent.key)}
+      onText={(text, epoch) => handlePaneText(agent.key, text, epoch)}
+      onKey={(key, epoch) => handlePaneKey(agent.key, key, epoch)}
+      onBytes={(bytes, epoch) => handlePaneBytes(agent.key, bytes, epoch)}
+      onEnter={(epoch) => handlePaneEnter(agent.key, epoch)}
       onCtrlV={() => handlePaneCtrlV(agent.key)}
       onPaste={(event) => handlePanePaste(agent.key, event)}
       onForceTextPaste={() => handlePaneForceText(agent.key)}
     />
-  ), [clientFor, activeAgent, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
+  ), [clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
 
   /* ——— 设备 ——— */
   const handleAddDevice = useCallback(({ name, url, token }) => {
@@ -1210,6 +1376,7 @@ export default function App({ seedDevices } = {}) {
     setMenu({
       kind,
       id,
+      tabId: workspaceRef.current.activeTabId,
       x: Math.min(e.clientX, window.innerWidth - MENU_W - 8),
       y: Math.min(e.clientY, window.innerHeight - MENU_H - 8),
     });
@@ -1239,7 +1406,17 @@ export default function App({ seedDevices } = {}) {
     if (menu.kind === 'agent') {
       const agent = agentByKey.get(menu.id);
       if (!agent) return [];
+      // W3: only a live UID absent from the active Tab whose candidate tree fits.
+      const canAdd = dm.liveEpoch(agent.key) !== null && menu.tabId === workspace.activeTabId
+        && addSessionToActiveTab(workspace, agent.key, acceptsStage) !== workspace;
       return [
+        canAdd ? {
+          key: 'add-to-tab',
+          label: '添加到当前标签页',
+          icon: icon(PlusIcon),
+          color: 'var(--text)',
+          onClick: () => { closeMenu(); handleAddToActiveTab(agent.key, menu.tabId); },
+        } : null,
         {
           key: 'fav',
           label: agent.fav ? '取消收藏' : '收藏',
@@ -1258,7 +1435,7 @@ export default function App({ seedDevices } = {}) {
           disabled: closePending?.uid === agent.key,
           onClick: () => { closeMenu(); closeAgent(agent); },
         },
-      ];
+      ].filter(Boolean);
     }
 
     if (menu.kind === 'tab') {
@@ -1341,7 +1518,7 @@ export default function App({ seedDevices } = {}) {
         icon: icon(XIcon, { strokeWidth: 2 }),
         color: 'var(--danger)',
         separator: true,
-        disabled: visibleLeaves.length <= 1,
+        disabled: visibleLeaves.length <= 1 && menu.id !== workspace.previewUid,
         onClick: () => { closeMenu(); handleClosePane(menu.id); },
       },
     ];
@@ -1349,6 +1526,9 @@ export default function App({ seedDevices } = {}) {
     menu,
     spaces,
     agentByKey,
+    liveUids,
+    acceptsStage,
+    handleAddToActiveTab,
     workspace,
     visibleLeaves,
     closeMenu,
@@ -1398,7 +1578,7 @@ export default function App({ seedDevices } = {}) {
             onAgentMenu={handleAgentMenu}
             onOpenAgent={openAgent}
             onAgentPointerDown={handleAgentPointerDown}
-            activeUid={workspace.activeUid}
+            activeUid={sidebarAgentUid}
             deviceLabel={deviceLabel}
             anyDeviceOnline={anyDeviceOnline}
             onToggleDevices={() => setDevicesOpen((v) => !v)}
@@ -1430,7 +1610,7 @@ export default function App({ seedDevices } = {}) {
               activeUid={workspace.activeUid}
               visibleUids={visibleLeaves}
               draggingUid={draggingUid}
-              agentsByUid={agentByKey}
+              agentsByUid={layoutAgentByKey}
               onSelectTab={handleSelectTab}
               onCloseTab={handleCloseTab}
               onCreateTab={handleCreateTab}
@@ -1444,7 +1624,7 @@ export default function App({ seedDevices } = {}) {
           </header>
 
           <div className="main-stage-container">
-            {isWindows && !anyDeviceOnline && wslState !== 'idle' ? (
+            {isWindows && !anyDeviceOnline && wslState !== 'idle' && localWslChecked ? (
               <WslBootstrapCard
                 state={wslState}
                 envStatus={wslEnvStatus}
@@ -1468,7 +1648,7 @@ export default function App({ seedDevices } = {}) {
                 activeUid={workspace.activeUid}
                 activeTabId={workspace.activeTabId}
                 previewUid={workspace.previewUid}
-                agentByKey={agentByKey}
+                agentByKey={layoutAgentByKey}
                 onFocusPane={handleFocusPane}
                 onClosePane={handleClosePane}
                 onSplitResize={handleSplitResize}

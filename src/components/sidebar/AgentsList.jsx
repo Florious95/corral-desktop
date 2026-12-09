@@ -60,6 +60,7 @@ const AgentRow = memo(function AgentRow({
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
       onClick={() => onOpen(ag.key)}
+      onDoubleClick={() => onOpen(ag.key, 'double')}
       onContextMenu={(e) => onContextMenu(e, ag.key)}
       onPointerDown={(e) => onPointerDown && onPointerDown(e, ag)}
     >
@@ -98,7 +99,7 @@ const AgentRow = memo(function AgentRow({
  * @param {Array}  props.agents                        可见集合，收藏项会稳定置顶
  * @param {string[]} props.openKeys
  * @param {Object<string,boolean>} [props.closing]     key → 正在播关闭动画
- * @param {(key:string) => void} props.onOpen
+ * @param {(key:string, gesture?:'single'|'double') => void} props.onOpen
  * @param {(e:MouseEvent, key:string) => void} props.onContextMenu
  * @param {boolean} props.multiDevice
  * @param {string} [props.emptyHint]                   空态第二行文案

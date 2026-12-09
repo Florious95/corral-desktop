@@ -34,6 +34,287 @@ const HIDE_CURSOR = new Uint8Array([0x1b, 0x5b, 0x3f, 0x32, 0x35, 0x6c]); // ESC
 const FOLLOW_UP_RE = /^(?:\s*)(?:→|->)\s*Add a follow-up\b/;
 const FOLLOW_UP_PREFIX_RE = /^(?:\s*)(?:→|->)\s*/;
 
+/**
+ * Logical cells `[line, x, width, row]` of a wrapped line laid out `cols` wide (xterm 6
+ * BufferLine). A non-last row spans `cols`, less the empty last cell xterm leaves when a wide
+ * char wrapped; the last row is trimmed unless a kept tail follows (`tailWidth`: width of its
+ * first cell), in which case it counts in full too.
+ */
+function wrappedCells(lines, cols, tailWidth = 0) {
+  const cells = [];
+  lines.forEach((line, i) => {
+    const last = i === lines.length - 1;
+    const nextWidth = last ? tailWidth : lines[i + 1].getWidth(0);
+    const used = last && !tailWidth ? line.getTrimmedLength()
+      : cols - (!line.hasContent(cols - 1) && line.getWidth(cols - 1) === 1 && nextWidth === 2 ? 1 : 0);
+    for (let x = 0; x < used; x++) {
+      const w = line.getWidth(x);
+      if (w) cells.push([line, x, w, i]);
+    }
+  });
+  return cells;
+}
+
+/** A cell as text: characters (combined ones included), width, colours, extended underline / hyperlink. */
+function cellState(line, c) {
+  const ext = line._extendedAttrs?.[c];
+  return `${line.getString(c)}|${line.getWidth(c)}|${line.getFg(c)}|${line.getBg(c)}|${ext ? `${ext.ext}:${ext.urlId}` : ''}`;
+}
+
+/**
+ * Row `i` of a kept entry still holds what was laid out there: each cell unchanged or now blank
+ * (erased). Different content in any of them is a rewrite of that line.
+ */
+const rowHolds = (kept, i) => kept.lines[i].length >= kept.laidCols
+  && kept.after[i].every((state, c) => state === cellState(kept.lines[i], c) || !kept.lines[i].hasContent(c));
+
+/**
+ * Check a kept entry found at buffer row `top`, dropping it when it no longer describes its line:
+ * its rows moved, a row was rewritten, or (for a line kept after a relayout) the line grew past
+ * its rows. A reserved row written since is a line of its own; the line keeps the rows before it.
+ */
+function settleKept(kept, top, at, stash) {
+  const drop = () => {
+    for (const own of kept.lines) if (stash.get(own) === kept) stash.delete(own);
+    return false;
+  };
+  if (!kept.lines.every((own, n) => at(top + n) === own)) return drop();
+  if (kept.reserved !== undefined) {
+    const written = kept.lines.findIndex((_, i) => i >= kept.reserved && !rowHolds(kept, i));
+    if (written >= 0) {
+      for (const own of kept.lines.slice(written)) if (stash.get(own) === kept) stash.delete(own);
+      kept.lines = kept.lines.slice(0, written);
+      kept.after = kept.after.slice(0, written);
+    }
+    if (at(top + kept.lines.length)?.isWrapped) return drop();
+  }
+  return kept.lines.every((_, i) => rowHolds(kept, i)) || drop();
+}
+
+const keptAlive = (kept) => kept.tail.some((t) => !t.dead);
+
+/**
+ * Kept rows that still belong to the line: live cut-off cells, or a line laid out from a wrapped
+ * one (with any rows a widen emptied reserved for it).
+ */
+const keptUsable = (kept) => keptAlive(kept) || kept.reserved !== undefined;
+
+/**
+ * Record, for a cut line laid out at `top`, the real cells below it where its kept cells would
+ * have wrapped to, so a later write there is noticed (markOverwritten). A row already holding
+ * something then is a line of its own (`own`); an empty one is still the line's continuation.
+ */
+function noteBelow(kept, top, at) {
+  kept.below = new Map([...new Set(kept.tail.map((t) => t.r))].map((r) => {
+    const line = at(top + r);
+    return [r, line && {
+      line, states: Array.from({ length: kept.laidCols }, (_, c) => cellState(line, c)), own: line.getTrimmedLength() > 0,
+    }];
+  }));
+}
+
+/**
+ * Before a cut line is laid out again: on each row its kept cells wrapped to that is still its
+ * continuation (empty when the line was cut, not made a line of its own since by an erase), what
+ * was written there since is the line's, as in xterm where it was written into that wrapped row.
+ * Those cells replace the kept ones they overwrote (with any written past them) and the row is
+ * emptied, so the relayout puts them where the line goes.
+ */
+function absorbBelow(kept, top, at) {
+  const lastRow = kept.tail.at(-1)?.r;
+  for (const [r, below] of kept.below ?? []) {
+    const row = at(top + r);
+    const inRow = kept.tail.filter((t) => t.r === r);
+    if (!below || below.own || row !== below.line || kept.unwrapped.has(r) || !inRow.length) continue;
+    if (!inRow.some((t) => t.over) && !row.getTrimmedLength()) continue; // nothing written there
+    const written = row.clone();
+    const mine = new Map(inRow.filter((t) => !t.dead && !t.over).map((t) => [t.c, t]));
+    const end = Math.min(row.length, r === lastRow ? kept.laidCols : Math.max(...inRow.map((t) => t.c + t.w)));
+    const merged = [];
+    for (let c = 0; c < end;) {
+      const w = written.getWidth(c);
+      const cell = mine.get(c) ?? (w ? { s: written, x: c, w, r, c, prot: written.isProtected(c), dead: false, over: false } : null);
+      if (cell) merged.push(cell);
+      c += cell?.w || 1;
+    }
+    kept.tail.splice(kept.tail.indexOf(inRow[0]), inRow.length, ...merged);
+    row.copyCellsFrom(new row.constructor(row.length), 0, 0, row.length, false);
+  }
+}
+
+/**
+ * A kept cell whose wrapped-to place was written since its line was cut is overwritten there (as
+ * in xterm, where it would have sat on that row): it can no longer be put back onto that row.
+ * A row that is a line of its own (see noteBelow) changes only that line.
+ */
+function markOverwritten(kept, top, at) {
+  for (const t of kept.tail) {
+    const below = kept.below?.get(t.r);
+    if (!below || at(top + t.r) !== below.line || (!below.own && cellState(below.line, t.c) !== below.states[t.c])) t.over = true;
+  }
+}
+
+/**
+ * DCH (`dir` < 0) / ICH (`dir` > 0) of `n` cells at column `x` on the row where kept cells of a cut
+ * line sit (virtual row `r`): move them as xterm moves that row's cells (and the recorded real cells
+ * under them), so each keeps its written-over state. Deleted cells and cells pushed past the row
+ * end are gone; gaps become blank kept cells, so the line keeps their place when joined again.
+ */
+function shiftKeptRow(kept, r, x, n, dir) {
+  const cols = kept.laidCols;
+  const shift = (row) => {
+    if (dir < 0) row.splice(x, n), row.push(...Array(n).fill(null));
+    else row.splice(x, 0, ...Array(n).fill(null)), row.length = cols;
+    return row;
+  };
+  const inRow = kept.tail.filter((t) => t.r === r);
+  const WIDE = {};
+  const slots = Array(cols).fill(null);
+  for (const t of inRow) {
+    slots[t.c] = t;
+    if (t.w === 2 && t.c + 1 < cols) slots[t.c + 1] = WIDE;
+  }
+  if (dir < 0 && slots[x] === WIDE) slots[x - 1] = null; // xterm blanks a wide char cut at the cursor
+  shift(slots);
+  const later = kept.tail.some((t) => t.r > r);
+  const last = slots.findLastIndex((slot) => slot && slot !== WIDE);
+  const rebuilt = [];
+  for (let c = 0; c < cols; c++) {
+    const slot = slots[c];
+    if (slot && slot !== WIDE && (slot.w === 1 || slots[c + 1] === WIDE)) {
+      slot.c = c;
+      rebuilt.push(slot);
+      c += slot.w - 1;
+    } else if (slot !== WIDE && (c <= last || later)) {
+      rebuilt.push({ s: null, x: 0, w: 1, r, c, prot: false, dead: true, over: false });
+    }
+  }
+  kept.tail.splice(Math.max(0, kept.tail.indexOf(inRow[0])), inRow.length, ...rebuilt);
+  const below = kept.below?.get(r);
+  if (below) shift(below.states);
+  kept.cursor = null;
+}
+
+/**
+ * Lay one wrapped logical line (written at `oldCols`) out again at `cols` inside its own rows.
+ * `kept` (valid, with live cells, or null) is what an earlier cut left: its rows' current cells
+ * come first, then its tail cells (an erased one is a blank), broken where an erase cleared a wrap
+ * flag (each part without its trailing blanks). Cells that no longer fit are cut on
+ * screen and kept in `stash` (under every row of the line) with the place each would have
+ * wrapped to below these rows at `cols` and its DECSCA protection, so an erase reaching that
+ * place drops just that cell (TerminalView._watchWrapped) and a later wider grid restores the
+ * rest. `cursor` `[row, col]` inside the line moves with its logical cell (a cursor clamped by
+ * the cut and not positioned since returns to its own cell); returns its new `[row, col]`, or
+ * null when the cursor is elsewhere. `marks.moves` is this buffer's cursor-positioning count.
+ */
+function relayWrapped(lines, oldCols, cols, stash, cursor, marks, kept) {
+  const blankCell = new lines[0].constructor(1);
+  const tailCells = (t) => (t.dead ? Array.from({ length: t.w }, () => [blankCell, 0, 1]) : [[t.s, t.x, t.w, undefined, t]]);
+  const tail = kept ? kept.tail.flatMap(tailCells) : [];
+  const clones = lines.map((line) => line.clone());
+  const current = wrappedCells(clones, oldCols, tail[0]?.[2] ?? 0);
+  let cells = [...current, ...tail];
+  if (kept) {
+    // Where an erase cleared a wrap flag the line breaks there, as in xterm; each part keeps its
+    // cells but not its trailing blanks, so an erased part leaves no gap.
+    const parts = [];
+    let row = -1;
+    for (const cell of current) {
+      if (cell[3] !== row && (row = cell[3], !parts.length || !clones[row].isWrapped)) parts.push([]);
+      parts.at(-1).push(cell);
+    }
+    let tailRow = -1;
+    for (const t of kept.tail) {
+      if (t.r !== tailRow && (tailRow = t.r, kept.unwrapped.has(t.r))) parts.push([]);
+      parts.at(-1).push(...tailCells(t));
+    }
+    cells = parts.flatMap((part) => {
+      let n = part.length;
+      while (n && !part[n - 1][0].hasContent(part[n - 1][1])) n--;
+      return part.slice(0, n);
+    });
+  }
+  let target = null;
+  if (cursor) {
+    const [cr, cx] = cursor;
+    // Not positioned since the cut and still where it put it: its own cell may be one that was
+    // cut, so use the saved one.
+    if (kept?.cursor?.moves === marks.moves && kept.cursor.line === lines[cr] && kept.cursor.x === cx) {
+      target = kept.cursor.target;
+    } else {
+      target = current.filter(([, x, , i]) => i < cr || (i === cr && x < cx)).length;
+      if (cr === lines.length - 1 && !tail.length) target += Math.max(0, cx - clones[cr].getTrimmedLength());
+    }
+  }
+  const blank = new lines[0].constructor(cols);
+  lines.forEach((line, i) => {
+    if (line.length > cols) line.resize(cols);
+    line.copyCellsFrom(blank, 0, 0, cols, false);
+    if (i) line.isWrapped = true;
+  });
+  // Where every cell lands at `cols`, rows past the line's own being virtual.
+  const place = [];
+  let row = 0;
+  let col = 0;
+  for (const [, , w] of cells) {
+    if (col + w > cols) {
+      row++;
+      col = 0;
+    }
+    place.push([row, col]);
+    col += w;
+  }
+  let k = 0;
+  for (; k < cells.length && place[k][0] < lines.length; k++) {
+    const [s, x, w] = cells[k];
+    lines[place[k][0]].copyCellsFrom(s, x, place[k][1], w, false);
+  }
+  let moved = null;
+  if (target !== null) {
+    if (target < cells.length) moved = place[target];
+    else {
+      // Past the content blank cells continue the layout.
+      for (let e = cells.length; e < target; e++) {
+        if (col >= cols) {
+          row++;
+          col = 0;
+        }
+        col++;
+      }
+      moved = [row, col];
+    }
+    if (moved[0] >= lines.length) moved = [lines.length - 1, cols - 1];
+  }
+  const entryOf = (more) => ({
+    lines: [...lines],
+    laidCols: cols,
+    after: lines.map((line) => Array.from({ length: cols }, (_, c) => cellState(line, c))),
+    tail: [],
+    unwrapped: new Set(), // virtual rows whose wrap flag an erase cleared
+    cursor: null,
+    ...more,
+  });
+  // Rows a wider grid leaves empty are blank lines of their own (xterm drops them), reserved for
+  // the line while untouched so a narrower grid can wrap it into them again. A fitting line stays
+  // known as wrapped, so a narrower grid keeps what it cuts instead of dropping it.
+  const used = k ? place[k - 1][0] + 1 : 0;
+  for (let i = Math.max(used, 1); i < lines.length; i++) lines[i].isWrapped = false;
+  let entry = null;
+  if (k < cells.length) {
+    entry = entryOf({
+      tail: cells.slice(k).map(([s, x, w, , from], h) => ({
+        s, x, w, r: place[k + h][0], c: place[k + h][1], prot: Boolean(s.isProtected(x)), dead: false, over: Boolean(from?.over),
+      })),
+      cursor: moved && { target, line: lines[moved[0]], x: moved[1], moves: marks.moves },
+    });
+  } else if (used) entry = entryOf({ reserved: used });
+  for (const line of lines) {
+    if (entry) stash.set(line, entry);
+    else stash.delete(line);
+  }
+  return moved;
+}
+
 export function withHiddenCursor(bytes) {
   const hidden = new Uint8Array(bytes.byteLength + HIDE_CURSOR.byteLength);
   hidden.set(bytes);
@@ -385,9 +666,34 @@ export class TerminalView {
       && this.lastFit.derived_rows === derivedRows);
   }
 
+  /**
+   * D1: while a stage divider is held the grid is frozen — no fit commits, so the live
+   * buffer is never reset or resized by a preview (or by a fit queued before the press).
+   * Releasing returns whether a fit was held back, so the caller can re-fit.
+   */
+  holdGrid(held) {
+    if (held) {
+      if (this._gridTimer) {
+        clearTimeout(this._gridTimer);
+        this._gridTimer = null;
+        this._gridDeferred = true;
+      }
+      this._gridHeld = true;
+      return false;
+    }
+    const deferred = this._gridDeferred === true;
+    this._gridHeld = false;
+    this._gridDeferred = false;
+    return deferred;
+  }
+
   fit({ immediate = false, sync = false, force = false } = {}) {
     const el = this.container;
     if (this._disposed || !el || !el.isConnected) return;
+    if (this._gridHeld) {
+      this._gridDeferred = true;
+      return;
+    }
     const w = el.clientWidth;
     const h = el.clientHeight;
     if (w === 0 || h === 0) return;
@@ -433,6 +739,10 @@ export class TerminalView {
     this._gridTimer = setTimeout(() => {
       this._gridTimer = null;
       if (this._disposed) return;
+      if (this._gridHeld) {
+        this._gridDeferred = true;
+        return;
+      }
       this._commitGrid(this._pendingCols, this._pendingRows, { reportDelay: false });
     }, GRID_DEBOUNCE_MS);
   }
@@ -456,15 +766,216 @@ export class TerminalView {
     this._fixedGrid = null;
   }
 
+  /**
+   * Observers (each CSI hook returns false; xterm handles the sequence as usual):
+   * - per buffer, a count of parsed output that positions the cursor (any net move, plus the
+   *   explicit positioning CSIs, which may land back on the same cell within one write), so a cut
+   *   wrapped line's saved cursor never outlives a move;
+   * - ED (CSI Ps J) and DECSED (CSI ? Ps J), run just before xterm erases: each kept tail cell of
+   *   a cut line, at the place it would have wrapped to, dies when the erase reaches that place
+   *   (DECSED spares protected cells). Ranges as xterm 6: 0 = cursor to end, 1 = start to cursor,
+   *   2 = every row; 3 only removes scrollback lines, which can never match a kept line again.
+   *   It also clears those rows' wrap flags as xterm does. Erased cells on the line's own rows are
+   *   simply blank now (see rowHolds). Kept rows it cuts off from their line become lines of their
+   *   own on the rows they wrapped to, when the erase leaves those rows empty.
+   */
+  _watchWrapped() {
+    const { term } = this;
+    const watch = { moves: { normal: 0, alternate: 0 } };
+    const moved = () => {
+      watch.moves[term.buffer.active.type]++;
+      return false;
+    };
+    const erase = (selective) => (params) => {
+      const ps = typeof params[0] === 'number' ? params[0] : 0;
+      const stash = this._wrapStash;
+      if (!stash || ps > 2) return false;
+      const b = term.buffer.active;
+      const x = Math.min(b.cursorX, term.cols - 1);
+      const y = Math.min(b.cursorY, term.rows - 1);
+      // Viewport row/col the erase reaches, and rows whose wrap flag it clears (as xterm 6 does);
+      // rows below the screen count as below the cursor.
+      const hit = (r, c) => r >= 0 && (ps === 2 || (ps === 0 ? r > y || (r === y && c >= x) : r < y || (r === y && c <= x)));
+      const unwraps = (r) => r >= 0 && (ps === 2 || (ps === 0 ? r > y || (r === y && x === 0)
+        : r <= y || (r === y + 1 && x + 1 >= term.cols)));
+      // A row cell this erase leaves standing (content outside its reach, or DECSED-protected).
+      const stands = (line, r, c) => line.hasContent(c) && !(hit(r, c) && !(selective && line.isProtected(c)));
+      for (let i = 0; i < b.length; i++) {
+        const line = b.getLine(i)?._line;
+        const kept = line && stash.get(line);
+        if (kept?.lines[0] !== line) continue;
+        const at = (n) => b.getLine(n)?._line;
+        // Rewritten since it was cut (or its rows moved): nothing of it is kept any more.
+        if (!settleKept(kept, i, at, stash)) continue;
+        for (const t of kept.tail) {
+          const r = i - b.baseY + t.r;
+          if (!t.dead && !(selective && t.prot) && (hit(r, t.c) || (t.w === 2 && hit(r, t.c + 1)))) t.dead = true;
+          if (unwraps(r)) kept.unwrapped.add(t.r);
+        }
+        // Cut off from the line, the kept rows are lines of their own, which xterm shows on the
+        // rows they wrapped to: put what survives there, if this erase leaves those rows empty.
+        if (!kept.tail.length || !kept.unwrapped.has(kept.tail[0].r)) continue;
+        markOverwritten(kept, i, at);
+        const rows = [...new Set(kept.tail.map((t) => t.r))];
+        const real = rows.map((r) => b.getLine(i + r)?._line);
+        const free = real.every((row, n) => row && row.length >= kept.laidCols
+          && !Array.from({ length: row.length }, (_, c) => stands(row, i - b.baseY + rows[n], c)).some(Boolean));
+        if (!free) continue;
+        // Written over on that row since the cut, a cell is gone there even when this erase clears the write.
+        for (const t of kept.tail) if (!t.dead && !t.over) b.getLine(i + t.r)._line.copyCellsFrom(t.s, t.x, t.c, t.w, false);
+        real.forEach((row, n) => { row.isWrapped = !kept.unwrapped.has(rows[n]); });
+        for (const own of kept.lines) stash.delete(own);
+      }
+      return false;
+    };
+    // EL / DECSEL / ECH on a row where kept cells would have wrapped to: first note any
+    // write there since the cut (it may be erased back to blank now), then the cells this one
+    // reaches (DECSEL sparing protected ones) can no longer be put back onto that row. An EL that
+    // clears the row's wrap flag in xterm (to the end from column 0, or all of it) makes that row
+    // a line of its own. On a row that already is one (see noteBelow), these edit only that line.
+    const edit = (range, selective = false, unwraps = () => false) => (params) => {
+      const stash = this._wrapStash;
+      if (!stash) return false;
+      const b = term.buffer.active;
+      const at = (n) => b.getLine(n)?._line;
+      const x = Math.min(b.cursorX, term.cols - 1);
+      const y = Math.min(b.cursorY, term.rows - 1);
+      const ps = typeof params[0] === 'number' ? params[0] : 0;
+      const [from, to] = range(ps, x);
+      for (let i = 0; i < b.length; i++) {
+        const line = at(i);
+        const kept = line && stash.get(line);
+        if (kept?.lines[0] !== line || !kept.tail.length) continue;
+        markOverwritten(kept, i, at);
+        const r = y - (i - b.baseY);
+        const below = kept.below?.get(r);
+        if (below?.own) continue;
+        for (const t of kept.tail) {
+          if (t.r === r && t.c + t.w > from && t.c < to && !(selective && t.prot)) t.over = true;
+        }
+        if (below && unwraps(ps, x)) below.own = true;
+      }
+      return false;
+    };
+    const inLine = (ps, x) => [[x, term.cols], [0, x + 1], [0, term.cols]][ps] ?? [0, 0];
+    const elUnwraps = (ps, x) => ps === 2 || (ps === 0 && x === 0);
+    // DCH / ICH move the cells after the cursor on that row: the kept cells there move with them,
+    // unless that row is a line of its own.
+    const shift = (dir) => (params) => {
+      const stash = this._wrapStash;
+      if (!stash) return false;
+      const b = term.buffer.active;
+      const at = (i) => b.getLine(i)?._line;
+      const x = Math.min(b.cursorX, term.cols - 1);
+      const y = Math.min(b.cursorY, term.rows - 1);
+      const n = Math.min((typeof params[0] === 'number' && params[0]) || 1, term.cols - x);
+      for (let i = 0; i < b.length; i++) {
+        const line = at(i);
+        const kept = line && stash.get(line);
+        if (kept?.lines[0] !== line || !kept.tail.length) continue;
+        markOverwritten(kept, i, at);
+        const r = y - (i - b.baseY);
+        if (kept.tail.some((t) => t.r === r) && !kept.below?.get(r)?.own) shiftKeptRow(kept, r, x, n, dir);
+      }
+      return false;
+    };
+    watch.disposables = [
+      term.onCursorMove?.(moved),
+      term.parser?.registerCsiHandler?.({ final: 'K' }, edit(inLine, false, elUnwraps)),
+      term.parser?.registerCsiHandler?.({ prefix: '?', final: 'K' }, edit(inLine, true, elUnwraps)),
+      term.parser?.registerCsiHandler?.({ final: 'X' }, edit((n, x) => [x, x + (n || 1)])),
+      term.parser?.registerCsiHandler?.({ final: 'P' }, shift(-1)),
+      term.parser?.registerCsiHandler?.({ final: '@' }, shift(1)),
+      ...[...'HfABCDEFGd`ae'].map((final) => term.parser?.registerCsiHandler?.({ final }, moved)),
+      term.parser?.registerCsiHandler?.({ final: 'J' }, erase(false)),
+      term.parser?.registerCsiHandler?.({ prefix: '?', final: 'J' }, erase(true)),
+    ].filter(Boolean);
+    return watch;
+  }
+
+  /**
+   * D1/W4: the host owns reflow, so a column change never moves a row. xterm resizes with its
+   * own reflow off (xterm 6 disables it for a winpty backend; restored right after). A wrapped
+   * logical line (a row and its isWrapped continuations) is laid out again at the new width
+   * inside its own rows (see relayWrapped: a live cursor in it moves with its cell, a cut tail
+   * comes back on a wider grid); any other line is cut at the new width for good.
+   */
+  _resizeInPlace(cols, rows) {
+    const { term } = this;
+    const oldCols = term.cols;
+    const stash = (this._wrapStash ??= new WeakMap());
+    const watch = (this._wrapWatch ??= this._watchWrapped());
+    const buffers = [term.buffer?.normal, term.buffer?.alternate].filter(Boolean);
+    // Each buffer's cursor, by line and column, before xterm clamps it to the new width.
+    const cursors = buffers.map((b) => ({ line: b.getLine(b.baseY + b.cursorY)?._line, x: b.cursorX }));
+    const options = term.options;
+    const windowsPty = options?.windowsPty;
+    if (options) options.windowsPty = { backend: 'winpty', buildNumber: 1 };
+    try {
+      term.resize(cols, rows);
+    } finally {
+      if (options) options.windowsPty = windowsPty;
+    }
+    buffers.forEach((buffer, b) => {
+      const at = (y) => buffer.getLine(y)?._line;
+      const cutLines = []; // [entry, top] of lines cut in this pass
+      for (let y = 0; y < buffer.length;) {
+        const start = y;
+        // A cut line with live kept cells stays one line even where an erase cleared its rows'
+        // wrap flags; otherwise the flags group the rows.
+        const e = stash.get(at(y));
+        const kept = e?.lines[0] === at(y) && keptUsable(e) && settleKept(e, y, at, stash) ? e : null;
+        // Where an erase split the line's own rows, the earlier parts are lines of their own:
+        // the kept entry covers only the last part, and the rows are read again.
+        const cut = kept ? kept.lines.findLastIndex((line, i) => i > 0 && i < (kept.reserved ?? kept.lines.length)
+          && !line.isWrapped) : -1;
+        if (cut > 0) {
+          for (const line of kept.lines.slice(0, cut)) stash.delete(line);
+          kept.lines = kept.lines.slice(cut);
+          kept.after = kept.after.slice(cut);
+          for (const t of kept.tail) t.r -= cut;
+          kept.unwrapped = new Set([...kept.unwrapped].map((r) => r - cut));
+          if (kept.below) kept.below = new Map([...kept.below].map(([r, v]) => [r - cut, v]));
+          if (kept.reserved !== undefined) kept.reserved -= cut;
+          kept.cursor = null;
+          continue;
+        }
+        if (kept) {
+          markOverwritten(kept, start, at);
+          absorbBelow(kept, start, at);
+        }
+        const group = kept ? [...kept.lines] : [at(y)];
+        if (!kept) while (start + group.length < buffer.length && at(start + group.length)?.isWrapped) group.push(at(start + group.length));
+        y += group.length;
+        if (!group[0]) continue;
+        if (group.length === 1 && !kept) {
+          if (group[0].length > cols) group[0].resize(cols);
+          continue;
+        }
+        const cr = cursors[b].line ? group.indexOf(cursors[b].line) : -1;
+        const marks = { moves: watch.moves[buffer.type] };
+        const moved = relayWrapped(group, oldCols, cols, stash, cr < 0 ? null : [cr, cursors[b].x], marks, kept);
+        const made = stash.get(group[0]);
+        if (made?.tail.length && made.lines[0] === group[0]) cutLines.push([made, start]);
+        const raw = buffer._buffer;
+        if (moved && raw) {
+          raw.y = Math.min(rows - 1, Math.max(0, start + moved[0] - raw.ybase));
+          raw.x = moved[1];
+        }
+      }
+      // Only now are the rows below each cut line at their final cells.
+      for (const [entry, top] of cutLines) noteBelow(entry, top, at);
+    });
+  }
+
   _commitGrid(cols, rows, { reportDelay = true } = {}) {
     geomTrace('grid_commit', { ref: this.traceRef, rows, cols, report_delay: reportDelay });
     if (cols !== this.term.cols || rows !== this.term.rows) {
-      // C: 有旧快照时先 reset 再 resize，避免把捕获宽度 A 的格子 wrap 进宽度 B。
-      if (this._hasPainted) {
-        this.term.reset();
-        this._hasPainted = false;
-      }
-      this.term.resize(cols, rows);
+      // D1/W4: a local size change keeps the painted rows. A host pane that really reflows
+      // answers with a snapshot that replaces the screen; one already at this grid answers
+      // nothing, and its untouched rows must stay.
+      if (cols !== this.term.cols) this._resizeInPlace(cols, rows);
+      else this.term.resize(cols, rows);
       if (reportDelay) this._report();
       else {
         this._lastDims = `${rows}x${cols}`;
@@ -992,6 +1503,8 @@ export class TerminalView {
     }
     for (const d of this._csiDisposables || []) d?.dispose?.();
     this._csiDisposables = null;
+    for (const d of this._wrapWatch?.disposables || []) d?.dispose?.();
+    this._wrapWatch = null;
     try { this.term.dispose(); } catch { /* 已 dispose */ }
   }
 

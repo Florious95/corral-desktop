@@ -1,0 +1,152 @@
+// Code-level component/transport boundary: inspect props and call exported handlers.
+// No browser, DOM renderer, OS input, UI automation, app install, or remote endpoint.
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { transformSync } from 'rolldown/utils';
+import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
+import { TerminalView as ProductionTerminalView } from '../src/term/TerminalView.js';
+
+let current;
+const same = (a,b) => a && b && a.length===b.length && a.every((x,i)=>Object.is(x,b[i]));
+const slot = create => {
+  assert.ok(current,'production hook ran outside component unit');
+  const index=current.index++;
+  return current.slots[index] ??= create();
+};
+export function useRef(value) {return slot(()=>({current:value}));}
+export function useState(value) {
+  const host=current;
+  const s=slot(()=>({value:typeof value==='function'?value():value}));
+  s.set ??= next=>{const v=typeof next==='function'?next(s.value):next;if(!Object.is(v,s.value)){s.value=v;host.dirty=true;}};
+  return [s.value,s.set];
+}
+export function useMemo(fn,deps) {
+  const s=slot(()=>({}));
+  if(!same(s.deps,deps)){s.value=fn();s.deps=deps;}
+  return s.value;
+}
+export const useCallback=(fn,deps)=>useMemo(()=>fn,deps);
+function effect(fn,deps,layout) {
+  const s=slot(()=>({}));
+  if(same(s.deps,deps)) return;
+  s.deps=deps;(layout?current.layout:current.effects).push(()=>{s.cleanup?.();s.cleanup=fn();});
+}
+export const useEffect=(fn,deps)=>effect(fn,deps,false);
+export const useLayoutEffect=(fn,deps)=>effect(fn,deps,true);
+export const memo=fn=>fn;
+export const Fragment=Symbol('Fragment');
+export const jsx=(type,props)=>({type,props});
+export const jsxs=jsx;
+export const jsxDEV=jsx;
+export default {createElement:(type,props,...children)=>jsx(type,{...props,...(children.length?{children}: {})}),Fragment};
+
+/** Only replace platform boundaries: React execution host, opaque assets and xterm fit. */
+export function loadComponentModules(t) {
+  const noAsset='data:text/javascript,export%20default%20%22fixture-asset%22';
+  const self=import.meta.url;
+  const handle=registerHooks({
+    resolve(spec,context,next){
+      if (spec==='react'||spec.startsWith('react/jsx-')||spec.endsWith('/term/TerminalView.js')) return {url:self,shortCircuit:true};
+      if (/\.(css|svg|png)$/.test(spec)) return {url:noAsset,shortCircuit:true};
+      return next(spec,context);
+    },
+    load(url,context,next){
+      if(!url.endsWith('.jsx')||!url.startsWith('file:'))return next(url,context);
+      const result=transformSync(fileURLToPath(url),readFileSync(new URL(url),'utf8'),{jsx:{runtime:'automatic'}});
+      assert.deepEqual(result.errors,[], 'JSX transpilation must succeed');
+      return {format:'module',source:result.code,shortCircuit:true};
+    },
+  });
+  t.after(()=>handle.deregister());
+}
+
+export function elements(x, predicate) {
+  if(Array.isArray(x))return x.flatMap(y=>elements(y,predicate));
+  if(!x?.props)return [];
+  return [...(predicate(x)?[x]:[]),...elements(x.props.children,predicate)];
+}
+export function mount(Component,props={},refs=()=>{},beforeEffects=()=>{}) {
+  const host={slots:[],dirty:true};
+  let tree;
+  function run(next=props) {
+    props=next;
+    for(let i=0;i<35;i++){
+      Object.assign(host,{index:0,dirty:false,layout:[],effects:[]});
+      current=host;
+      try{tree=Component(props);}finally{current=null;}
+      for(const node of elements(tree,x=>x.props.ref)) refs(node);
+      beforeEffects(tree);
+      for(const f of [...host.layout,...host.effects])f();
+      if(!host.dirty)return tree;
+    }
+    assert.fail('component unit did not settle');
+  }
+  return {run,unmount(){for(const x of [...host.slots].reverse())x.cleanup?.();}};
+}
+export function signals() {
+  const m=new Map();
+  const key=(name,options)=>`${options===true||options?.capture?'capture':'bubble'}:${name}`;
+  return {
+    addEventListener(name,fn,options){const id=key(name,options);if(!m.has(id))m.set(id,new Set());m.get(id).add(fn);},
+    removeEventListener:(name,fn,options)=>m.get(key(name,options))?.delete(fn),
+    emit(name,arg={},capture){
+      for(const phase of capture===undefined?[true,false]:[capture]){
+        for(const f of [...(m.get(key(name,phase))||[])])f(arg);
+      }
+    },
+    dispatchEvent(e){this.emit(e.type,e);return !e.defaultPrevented;},
+  };
+}
+export function override(init) {
+  const original=Object.fromEntries(Object.keys(init).map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)]));
+  for(const [k,value] of Object.entries(init))Object.defineProperty(globalThis,k,{configurable:true,writable:true,value});
+  return ()=>{for(const [k,v] of Object.entries(original))if(v)Object.defineProperty(globalThis,k,v);else delete globalThis[k];};
+}
+export function event(props={}) {
+  return {button:0,key:'',pointerId:1,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},...props};
+}
+// The renderer is bypassed, not the installed xterm parser, buffer or mouse handler.
+class BufferTerminal extends Terminal {
+  open(host){
+    if(!host.bindRealMouse)return;
+    const target=Object.assign(signals(),{classList:{add(){},remove(){}}});
+    const core=this._core;
+    core.element=target;
+    core._document=signals();
+    core._selectionService={enable(){},disable(){},shouldForceSelection(){return false;}};
+    core.textarea={focus:()=>host.noteTextareaFocus(),blur(){}};
+    core.bindMouse(); // actual @xterm/xterm v6 target listener, including textarea.focus()
+    host.xtermTarget=target;
+  }
+}
+export class TerminalView {
+  constructor(host,opts){
+    if(host.realBuffer) {
+      const view=new ProductionTerminalView(host,{...opts,TerminalCtor:BufferTerminal,disableWebgl:true,
+        initialCols:Math.floor(host.clientWidth/8),initialRows:Math.floor(host.clientHeight/14),cellMetrics:{w:8,h:14}});
+      host.view=view;
+      return view;
+    }
+    this.container=host;this.opts=opts;this.lastFit={};host.view=this;
+  }
+  open(){
+    if(this.container.exactGrid) this.measure();
+    else this.opts.onResize?.(this.opts.initialRows||24,this.opts.initialCols||80);
+  }
+  measure(){
+    this.lastFit={derived_rows:Math.floor(this.container.clientHeight/14),derived_cols:Math.floor(this.container.clientWidth/8)};
+    this.opts.onResize?.(this.lastFit.derived_rows,this.lastFit.derived_cols);
+  }
+  fit({immediate=false,sync=false}={}){
+    const measure=()=>this.measure();
+    if(this.container.deferFit && !immediate && !sync) this.container.deferFit(measure);
+    else measure();
+  }
+  updateFont(){} pauseRendering(){} resumeRendering(){} blur(){} dispose(){} setDark(){}
+  focus(){this.container.focusCalls=(this.container.focusCalls??0)+1;}
+  clearFixedGrid(){} setFixedGrid(){}
+  writeSnapshot(bytes){this.container.paint?.('snapshot',bytes);}
+  writeDelta(bytes){this.container.paint?.('delta',bytes);}
+}

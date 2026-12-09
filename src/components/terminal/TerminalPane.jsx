@@ -13,11 +13,26 @@ import { parseAnsi } from './ansi.js';
 import { MOBILE_GRID, PRESENCE_MODE } from '../../core/presence.js';
 import { computeGridDimensions, terminalLineHeight } from '../../term/fontMetrics.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
+import { settledWorkspaceResize } from '../../term/workspaceGrid.js';
 
 export { MOBILE_GRID, PRESENCE_MODE };
 
+/** A dialog, menu or text editor outside the terminal stage keeps the keyboard (H2). */
+function focusHeldElsewhere() {
+  const el = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!el || el.closest?.('.terminal-stage')) return false;
+  return Boolean(el.closest?.('[role="dialog"], [role="menu"]')
+    || el.matches?.('input, textarea, select, [contenteditable="true"]'));
+}
+
 /** scrollback 请求没等到回复时的兜底解锁（ms）。不解锁的话历史面板会永久卡在 pending。 */
 const SCROLLBACK_TIMEOUT_MS = 10000;
+/**
+ * A host pane already at a resized grid sends no reflow snapshot; stop waiting after this.
+ * Core may take up to 800ms (reflow hard cap) before a changed-grid snapshot, so the wait
+ * outlasts that budget.
+ */
+const RESIZE_SNAPSHOT_GRACE_MS = 1000;
 
 /**
  * 一个分裂列的终端视图：网格落定后 subscribe → 同宽 snapshot 清屏重建 → delta 追加；
@@ -46,7 +61,7 @@ const SCROLLBACK_TIMEOUT_MS = 10000;
  * @param {string} props.agent.provider     Cursor uses a software input cursor; hide its parked xterm cursor
  */
 export default function TerminalPane({
-  agent, client, addr, subscribeBinary, focused = false, onResize,
+  agent, client, addr, subscribeBinary, focused = false, interactive, onResize,
   onText, onKey, onBytes, onEnter,
   onCtrlV, onPaste, onForceTextPaste,
   fontFamily, fontSize,
@@ -89,10 +104,19 @@ export default function TerminalPane({
   onPasteRef.current = onPaste;
   onForceTextPasteRef.current = onForceTextPaste;
 
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  const interactiveRef = useRef(interactive);
+  interactiveRef.current = interactive;
+
   // 窗格点击物理聚焦唤醒入口（裁决 §4.3, §4.4, §4.5）
   const handlePaneMouseDown = useCallback((e) => {
     // 只有主键（左键）有效点击可交互终端内容才同步请求聚焦
     if (e.button !== 0) return;
+    // H2: only the live focused pane takes the keyboard (a live sibling gets it via App
+    // focus). Liveness is the host's current catalog, not the last rendered projection.
+    if (!focusedRef.current || interactiveRef.current === false) return;
+    if (clientRef.current?.liveEpoch && clientRef.current.liveEpoch() === null) return;
     // 排除项：点击历史面板及其文字、按钮、表单控件等不抢焦点
     if (e.target?.closest?.('.terminalpane-history, button, input, select, textarea, [data-no-focus="true"]')) {
       return;
@@ -157,17 +181,28 @@ export default function TerminalPane({
       initialRows = grid.rows;
     }
 
+    // Link generation the pending input batch was typed on: buffered text, keys, bytes
+    // or Enter from an older link (or typed while offline) never reach a newer one (H1/H2).
+    let typedEpoch = null;
+    const seedEpoch = () => {
+      // A new batch starts when nothing is buffered; a continuing one keeps its origin.
+      if (!pump.pending) typedEpoch = clientRef.current?.liveEpoch ? clientRef.current.liveEpoch() : undefined;
+    };
     const pump = new NativeInputPump({
       deferText: nativeCapabilities.platform !== 'macos',
-      sendText: (text) => onTextRef.current?.(text),
-      sendKey: (key) => onKeyRef.current?.(key),
-      sendBytes: (bytes) => onBytesRef.current?.(bytes),
-      sendEnter: () => onEnterRef.current?.(),
+      sendText: (text) => onTextRef.current?.(text, typedEpoch),
+      sendKey: (key) => onKeyRef.current?.(key, typedEpoch),
+      sendBytes: (bytes) => onBytesRef.current?.(bytes, typedEpoch),
+      sendEnter: () => onEnterRef.current?.(typedEpoch),
       onUnsupported: showUnsupported,
     });
     const gate = new SameWidthController();
     let firstSub = true;
     let lastSubscribe = null;
+    let resizeGraceTimer = null;
+    // Live deltas received while a resize waits for its reflow snapshot: superseded by
+    // that snapshot (old geometry), or painted in order when none comes (same grid).
+    let heldDeltas = [];
 
     // 默认进入 TAKEOVER 模式，首订携带最终真实尺寸，彻底消除 500ms 盲等与二次弹跳
     const initialPresence = clientRef.current?.getPresence?.();
@@ -179,6 +214,14 @@ export default function TerminalPane({
     }
 
     let isManualReflowing = false;
+    // D1: 'preview' while a stage divider is held (signalled by SplitPanes).
+    let dividerPhase = null;
+    // A settled divider step not yet reflected in this host's size: its next
+    // measurement is a real layout change even when it is only 1px.
+    let dividerStepPending = false;
+    // A fit landed while the divider was held: its grid was not adopted (the committed
+    // receive grid keeps painting deltas), so the view is re-fitted once the hold ends.
+    let heldFit = false;
     let view;
     const sendIfNeeded = (act, reason, { force = false } = {}) => {
       const fit = view?.lastFit || {};
@@ -205,6 +248,37 @@ export default function TerminalPane({
         return;
       }
       const subscribeKey = `${target}:${act.rows}x${act.cols}`;
+      // An already subscribed stream changes grid with one settled `resize` (D1/W4):
+      // never while a divider is held, never to the same grid, no re-subscribe.
+      const ready = clientRef.current?.isReady === true;
+      if (!force && gate.sent && ready) {
+        const next = settledWorkspaceResize({
+          phase: dividerPhase === 'preview' ? 'preview' : 'settled',
+          ready,
+          subscribed: true,
+          desktopOwns: currentMode === PRESENCE_MODE.TAKEOVER,
+          lastSent: gate.sent,
+          next: { rows: act.rows, cols: act.cols },
+        });
+        // A host pane that changes size reflows and answers with a fresh snapshot
+        // (sameWidth C); one already at that grid answers nothing and keeps sending
+        // deltas, so the wait for a snapshot is bounded.
+        if (next && clientRef.current?.resize(target, next.rows, next.cols, reason) !== false) {
+          lastSubscribe = subscribeKey;
+          const paneGrid = clientRef.current?.sessionGrid?.();
+          gate.noteResized(next.rows, next.cols, { hostMatches: paneGrid?.rows === next.rows && paneGrid?.cols === next.cols });
+          clearTimeout(resizeGraceTimer);
+          resizeGraceTimer = gate.awaitingSnapshot
+            ? setTimeout(() => {
+              resizeGraceTimer = null;
+              const held = heldDeltas;
+              heldDeltas = [];
+              if (gate.settleWithoutSnapshot()) for (const data of held) view.writeDelta(data);
+            }, RESIZE_SNAPSHOT_GRACE_MS)
+            : null;
+        }
+        return;
+      }
       if (!force && lastSubscribe === subscribeKey) {
         geomTrace('subscribe', {
           ref: target,
@@ -243,6 +317,10 @@ export default function TerminalPane({
         });
       },
       onResize: (rows, cols) => {
+        if (dividerPhase === 'preview') {
+          heldFit = true;
+          return;
+        }
         const act = gate.settle(rows, cols);
         if (!isManualReflowing) {
           const reason = firstSub ? 'activate' : 'settle';
@@ -260,8 +338,8 @@ export default function TerminalPane({
       },
       onHistoryBoundary: () => loadHistory(),
       hideCursor: agent.provider === 'cursor',
-      onData: (data) => pump.onData(data),
-      onBinary: (data) => pump.onBinary(data),
+      onData: (data) => { seedEpoch(); pump.onData(data); },
+      onBinary: (data) => { seedEpoch(); pump.onBinary(data); },
       onPaste: (ev) => onPasteRef.current?.(ev),
       onCtrlV: () => onCtrlVRef.current?.(),
       onForceTextPaste: () => onForceTextPasteRef.current?.(),
@@ -288,6 +366,13 @@ export default function TerminalPane({
       wheel.onWheel(ev);
     };
     host.addEventListener('wheel', onWheel, { capture: true, passive: false });
+    // H2: xterm's own target mousedown focuses its textarea before any React handler runs.
+    // A pane the host's current catalog no longer has never takes the press (no focus,
+    // no mouse report); it stops here without preventDefault.
+    const onMouseDownGuard = (ev) => {
+      if (clientRef.current?.liveEpoch && clientRef.current.liveEpoch() === null) ev.stopPropagation();
+    };
+    host.addEventListener('mousedown', onMouseDownGuard, true);
 
     // fetchOlder/acceptScrollback 直接读写这个对象上的 pendingScrollback / nextScrollbackLine。
     const g = {
@@ -328,11 +413,19 @@ export default function TerminalPane({
             bytes_len: frame.data ? frame.data.byteLength || frame.data.length : 0,
           });
           if (!painted) return;
+          heldDeltas = [];
+          clearTimeout(resizeGraceTimer);
+          resizeGraceTimer = null;
           view.writeSnapshot(frame.data);
           setReady(true);
           break;
         }
         case BINARY_KIND.DELTA: {
+          if (resizeGraceTimer && gate.awaitingSnapshot) {
+            heldDeltas.push(frame.data);
+            geomTrace('delta', { ref: frame.ref || target, painted: false, skipped: 'held_for_reflow' });
+            return;
+          }
           const painted = gate.acceptDelta();
           geomTrace('delta', {
             ref: frame.ref || target,
@@ -440,7 +533,7 @@ export default function TerminalPane({
       view.lastFit.container_width_px = effectiveW;
       view.lastFit.container_height_px = effectiveH;
     }
-    if (focused || pendingFocusRef.current) {
+    if (pendingFocusRef.current || (focused && !focusHeldElsewhere())) {
       view.focus();
       pendingFocusRef.current = false;
     }
@@ -448,15 +541,29 @@ export default function TerminalPane({
     const ro = new ResizeObserver(() => {
       // 1. 若窗格处于后台隐藏态，直接忽略，避免切 Tab 时触发虚假重排
       if (host.closest('.is-hidden')) return;
+      // A held divider only previews: the grid stays until release (D1).
+      if (dividerPhase === 'preview') return;
 
-      // 2. 真实物理尺寸防抖守卫：只有当物理宽高发生真实改变（>= 2px）时才允许触发 fit
+      // 2. 真实物理尺寸防抖守卫：<2px 视为抖动；但刚落定的分隔条步进（键盘 1px）是真实布局变化，
+      //    跨格子边界时由 isFitCurrent / fit 产生真实网格变化
       const curW = host.clientWidth;
       const curH = host.clientHeight;
       if (curW === 0 || curH === 0) return;
 
+      if (heldFit) {
+        lastWidthRef.current = curW;
+        lastHeightRef.current = curH;
+        refitAfterHold();
+        return;
+      }
+
       const deltaW = Math.abs(curW - lastWidthRef.current);
       const deltaH = Math.abs(curH - lastHeightRef.current);
-      if (deltaW < 2 && deltaH < 2) return;
+      if (deltaW === 0 && deltaH === 0) return;
+      if (!dividerStepPending) {
+        if (deltaW < 2 && deltaH < 2) return;
+      }
+      dividerStepPending = false;
 
       lastWidthRef.current = curW;
       lastHeightRef.current = curH;
@@ -488,6 +595,54 @@ export default function TerminalPane({
     };
     const stage = host.closest('.terminal-stage');
     stage?.addEventListener('terminal:layout-settled', handleLayoutSettled);
+
+    // Re-fit after a held fit was discarded; a view already at another grid adopts it.
+    function refitAfterHold() {
+      heldFit = false;
+      view.fit({ immediate: true, sync: true, force: true });
+      const { rows, cols } = view;
+      if (Number.isInteger(rows) && Number.isInteger(cols) && gate.grid
+          && (rows !== gate.grid.rows || cols !== gate.grid.cols)) {
+        sendIfNeeded(gate.settle(rows, cols), 'settle');
+      }
+    }
+
+    // Divider held → preview only. Released: measure the committed layout once (a 1px
+    // step that crosses a cell boundary is a real grid change). Cancelled: the restored
+    // layout is measured by the observer, which re-fits if a held fit was discarded.
+    // Either way a grid held back during the hold goes out once, so deltas never starve.
+    const handleDivider = (ev) => {
+      const phase = ev?.detail?.phase;
+      dividerPhase = phase === 'preview' ? 'preview' : null;
+      if (dividerPhase) {
+        view.holdGrid?.(true);
+        return;
+      }
+      if (view.holdGrid?.(false)) heldFit = true;
+      if (host.closest('.is-hidden')) return;
+      const curW = host.clientWidth;
+      const curH = host.clientHeight;
+      // Cancelled with nothing moved: no observer callback will come, re-fit now.
+      if (phase === 'cancel' && heldFit && curW === lastWidthRef.current && curH === lastHeightRef.current) {
+        refitAfterHold();
+      }
+      if (phase === 'settled' && curW > 0 && curH > 0) {
+        const unchanged = curW === lastWidthRef.current && curH === lastHeightRef.current;
+        dividerStepPending = unchanged && !heldFit;
+        if (heldFit) {
+          lastWidthRef.current = curW;
+          lastHeightRef.current = curH;
+          refitAfterHold();
+        } else if (!unchanged) {
+          lastWidthRef.current = curW;
+          lastHeightRef.current = curH;
+          if (!view.isFitCurrent?.()) view.fit({ immediate: true, sync: true });
+        }
+      }
+      const act = gate.nextAction();
+      if (act.type === 'subscribe' && gate.sent) sendIfNeeded(act, 'divider_settle');
+    };
+    stage?.addEventListener('terminal:divider', handleDivider);
 
     const handleReflow = (ev) => {
       const targetUid = ev?.detail?.uid;
@@ -554,10 +709,13 @@ export default function TerminalPane({
       }
       ro.disconnect();
       stage?.removeEventListener('terminal:layout-settled', handleLayoutSettled);
+      stage?.removeEventListener('terminal:divider', handleDivider);
       host.removeEventListener('wheel', onWheel, { capture: true });
+      host.removeEventListener('mousedown', onMouseDownGuard, true);
       wheel.dispose();
       clearTimeout(g.timer);
       clearTimeout(flashTimer);
+      clearTimeout(resizeGraceTimer);
       pump.dispose();
       if (typeof off === 'function') off();
       if (typeof offPresence === 'function') offPresence();
@@ -570,11 +728,13 @@ export default function TerminalPane({
     // client / subscribeBinary 走 ref，身份变化不重挂；要换连接实例请由 App 用 React key 强制重挂。
   }, [agent.key, agent.ref, target, loadHistory]);
 
+  // Only a live focused pane holds the keyboard; becoming live again never steals it
+  // from a dialog or editor (H2).
   useEffect(() => {
     const v = viewRef.current;
     if (!v) return;
-    if (focused) v.focus();
-    else v.blur();
+    if (!focused) v.blur();
+    else if (!focusHeldElsewhere()) v.focus();
   }, [focused]);
 
   // 动态响应终端字体与字号变更（Issue #193）

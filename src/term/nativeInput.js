@@ -309,6 +309,11 @@ export class NativeInputPump {
     this._x10Button = null;
   }
 
+  /** Text or an incomplete sequence is still buffered for a later send. */
+  get pending() {
+    return this._buf.length > 0 || this._inputHold.length > 0;
+  }
+
   onData(s) {
     const raw = this._inputHold + (typeof s === 'string' ? s : '');
     this._inputHold = '';

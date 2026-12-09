@@ -2,6 +2,7 @@
 import { FolderIcon, GridIcon, StarIcon, PlusIcon } from '../../lib/icons.jsx';
 import { isSameSpaceKey } from '../../lib/wslPath.js';
 import { formatDeviceBadge, getDeviceBadgeTitle } from '../../lib/deviceBadge.js';
+import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 
 function SpaceRow({
   icon,
@@ -33,7 +34,7 @@ function SpaceRow({
           type="button"
           className="chr-btn-reset spaces-row-add"
           aria-label={`在 ${name} 中新建 Agent`}
-          title="新建 Agent"
+          title={nativeCapabilities.platform === 'windows' ? '新建 Agent (Ctrl+N)' : '新建 Agent'}
           onClick={(e) => { e.stopPropagation(); onNewAgent(); }}
         >
           <PlusIcon size={13} strokeWidth={2} />

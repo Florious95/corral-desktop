@@ -58,7 +58,7 @@ export function createInputAckGate(opts = {}) {
           });
         }
       }, timeoutMs);
-      waiters.set(k, { resolve, timer });
+      waiters.set(k, { resolve, timer, deviceId: sent.deviceId });
     });
   }
 
@@ -72,17 +72,21 @@ export function createInputAckGate(opts = {}) {
     return p;
   }
 
-  /** Drop orphans. Every in-flight waiter gets a distinguishable !ok. */
-  function flush(reason = ACK_CLEARED) {
+  /**
+   * Drop orphans. Every in-flight waiter gets a distinguishable !ok.
+   * With a deviceId only that host's waiters, early ACKs and pending text go.
+   */
+  function flush(reason = ACK_CLEARED, deviceId) {
     const result = { ok: false, reason };
-    const pending = [...waiters.values()];
-    waiters.clear();
-    for (const w of pending) {
+    const hit = (v) => deviceId === undefined || v?.deviceId === deviceId;
+    for (const [k, w] of [...waiters]) {
+      if (!hit(w)) continue;
+      waiters.delete(k);
       clearTimeout(w.timer);
       w.resolve(result);
     }
-    acks.clear();
-    lastTextByUid.clear();
+    for (const [k, r] of [...acks]) if (hit(r)) acks.delete(k);
+    for (const [uid, sent] of [...lastTextByUid]) if (hit(sent)) lastTextByUid.delete(uid);
   }
 
   return {
