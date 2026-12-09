@@ -887,6 +887,54 @@ test('D1/W4: partial ED0 leaves a hard empty row; a later FRESH never rejoins th
   assert.deepEqual({ diffs, fresh: fresh(view.term) }, { diffs: [], fresh: fresh(peer) });
 });
 
+test('D1/W4: an addressed FRESH after partial ED0 cannot truncate the untouched preceding text on a width round trip', { timeout: 2000 }, async t => {
+  const park = '\x1b[8;1H';
+  const { view, peer, calls, reset, both, resize } = await decEditFixture(t, '\x1b[3;1H' + partialErasePrefix + partialEraseTail + park);
+  const row3 = partialEraseA + 'MIDDLE1234';
+  await both('\x1b[4;11H\x1b[0J' + park);
+  resize(56);
+  assert.deepEqual(decHardScreen(peer), decHardRows(row3));
+  assert.deepEqual(decCellDifferences(view.term, peer, 'first widen after ED0'), []);
+  await both('\x1b[4;1HFRESH');
+  assert.deepEqual(decHardScreen(peer), decHardRows(row3, 'FRESH'));
+  assert.deepEqual(decCellDifferences(view.term, peer, 'after addressed FRESH'), []);
+  resize(46);
+  // The native peer may move the hard row down at narrow width; FRESH must not join the previous row.
+  const fresh = term => decHardScreen(term).filter(row => row.text.includes('FRESH'));
+  assert.deepEqual(fresh(peer), [{ text: 'FRESH', isWrapped: false }]);
+  assert.deepEqual(fresh(view.term), fresh(peer));
+  resize(56); // no intervening output: MIDDLE1234 was neither erased nor overwritten
+  assert.deepEqual(decHardScreen(peer), decHardRows(row3, 'FRESH'));
+  assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46], [12, 56]]);
+  assert.equal(reset.mock.callCount(), 0);
+  assert.deepEqual(decCellDifferences(view.term, peer, 'second widen preserves both hard rows'), []);
+});
+
+test('D1/W4: DECSED never revives the old protected tail after newer REPLACED output is erased by EL2', { timeout: 2000 }, async t => {
+  const blank = Array.from({ length: 8 }, () => ['', false]);
+  const diffs = [];
+  for (const [mode, enter] of partialEraseModes) {
+    const { view, peer, calls, reset, both, resize } = await decHardFixture(t, mode, enter);
+    await both('\x1b[5;1HREPLACED');
+    const replacement = Array.from('REPLACED', ch => [ch, false]);
+    assert.deepEqual(decCells(view.term, 5, 8), replacement);
+    assert.deepEqual(decCells(peer, 5, 8), replacement);
+    await both('\x1b[5;1H\x1b[2K'); // a parsed standalone write, before any DECSED
+    assert.deepEqual(decCells(view.term, 5, 8), blank, `${mode}: 2K cleared the new cells and their protection`);
+    assert.deepEqual(decCells(peer, 5, 8), blank);
+    await both('\x1b[8;1H\x1b[?2J');
+    for (const [phase, cols] of [['DECSED at 46', 46], ['first widen', 56], ['second shrink', 46], ['second widen', 56]]) {
+      if (view.term.cols !== cols) resize(cols);
+      assert.deepEqual(decCells(peer, 5, 8), blank, `${mode}/${phase}`);
+      assert.deepEqual(decHardScreen(peer)[4], { text: '', isWrapped: false });
+      diffs.push(...decCellDifferences(view.term, peer, `${mode}/${phase}`));
+    }
+    assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46], [12, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+  }
+  assert.deepEqual(diffs, []);
+});
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
