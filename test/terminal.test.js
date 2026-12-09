@@ -971,6 +971,63 @@ for (const [kind, cases] of [
   });
 }
 
+for (const [name, cases] of [
+  ['first-column ICH', [
+    { col: 1, op: '1@', write: 'R', tail: ' RAIL5678' },
+    { col: 1, op: '1@', write: 'R', tail: '  AIL5678', erase: true, control: true },
+    { col: 1, op: '1P', write: 'R', tail: 'AIL5678', control: true },
+    { col: 1, op: '1@', write: '', tail: ' TAIL5678', control: true },
+  ]],
+  ['offset DCH and ICH', [
+    { col: 3, op: '2P', write: 'R', tail: 'RA5678' },
+    { col: 3, op: '2@', write: 'R', tail: 'RA  IL5678' },
+  ]],
+]) {
+  test(`D1/W4: ${name} keeps the latest unprotected R and the shifted tail on a direct widen`, { timeout: 2000 }, async t => {
+    const diffs = [];
+    for (const [mode, enter] of partialEraseModes) for (const joined of [true, false]) {
+      for (const { col, op, write, tail, erase, control } of cases) {
+        const { view, peer, calls, reset, both, resize } = await decHardFixture(t, mode, enter);
+        // Native alternate resizes do not reflow. Verify its narrow cells against an
+        // independent normal-buffer reference fed the same PTY bytes, then let that reference reflow.
+        const widePeer = mode === 'normal' ? peer : new Terminal({ cols: 46, rows: 12, scrollback: 0 });
+        const writePeer = bytes => new Promise(resolve => widePeer.write(bytes, resolve));
+        if (widePeer !== peer) {
+          t.after(() => widePeer.dispose());
+          await writePeer('\x1b[3;1H' + protectCells(true) + partialErasePrefix + partialEraseTail + protectCells(false) + '\x1b[8;1H');
+        }
+        const steps = [...(write ? ['\x1b[5;1H' + write] : []), `\x1b[5;${col}H\x1b[${op}`,
+          '\x1b[8;1H' + (erase ? '\x1b[?2J' : '')];
+        for (const bytes of joined ? [steps.join('')] : steps) {
+          await both(bytes);
+          if (widePeer !== peer) await writePeer(bytes);
+        }
+        const label = `${mode}/${joined ? 'one write' : 'separate writes'}/${col}/${op}/${write || 'no overwrite'}/${erase ? 'DECSED' : 'no erase'}`;
+        assert.deepEqual(decCellDifferences(peer, widePeer, `${label}/narrow peer`), []);
+        const shifted = Array.from(tail, ch => ch === ' ' ? ['', false] : [ch, ch !== 'R']);
+        assert.deepEqual(decCells(widePeer, 5, shifted.length), shifted);
+        const expected = erase ? decHardRows(partialEraseA, decHardMiddle, tail)
+          : decHardRows(partialEraseA + 'MIDDLE1234', partialEraseB + tail);
+        if (!erase) expected[3].isWrapped = true;
+        const row = erase ? 5 : 4, start = erase ? 0 : partialEraseB.length;
+        for (const [phase, cols] of [['first widen', 56], ['second shrink', 46], ['second widen', 56]]) {
+          resize(cols);
+          if (widePeer !== peer) widePeer.resize(cols, 12);
+          if (cols !== 56) continue; // only compare on-screen at the common delivery width
+          assert.deepEqual(decHardScreen(widePeer), expected, `${label}/${phase}`);
+          assert.deepEqual(decCells(widePeer, row).slice(start, start + shifted.length), shifted);
+          const delta = decCellDifferences(view.term, widePeer, `${label}/${phase}`);
+          if (control) assert.deepEqual(delta, [], 'the parallel erase/deletion/no-overwrite control must stay green');
+          else diffs.push(...delta);
+        }
+        assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46], [12, 56]]);
+        assert.equal(reset.mock.callCount(), 0);
+      }
+    }
+    assert.deepEqual(diffs, []);
+  });
+}
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
