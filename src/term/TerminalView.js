@@ -122,6 +122,47 @@ function markOverwritten(kept, top, at) {
 }
 
 /**
+ * DCH (`dir` < 0) / ICH (`dir` > 0) of `n` cells at column `x` on the row where kept cells of a cut
+ * line sit (virtual row `r`): move them as xterm moves that row's cells (and the recorded real cells
+ * under them), so each keeps its written-over state. Deleted cells and cells pushed past the row
+ * end are gone; gaps become blank kept cells, so the line keeps their place when joined again.
+ */
+function shiftKeptRow(kept, r, x, n, dir) {
+  const cols = kept.laidCols;
+  const shift = (row) => {
+    if (dir < 0) row.splice(x, n), row.push(...Array(n).fill(null));
+    else row.splice(x, 0, ...Array(n).fill(null)), row.length = cols;
+    return row;
+  };
+  const inRow = kept.tail.filter((t) => t.r === r);
+  const WIDE = {};
+  const slots = Array(cols).fill(null);
+  for (const t of inRow) {
+    slots[t.c] = t;
+    if (t.w === 2 && t.c + 1 < cols) slots[t.c + 1] = WIDE;
+  }
+  if (dir < 0 && slots[x] === WIDE) slots[x - 1] = null; // xterm blanks a wide char cut at the cursor
+  shift(slots);
+  const later = kept.tail.some((t) => t.r > r);
+  const last = slots.findLastIndex((slot) => slot && slot !== WIDE);
+  const rebuilt = [];
+  for (let c = 0; c < cols; c++) {
+    const slot = slots[c];
+    if (slot && slot !== WIDE && (slot.w === 1 || slots[c + 1] === WIDE)) {
+      slot.c = c;
+      rebuilt.push(slot);
+      c += slot.w - 1;
+    } else if (slot !== WIDE && (c <= last || later)) {
+      rebuilt.push({ s: null, x: 0, w: 1, r, c, prot: false, dead: true, over: false });
+    }
+  }
+  kept.tail.splice(Math.max(0, kept.tail.indexOf(inRow[0])), inRow.length, ...rebuilt);
+  const below = kept.below?.get(r);
+  if (below) shift(below.states);
+  kept.cursor = null;
+}
+
+/**
  * Lay one wrapped logical line (written at `oldCols`) out again at `cols` inside its own rows.
  * `kept` (valid, with live cells, or null) is what an earlier cut left: its rows' current cells
  * come first, then its tail cells (an erased one is a blank), broken where an erase cleared a wrap
@@ -754,7 +795,7 @@ export class TerminalView {
       }
       return false;
     };
-    // EL / DECSEL / ECH / DCH / ICH on a row where kept cells would have wrapped to: first note any
+    // EL / DECSEL / ECH on a row where kept cells would have wrapped to: first note any
     // write there since the cut (it may be erased back to blank now), then the cells this one
     // reaches (DECSEL sparing protected ones) can no longer be put back onto that row.
     const edit = (range, selective = false) => (params) => {
@@ -777,14 +818,32 @@ export class TerminalView {
       return false;
     };
     const inLine = (ps, x) => [[x, term.cols], [0, x + 1], [0, term.cols]][ps] ?? [0, 0];
-    const toEnd = (_, x) => [x, term.cols];
+    // DCH / ICH move the cells after the cursor on that row: the kept cells there move with them.
+    const shift = (dir) => (params) => {
+      const stash = this._wrapStash;
+      if (!stash) return false;
+      const b = term.buffer.active;
+      const at = (i) => b.getLine(i)?._line;
+      const x = Math.min(b.cursorX, term.cols - 1);
+      const y = Math.min(b.cursorY, term.rows - 1);
+      const n = Math.min((typeof params[0] === 'number' && params[0]) || 1, term.cols - x);
+      for (let i = 0; i < b.length; i++) {
+        const line = at(i);
+        const kept = line && stash.get(line);
+        if (kept?.lines[0] !== line || !kept.tail.length) continue;
+        markOverwritten(kept, i, at);
+        const r = y - (i - b.baseY);
+        if (kept.tail.some((t) => t.r === r)) shiftKeptRow(kept, r, x, n, dir);
+      }
+      return false;
+    };
     watch.disposables = [
       term.onCursorMove?.(moved),
       term.parser?.registerCsiHandler?.({ final: 'K' }, edit(inLine)),
       term.parser?.registerCsiHandler?.({ prefix: '?', final: 'K' }, edit(inLine, true)),
       term.parser?.registerCsiHandler?.({ final: 'X' }, edit((n, x) => [x, x + (n || 1)])),
-      term.parser?.registerCsiHandler?.({ final: 'P' }, edit(toEnd)),
-      term.parser?.registerCsiHandler?.({ final: '@' }, edit(toEnd)),
+      term.parser?.registerCsiHandler?.({ final: 'P' }, shift(-1)),
+      term.parser?.registerCsiHandler?.({ final: '@' }, shift(1)),
       ...[...'HfABCDEFGd`ae'].map((final) => term.parser?.registerCsiHandler?.({ final }, moved)),
       term.parser?.registerCsiHandler?.({ final: 'J' }, erase(false)),
       term.parser?.registerCsiHandler?.({ prefix: '?', final: 'J' }, erase(true)),
