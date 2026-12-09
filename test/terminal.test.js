@@ -637,6 +637,127 @@ for (const [label, modes, erase, repaint, keepTail] of [
   });
 }
 
+const decHardScreen = term => Array.from({ length: 12 }, (_, y) => {
+  const line = term.buffer.active.getLine(y);
+  return { text: line.translateToString(true), isWrapped: line.isWrapped };
+});
+const decHardRows = (...text) => Array.from({ length: 12 }, (_, y) => ({ text: text[y - 2] ?? '', isWrapped: false }));
+const decHardCursor = term => [term.buffer.active.cursorY + 1, term.buffer.active.cursorX + 1];
+const decHardMiddle = 'MIDDLE1234' + partialEraseB;
+
+async function decHardFixture(t, mode, enter, unprotected = '') {
+  class BufferTerminal extends Terminal { open() {} }
+  const { view, container, calls } = makeView({ TerminalCtor: BufferTerminal,
+    initialCols: 56, initialRows: 12, cellMetrics: { w: 8, h: 16 } });
+  container.clientHeight = 12 * 16;
+  // Native alternate has no resize reflow; directly render the identical PTY bytes at 46.
+  const peer = new Terminal({ cols: mode === 'normal' ? 56 : 46, rows: 12, scrollback: 0 });
+  t.after(() => { view.dispose(); peer.dispose(); });
+  const encoder = new TextEncoder();
+  const paint = (method, text) => new Promise(resolve => {
+    const parsed = view.term.onWriteParsed(() => { parsed.dispose(); resolve(); });
+    view[method](encoder.encode(text));
+  });
+  const peerWrite = text => new Promise(resolve => peer.write(text, resolve));
+  const both = async text => { await paint('writeDelta', text); await peerWrite(text); };
+  const resize = cols => {
+    container.clientWidth = cols * 8;
+    view.fit({ immediate: true, sync: true });
+    if (peer.cols !== cols) peer.resize(cols, 12);
+    assert.equal(view.term.cols, cols);
+  };
+  view.open();
+  assert.equal(view.term.options.scrollback, 0);
+  const text = partialErasePrefix + partialEraseTail;
+  const initial = enter + '\x1b[3;1H' + protectCells(false) + unprotected + protectCells(true)
+    + text.slice(unprotected.length) + protectCells(false) + '\x1b[8;1H';
+  await paint('writeSnapshot', initial);
+  await peerWrite(initial);
+  assert.equal(view.term.buffer.active.type, mode);
+  assert.equal(peer.buffer.active.type, mode);
+  const reset = t.mock.method(view.term, 'reset');
+  resize(46);
+  assert.deepEqual(eraseProbeRows(view.term, 2, 2), [partialEraseA, decHardMiddle]);
+  assert.deepEqual(decHardScreen(peer).slice(2, 5), [
+    { text: partialEraseA, isWrapped: false }, { text: decHardMiddle, isWrapped: true },
+    { text: partialEraseTail, isWrapped: true },
+  ]);
+  return { view, peer, calls, reset, both, resize };
+}
+
+test('D1/W4: full DECSCA selective erase keeps three hard rows through a second width cycle', { timeout: 2000 }, async t => {
+  const expected = decHardRows(partialEraseA, decHardMiddle, partialEraseTail);
+  const actual = {};
+  for (const [mode, enter] of partialEraseModes) {
+    const { view, peer, calls, reset, both, resize } = await decHardFixture(t, mode, enter);
+    await both('\x1b[?2J');
+    assert.deepEqual(decHardScreen(peer), expected, 'DECSED broke the soft wraps without erasing protected text');
+    actual[mode] = [];
+    for (const cols of [56, 46, 56]) {
+      resize(cols);
+      assert.deepEqual(decHardScreen(peer), expected);
+      actual[mode].push(decHardScreen(view.term));
+    }
+    assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46], [12, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+  }
+  assert.deepEqual(actual, { normal: [expected, expected, expected], alternate: [expected, expected, expected] });
+});
+
+for (const [label, firstWrite, afterFirst, afterSecond, nextColumn] of [
+  ['bare', '!', 'MIDD!E1234', 'MIDD!!1234', 6],
+  ['addressed', '\x1b[4;1H!', '!IDDLE1234', '!!DDLE1234', 2],
+]) {
+  test(`D1/W4: DECSCA hard rows retain cursor and ${label} write coordinates across two width cycles`, { timeout: 2000 }, async t => {
+    const expected = {}, actual = {};
+    for (const [mode, enter] of partialEraseModes) {
+      const { view, peer, calls, reset, both, resize } = await decHardFixture(t, mode, enter);
+      const capture = term => ({ cursor: decHardCursor(term), screen: decHardScreen(term) });
+      const compare = (trace, cursor, middle) => {
+        const state = { cursor, screen: decHardRows(partialEraseA, middle, partialEraseTail) };
+        assert.deepEqual(capture(peer), state, `${mode}: ${trace}`);
+        expected[mode][trace] = state;
+        actual[mode][trace] = capture(view.term);
+      };
+      await both('\x1b[4;5H\x1b[?2J');
+      assert.deepEqual(decHardCursor(view.term), [4, 5]);
+      assert.deepEqual(decHardCursor(peer), [4, 5]);
+      expected[mode] = {}; actual[mode] = {};
+      resize(56);
+      compare('after widen', [4, 5], decHardMiddle);
+      await both(firstWrite);
+      compare('after first write', [4, nextColumn], afterFirst + partialEraseB);
+      resize(46);
+      compare('after second shrink', [4, nextColumn], afterFirst + partialEraseB);
+      resize(56);
+      compare('after second widen', [4, nextColumn], afterFirst + partialEraseB);
+      await both('!');
+      compare('after second write', [4, nextColumn + 1], afterSecond + partialEraseB);
+      assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56], [12, 46], [12, 56]]);
+      assert.equal(reset.mock.callCount(), 0);
+    }
+    assert.deepEqual(actual, expected);
+  });
+}
+
+test('D1/W4: partial DECSCA selective erase preserves the empty rows and leading blanks before its tail', { timeout: 2000 }, async t => {
+  const actual = {}, expected = {};
+  for (const [mode, enter] of partialEraseModes) for (const skip of ['', 'TAIL']) {
+    const { view, peer, calls, reset, both, resize } = await decHardFixture(t, mode, enter, partialErasePrefix + skip);
+    const key = `${mode}/${skip ? 'only 5678' : 'whole tail'}`;
+    const state = decHardRows('', '', skip ? '    5678' : partialEraseTail);
+    await both('\x1b[?2J');
+    assert.deepEqual(decHardScreen(peer), state);
+    resize(56);
+    assert.deepEqual(decHardScreen(peer), state);
+    expected[key] = state;
+    actual[key] = decHardScreen(view.term);
+    assert.deepEqual(calls.resize, [[12, 56], [12, 46], [12, 56]]);
+    assert.equal(reset.mock.callCount(), 0);
+  }
+  assert.deepEqual(actual, expected);
+});
+
 test('snapshot 清屏重建、delta 追加；快照补回车语义而不改 delta', async () => {
   const { view } = makeView();
   view.open();
