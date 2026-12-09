@@ -73,7 +73,8 @@ const keptAlive = (kept) => kept.tail.some((t) => !t.dead);
 /**
  * Lay one wrapped logical line (written at `oldCols`) out again at `cols` inside its own rows.
  * `kept` (valid, with live cells, or null) is what an earlier cut left: its rows' current cells
- * come first, then its tail cells (an erased one is a blank). Cells that no longer fit are cut on
+ * come first, then its tail cells (an erased one is a blank), broken where an erase cleared a wrap
+ * flag (each part without its trailing blanks). Cells that no longer fit are cut on
  * screen and kept in `stash` (under every row of the line) with the place each would have
  * wrapped to below these rows at `cols` and its DECSCA protection, so an erase reaching that
  * place drops just that cell (TerminalView._watchWrapped) and a later wider grid restores the
@@ -83,10 +84,31 @@ const keptAlive = (kept) => kept.tail.some((t) => !t.dead);
  */
 function relayWrapped(lines, oldCols, cols, stash, cursor, marks, kept) {
   const blankCell = new lines[0].constructor(1);
-  const tail = kept ? kept.tail.flatMap((t) => (t.dead ? Array.from({ length: t.w }, () => [blankCell, 0, 1]) : [[t.s, t.x, t.w]])) : [];
+  const tailCells = (t) => (t.dead ? Array.from({ length: t.w }, () => [blankCell, 0, 1]) : [[t.s, t.x, t.w]]);
+  const tail = kept ? kept.tail.flatMap(tailCells) : [];
   const clones = lines.map((line) => line.clone());
   const current = wrappedCells(clones, oldCols, tail[0]?.[2] ?? 0);
-  const cells = [...current, ...tail];
+  let cells = [...current, ...tail];
+  if (kept) {
+    // Where an erase cleared a wrap flag the line breaks there, as in xterm; each part keeps its
+    // cells but not its trailing blanks, so an erased part leaves no gap.
+    const parts = [];
+    let row = -1;
+    for (const cell of current) {
+      if (cell[3] !== row && (row = cell[3], !parts.length || !clones[row].isWrapped)) parts.push([]);
+      parts.at(-1).push(cell);
+    }
+    let tailRow = -1;
+    for (const t of kept.tail) {
+      if (t.r !== tailRow && (tailRow = t.r, kept.unwrapped.has(t.r))) parts.push([]);
+      parts.at(-1).push(...tailCells(t));
+    }
+    cells = parts.flatMap((part) => {
+      let n = part.length;
+      while (n && !part[n - 1][0].hasContent(part[n - 1][1])) n--;
+      return part.slice(0, n);
+    });
+  }
   let target = null;
   if (cursor) {
     const [cr, cx] = cursor;
@@ -147,6 +169,7 @@ function relayWrapped(lines, oldCols, cols, stash, cursor, marks, kept) {
       tail: cells.slice(k).map(([s, x, w], h) => ({
         s, x, w, r: place[k + h][0], c: place[k + h][1], prot: Boolean(s.isProtected(x)), dead: false,
       })),
+      unwrapped: new Set(), // virtual rows whose wrap flag an erase cleared
       cursor: moved && { target, line: lines[moved[0]], x: moved[1], moves: marks.moves },
     };
     for (const line of lines) stash.set(line, entry);
@@ -614,7 +637,8 @@ export class TerminalView {
    *   a cut line, at the place it would have wrapped to, dies when the erase reaches that place
    *   (DECSED spares protected cells). Ranges as xterm 6: 0 = cursor to end, 1 = start to cursor,
    *   2 = every row; 3 only removes scrollback lines, which can never match a kept line again.
-   *   Erased cells on the line's own rows are simply blank now (see keptHolds).
+   *   It also clears those rows' wrap flags as xterm does. Erased cells on the line's own rows are
+   *   simply blank now (see keptHolds).
    */
   _watchWrapped() {
     const { term } = this;
@@ -630,8 +654,11 @@ export class TerminalView {
       const b = term.buffer.active;
       const x = Math.min(b.cursorX, term.cols - 1);
       const y = Math.min(b.cursorY, term.rows - 1);
-      // Viewport row/col the erase reaches; rows below the screen count as below the cursor.
+      // Viewport row/col the erase reaches, and rows whose wrap flag it clears (as xterm 6 does);
+      // rows below the screen count as below the cursor.
       const hit = (r, c) => r >= 0 && (ps === 2 || (ps === 0 ? r > y || (r === y && c >= x) : r < y || (r === y && c <= x)));
+      const unwraps = (r) => r >= 0 && (ps === 2 || (ps === 0 ? r > y || (r === y && x === 0)
+        : r <= y || (r === y + 1 && x + 1 >= term.cols)));
       for (let i = 0; i < b.length; i++) {
         const line = b.getLine(i)?._line;
         const kept = line && stash.get(line);
@@ -639,6 +666,7 @@ export class TerminalView {
         for (const t of kept.tail) {
           const r = i - b.baseY + t.r;
           if (!t.dead && !(selective && t.prot) && (hit(r, t.c) || (t.w === 2 && hit(r, t.c + 1)))) t.dead = true;
+          if (unwraps(r)) kept.unwrapped.add(t.r);
         }
       }
       return false;
