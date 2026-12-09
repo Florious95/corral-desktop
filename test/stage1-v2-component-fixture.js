@@ -102,9 +102,20 @@ export function override(init) {
 export function event(props={}) {
   return {button:0,key:'',pointerId:1,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},...props};
 }
-// Only xterm's DOM renderer is suppressed here; resize, reset, ANSI parsing and
-// the active buffer are the installed xterm implementation, not fixture strings.
-class BufferTerminal extends Terminal { open(){} }
+// The renderer is bypassed, not the installed xterm parser, buffer or mouse handler.
+class BufferTerminal extends Terminal {
+  open(host){
+    if(!host.bindRealMouse)return;
+    const target=Object.assign(signals(),{classList:{add(){},remove(){}}});
+    const core=this._core;
+    core.element=target;
+    core._document=signals();
+    core._selectionService={enable(){},disable(){},shouldForceSelection(){return false;}};
+    core.textarea={focus:()=>host.noteTextareaFocus(),blur(){}};
+    core.bindMouse(); // actual @xterm/xterm v6 target listener, including textarea.focus()
+    host.xtermTarget=target;
+  }
+}
 export class TerminalView {
   constructor(host,opts){
     if(host.realBuffer) {
