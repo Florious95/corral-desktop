@@ -1,4 +1,5 @@
 // 侧栏容器（UI-SPEC §5.1）。折叠动画在外层，内层保持卡宽以免内容重排。
+import { useRef } from 'react';
 import SpacesList from './SpacesList.jsx';
 import AgentsList from './AgentsList.jsx';
 import { isSameSpaceKey } from '../../lib/wslPath.js';
@@ -90,6 +91,8 @@ export default function Sidebar({
   const spacesHasWorking = spaces.some((s) => s.state === 'working' || (s.workingCount ?? 0) > 0);
   const agentsHasWorking = agents.some((a) => a.state === 'working' || a.status === 'working');
 
+  // 切列时会话列表会换卡片重挂，滚动快照留在共同的上层。
+  const agentBottomScroll = useRef(null);
   const agentsGroup = (
     <>
       <div className="sidebar-group-head sidebar-group-head-agents">
@@ -101,6 +104,7 @@ export default function Sidebar({
         <AgentsList
           agents={agents}
           sidebarOrder={sidebarOrder}
+          bottomScrollRef={agentBottomScroll}
           openKeys={openKeys}
           activeUid={activeUid}
           closing={closing}
