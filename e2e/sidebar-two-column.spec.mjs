@@ -162,12 +162,15 @@ const state = async () => {
   await evaluate(HELPERS);
   return evaluate('window.__t2e2e.state()');
 };
+// 条件成立且相邻两次采样的几何完全相同才返回，避开侧栏宽度过渡（约 280 毫秒）中途的尺寸。
+const geometry = (s) => JSON.stringify([s.spaces, s.agents, s.spacesCard, s.agentsCard, s.viewOptions]);
 async function waitFor(desc, pred) {
   const deadline = Date.now() + timeoutMs;
-  let last;
+  let last; let previous = null;
   while (Date.now() < deadline) {
     last = await state();
-    if (pred(last)) return last;
+    if (pred(last) && previous !== null && geometry(last) === previous) return last;
+    previous = pred(last) ? geometry(last) : null;
     await new Promise((r) => setTimeout(r, 120));
   }
   throw new Error(`timeout waiting for ${desc}: ${JSON.stringify(last)}`);
