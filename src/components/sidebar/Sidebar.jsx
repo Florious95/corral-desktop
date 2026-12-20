@@ -30,6 +30,7 @@ function GroupHeader({ open, onToggle, working = false, children }) {
  * @param {boolean} props.collapsed
  * @param {boolean} props.twoColumn
  * @param {number} props.cardWidth
+ * @param {'topDown'|'bottomUp'} [props.sidebarOrder]
  * @param {boolean} props.spacesOpen
  * @param {() => void} props.onToggleSpaces
  * @param {boolean} props.agentsOpen
@@ -80,6 +81,7 @@ export default function Sidebar({
   favWorkingCount,
   twoColumn = false,
   cardWidth = 274,
+  sidebarOrder = 'topDown',
 }) {
   const spaceName = spaces.find((s) => isSameSpaceKey(s.key, selected))?.name;
   const agentsTitle =
@@ -98,6 +100,7 @@ export default function Sidebar({
       {twoColumn || agentsOpen ? (
         <AgentsList
           agents={agents}
+          sidebarOrder={sidebarOrder}
           openKeys={openKeys}
           activeUid={activeUid}
           closing={closing}
@@ -124,6 +127,7 @@ export default function Sidebar({
         {twoColumn || spacesOpen ? (
           <SpacesList
             spaces={spaces}
+            sidebarOrder={sidebarOrder}
             allCount={allCount ?? spaces.reduce((n, s) => n + (s.count ?? 0), 0)}
             allWorkingCount={allWorkingCount ?? spaces.reduce((n, s) => n + (s.workingCount ?? 0), 0)}
             favCount={favCount ?? agents.filter((a) => a.fav).length}

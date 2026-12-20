@@ -25,6 +25,7 @@ import { watchFullscreen } from './lib/fullscreen.js';
 import { createInputAckGate, submitPaneEnter, ACK_TIMEOUT, ACK_CLEARED } from './term/inputAckGate.js';
 import Sidebar from './components/sidebar/Sidebar.jsx';
 import { normalizeLayout, sidebarColumns } from './lib/sidebarView.js';
+import { normalizeOrder } from './lib/sidebarOrder.js';
 import SplitPanes from './components/terminal/SplitPanes.jsx';
 import TerminalPane from './components/terminal/TerminalPane.jsx';
 import {
@@ -183,6 +184,7 @@ export default function App({ seedDevices } = {}) {
   const [selected, setSelected] = useState(() => LS.read('corral.selected', 'all'));
   const [collapsed, setCollapsed] = useState(() => LS.read('corral.collapsed', false));
   const [sidebarLayout, setSidebarLayout] = useState(() => normalizeLayout(LS.read('corral.sidebarLayout')));
+  const [sidebarOrder, setSidebarOrder] = useState(() => normalizeOrder(LS.read('corral.sidebarOrder')));
   const [windowWidth, setWindowWidth] = useState(() => globalThis.innerWidth ?? 1100);
   const { columns, cardWidth } = sidebarColumns(windowWidth, sidebarLayout);
   useEffect(() => {
@@ -352,6 +354,10 @@ export default function App({ seedDevices } = {}) {
     if (layout === sidebarLayout) return;
     setSidebarLayout(LS.write('corral.sidebarLayout', layout) ? layout : 'singleColumn');
   }, [sidebarLayout]);
+  const chooseSidebarOrder = useCallback((order) => {
+    if (order === sidebarOrder) return;
+    setSidebarOrder(LS.write('corral.sidebarOrder', order) ? order : 'topDown');
+  }, [sidebarOrder]);
 
   /* ——— 派生模型：AggregatedWorkspace[] → Space[] / Agent[] ——— */
   const localById = useMemo(() => {
@@ -1282,8 +1288,14 @@ export default function App({ seedDevices } = {}) {
     if (menu.kind === 'sidebarView') {
       const check = (active) => active ? icon(CheckIcon) : <span aria-hidden="true" style={{ width: 14 }} />;
       return [
-        { key: 'topDown', label: '自上而下', icon: check(true), onClick: closeMenu },
-        { key: 'bottomUp', label: '自下往上', icon: check(false), disabled: true },
+        {
+          key: 'topDown', label: '自上而下',
+          icon: check(sidebarOrder === 'topDown'), onClick: () => chooseSidebarOrder('topDown'),
+        },
+        {
+          key: 'bottomUp', label: '自下往上',
+          icon: check(sidebarOrder === 'bottomUp'), onClick: () => chooseSidebarOrder('bottomUp'),
+        },
         {
           key: 'singleColumn', label: '单列', separator: true,
           icon: check(sidebarLayout === 'singleColumn'), onClick: () => chooseSidebarLayout('singleColumn'),
@@ -1383,6 +1395,8 @@ export default function App({ seedDevices } = {}) {
     menu,
     sidebarLayout,
     chooseSidebarLayout,
+    sidebarOrder,
+    chooseSidebarOrder,
     spaces,
     agentByKey,
     workspace,
@@ -1463,6 +1477,7 @@ export default function App({ seedDevices } = {}) {
             multiDevice={multiDevice}
             twoColumn={columns === 2}
             cardWidth={cardWidth}
+            sidebarOrder={sidebarOrder}
           />
         </div>
 

@@ -1,4 +1,5 @@
 // Spaces 列表（UI-SPEC §5.2）。All Spaces 和收藏与工作区行一起按方向排列。
+import { useLayoutEffect, useRef } from 'react';
 import { FolderIcon, GridIcon, StarIcon, PlusIcon } from '../../lib/icons.jsx';
 import { isSameSpaceKey } from '../../lib/wslPath.js';
 import { formatDeviceBadge, getDeviceBadgeTitle } from '../../lib/deviceBadge.js';
@@ -90,9 +91,13 @@ export default function SpacesList({
   multiDevice,
 }) {
   // 反向弹性列以底边为滚动原点，增删行或调整窗口时原生保持底距。
+  const listRef = useRef(null);
+  useLayoutEffect(() => { listRef.current.scrollTop = 0; }, [sidebarOrder]);
+
   return (
     <div
       className="spaces-list"
+      ref={listRef}
       style={sidebarOrder === 'bottomUp' ? { flexDirection: 'column-reverse', overflowAnchor: 'none' } : undefined}
     >
       <SpaceRow
