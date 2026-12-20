@@ -19,20 +19,24 @@ after(() => server.close());
 
 const { default: AgentsList } = await server.ssrLoadModule('/src/components/sidebar/AgentsList.jsx');
 
-test('Issue #268: AgentsList imports all required React hooks (useEffect, useCallback, useMemo, useRef, useState)', async () => {
+test('Issue #268: AgentsList imports from react every React hook it calls and imports none it does not call', async () => {
   const code = await readFile(new URL('../src/components/sidebar/AgentsList.jsx', import.meta.url), 'utf8');
+  const REACT_HOOKS = new Set([
+    'useState', 'useEffect', 'useLayoutEffect', 'useInsertionEffect', 'useMemo', 'useCallback', 'useRef',
+    'useReducer', 'useContext', 'useId', 'useTransition', 'useDeferredValue', 'useSyncExternalStore', 'useImperativeHandle',
+  ]);
+  const reactImport = code.match(/import\s*\{([^}]*)\}\s*from\s*['"]react['"]/);
+  assert.ok(reactImport, 'AgentsList must import its hooks by name from react');
+  const imported = new Set(reactImport[1].split(',').map((name) => name.trim()).filter((name) => REACT_HOOKS.has(name)));
+  const called = new Set([...code.matchAll(/\b(use[A-Z]\w*)\s*\(/g)].map((m) => m[1]).filter((name) => REACT_HOOKS.has(name)));
 
-  // Verify import declaration explicitly includes useEffect and useCallback
-  assert.match(
-    code,
-    /import\s*\{[^}]*\buseEffect\b[^}]*\}\s*from\s*['"]react['"]/,
-    'AgentsList must import useEffect from react to avoid ReferenceError on mount',
-  );
-  assert.match(
-    code,
-    /import\s*\{[^}]*\buseCallback\b[^}]*\}\s*from\s*['"]react['"]/,
-    'AgentsList must import useCallback from react to avoid ReferenceError on mount',
-  );
+  assert.ok(called.size > 0, 'AgentsList must call React hooks');
+  for (const hook of called) {
+    assert.ok(imported.has(hook), `AgentsList calls ${hook} and must import it from react to avoid ReferenceError on mount`);
+  }
+  for (const hook of imported) {
+    assert.ok(called.has(hook), `AgentsList imports ${hook} from react but never calls it`);
+  }
 });
 
 test('Issue #268: AgentsList mounts and renders cleanly without throwing ReferenceError', () => {
