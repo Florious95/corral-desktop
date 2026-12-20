@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+import react from '@vitejs/plugin-react';
 
 test('TitleBar renders full-width header with 80px native traffic lights safe gutter and drag region', async () => {
   const titleBarJsx = await readFile(new URL('../src/components/chrome/TitleBar.jsx', import.meta.url), 'utf8');
@@ -147,11 +152,38 @@ test('elimination of corrupt drag code and verification of capability permission
   assert.match(capabilitiesJson, /"core:window:allow-start-dragging"/);
 });
 
+/** Server-render the real AgentsList and return each row's class set, keyed by session key. */
+function sidebarRowClasses(AgentsList, { activeUid, openKeys, picks }) {
+  const agents = ['a', 'b', 'c', 'd'].map((key) => ({ key, title: `agent ${key}`, provider: 'pi', state: 'idle', fav: false }));
+  const noop = () => {};
+  const html = renderToStaticMarkup(createElement(AgentsList, {
+    agents, openKeys, activeUid, picks, closing: {}, multiDevice: false,
+    onOpen: noop, onContextMenu: noop, onPointerDown: noop, onPicksChange: noop,
+  }));
+  const rows = {};
+  for (const m of html.matchAll(/<div class="([^"]*\bagents-row\b[^"]*)"[^>]*data-agent-key="([^"]+)"/g)) rows[m[2]] = new Set(m[1].split(/\s+/));
+  assert.deepEqual(Object.keys(rows).sort(), ['a', 'b', 'c', 'd'], 'every fixture row must render');
+  return rows;
+}
+
 test('visual & aesthetic refinement (2026-09-16 advisor review closing)', async () => {
+  const pickCss = await readFile(new URL('../src/components/sidebar/pick.css', import.meta.url), 'utf8');
+  const server = await createServer({
+    configFile: false,
+    root: fileURLToPath(new URL('..', import.meta.url)),
+    plugins: [react()],
+    server: { middlewareMode: true, watch: null, hmr: false },
+    logLevel: 'silent',
+  });
+  let AgentsList;
+  try {
+    ({ default: AgentsList } = await server.ssrLoadModule('/src/components/sidebar/AgentsList.jsx'));
+  } finally {
+    await server.close();
+  }
   const chromeCss = await readFile(new URL('../src/components/chrome/chrome.css', import.meta.url), 'utf8');
   const sidebarCss = await readFile(new URL('../src/components/sidebar/sidebar.css', import.meta.url), 'utf8');
   const terminalCss = await readFile(new URL('../src/components/terminal/terminal.css', import.meta.url), 'utf8');
-  const agentsListJsx = await readFile(new URL('../src/components/sidebar/AgentsList.jsx', import.meta.url), 'utf8');
 
   // 1. 彻底消灭未定义 CSS 变量
   assert.equal(chromeCss.includes('--surface-2'), false, 'Undefined --surface-2 must be eliminated');
@@ -167,10 +199,23 @@ test('visual & aesthetic refinement (2026-09-16 advisor review closing)', async 
   assert.match(chromeCss, /\.tb-tab\s*\{[^}]*color:\s*var\(--ink-700\);/);
   assert.match(sidebarCss, /\.agents-row-meta\s*\{[^}]*color:\s*var\(--ink-700\);/);
 
-  // 4. 区分已打开（open）与当前选中活跃（active）
-  assert.match(agentsListJsx, /isActive=\{activeUid === ag\.key\}/);
+  // 4. 区分已打开（open）与当前选中活跃（active）；扫选期间只高亮选取，清空后活动行高亮恢复
   assert.match(sidebarCss, /\.agents-row\.is-open\s*\{[^}]*background-color:\s*var\(--fill-subtle\);/);
   assert.match(sidebarCss, /\.agents-row\.is-active\s*\{[^}]*background-color:\s*var\(--sel-bg\);/);
+  assert.match(pickCss, /\.agents-row\.is-picked[^{]*\{[^}]*background-color:/);
+  const rowsWith = (picks) => sidebarRowClasses(AgentsList, { activeUid: 'b', openKeys: ['b', 'c'], picks });
+  const highlighted = (rows) => Object.keys(rows).filter((k) => rows[k].has('is-active') || rows[k].has('is-picked'));
+  const idle = rowsWith([]);
+  assert.deepEqual(highlighted(idle), ['b'], 'without picks only the active row is highlighted');
+  assert.ok(idle.b.has('is-active') && !Object.values(idle).some((c) => c.has('is-picked')));
+  const picking = rowsWith(['a', 'c']);
+  assert.deepEqual(highlighted(picking), ['a', 'c'], 'while picking only the picked rows are highlighted');
+  assert.ok(!Object.values(picking).some((c) => c.has('is-active')), 'the active-row highlight is hidden while picking');
+  assert.ok(picking.a.has('is-picked') && picking.c.has('is-picked'));
+  assert.deepEqual(Object.keys(picking).filter((k) => picking[k].has('is-open')), ['b', 'c'], 'open styling is kept while picking');
+  const cleared = rowsWith([]);
+  assert.deepEqual(highlighted(cleared), ['b'], 'clearing the picks restores the active-row highlight');
+  assert.ok(cleared.b.has('is-active'));
 
   // 5. 浮动卡片：焦点窗格靠卡片环与阴影区分，不再有只在多窗格时出现的焦点描边
   assert.doesNotMatch(terminalCss, /multi-pane[^{]*\.pane-host\.is-active::after\s*\{[^}]*border:/);
