@@ -1,8 +1,9 @@
-// Agents 列表（UI-SPEC §5.3）。行高 34px、绝对定位 + top 过渡，收藏置顶靠 top 重排。
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// Agents 列表（UI-SPEC §5.3）。行高 34px、绝对定位，收藏切换靠 top 过渡。
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ProviderIcon from './ProviderIcon.jsx';
 import { StarIcon, CheckIcon } from '../../lib/icons.jsx';
 import { AGENT_ROW_HEIGHT as ROW, sortAgents, visibleWindow } from './agentWindow.js';
+import { keepBottomDistance, orderRows } from '../../lib/sidebarOrder.js';
 import { formatDeviceBadge, getDeviceBadgeTitle } from '../../lib/deviceBadge.js';
 
 const MIN_H = ROW * 2;
@@ -95,7 +96,8 @@ const AgentRow = memo(function AgentRow({
 
 /**
  * @param {Object} props
- * @param {Array}  props.agents                        可见集合，收藏项会稳定置顶
+ * @param {Array}  props.agents                        可见集合，收藏项靠近起始边
+ * @param {'topDown'|'bottomUp'} [props.sidebarOrder]
  * @param {string[]} props.openKeys
  * @param {Object<string,boolean>} [props.closing]     key → 正在播关闭动画
  * @param {(key:string) => void} props.onOpen
@@ -106,6 +108,8 @@ const AgentRow = memo(function AgentRow({
  */
 export default function AgentsList({
   agents,
+  sidebarOrder = 'topDown',
+  bottomScrollRef,
   openKeys,
   activeUid = null,
   closing = {},
@@ -117,15 +121,21 @@ export default function AgentsList({
   emptyTitle = '这个空间还没有 Agent',
 }) {
   const hostRef = useRef(null);
+  const viewportRef = useRef(null);
   const [vpH, setVpH] = useState(MIN_H);
-  const [scrollTop, setScrollTop] = useState(0);
+  const bottomUp = sidebarOrder === 'bottomUp';
+  const [scroll, setScroll] = useState(() => {
+    const saved = bottomUp && bottomScrollRef?.current;
+    if (saved) return { ...saved, restore: true };
+    return { order: sidebarOrder, scrollTop: 0, scrollHeight: MIN_H, clientHeight: MIN_H };
+  });
 
-  // 视口高度量化到 ROW (34px) 的整数倍：永远只露出整数行，不出现半行
-  useEffect(() => {
+  // 视口高度量化到 ROW (34px) 的整数倍，贴边一侧不留余量。
+  useLayoutEffect(() => {
     const el = hostRef.current;
     if (!el) return undefined;
     const measure = () => {
-      const h = Math.max(MIN_H, Math.floor(el.clientHeight / ROW) * ROW);
+      const h = Math.floor(el.clientHeight / ROW) * ROW || el.clientHeight;
       setVpH((prev) => (prev === h ? prev : h));
     };
     measure();
@@ -135,24 +145,55 @@ export default function AgentsList({
   }, []);
 
   const handleScroll = useCallback((event) => {
-    setScrollTop(event.currentTarget.scrollTop);
+    const { scrollTop } = event.currentTarget;
+    setScroll((prev) => prev.scrollTop === scrollTop ? prev : { ...prev, scrollTop });
   }, []);
-  const sorted = useMemo(() => sortAgents(agents), [agents]);
+  const sorted = useMemo(() => orderRows(sortAgents(agents), sidebarOrder), [agents, sidebarOrder]);
   const tops = useMemo(() => new Map(sorted.map((ag, i) => [ag.key, i * ROW])), [sorted]);
   const openSet = useMemo(() => new Set(openKeys), [openKeys]);
   const totalHeight = sorted.length * ROW;
-  const renderTop = Math.min(scrollTop, Math.max(0, totalHeight - vpH));
+  const scrollHeight = Math.max(totalHeight, vpH);
+  const maxTop = scrollHeight - vpH;
+  const switched = scroll.order !== sidebarOrder;
+  // 把视口高度变化折算到内容高度，先定位虚拟窗口，再同步真实滚动条。
+  let renderTop = switched ? 0 : Math.min(scroll.scrollTop, maxTop);
+  if (bottomUp) renderTop = switched ? maxTop : keepBottomDistance(scroll, maxTop + scroll.clientHeight);
+
+  useLayoutEffect(() => {
+    if (bottomScrollRef) bottomScrollRef.current = bottomUp ? scroll : null;
+    if (!scroll.restore && !switched && scroll.scrollHeight === scrollHeight && scroll.clientHeight === vpH) return;
+    const el = viewportRef.current;
+    if (switched || bottomUp) {
+      // 镜像与底距补偿应立即生效；单独切换收藏仍用原有滑动过渡。
+      for (const animation of el.getAnimations({ subtree: true })) {
+        if (animation.transitionProperty === 'top' || (switched && animation.animationName === 'rowIn')) {
+          animation.cancel();
+        }
+      }
+    }
+    el.scrollTop = renderTop;
+    setScroll({ order: sidebarOrder, scrollTop: renderTop, scrollHeight, clientHeight: vpH });
+  }, [bottomUp, bottomScrollRef, switched, sidebarOrder, scroll, scrollHeight, vpH, renderTop]);
+
   const { start, end } = visibleWindow(sorted.length, renderTop, vpH);
   const windowed = sorted.slice(start, end);
 
   return (
-    <div className="agents-host" ref={hostRef}>
+    <div
+      className="agents-host"
+      ref={hostRef}
+      style={bottomUp ? { display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' } : undefined}
+    >
       <div
         className="agents-viewport"
-        style={{ height: vpH }}
+        ref={viewportRef}
+        style={{ height: vpH, overflowAnchor: bottomUp ? 'none' : undefined }}
         onScroll={handleScroll}
       >
-        <div className="agents-track" style={{ height: totalHeight }}>
+        <div
+          className="agents-track"
+          style={{ height: totalHeight, marginTop: bottomUp && totalHeight ? scrollHeight - totalHeight : 0 }}
+        >
           {windowed.map((ag) => (
             <AgentRow
               key={ag.key}
