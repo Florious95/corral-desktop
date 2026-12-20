@@ -19,7 +19,6 @@
   --surface-3: #e8e5e0;
   --border-subtle: rgba(0, 0, 0, .06);
   --control-border-hover: rgba(0, 0, 0, .24);
-  --pane-active-border: var(--input-focus);
   --accent: #2e5898;
   --accent-hover: #24477c;
   --accent-pressed: #1a345c;
@@ -65,10 +64,19 @@
   /* ——— 1.2 表面 / 文字 / 图标 (Transparent Surface Contract) ——— */
   --bg: rgba(251, 250, 248, 0.94);
   --bg-solid: #fbfaf8;
-  --sidebar-bg: rgba(235, 232, 227, 0.55);
-  --titlebar-top: rgba(238, 235, 230, 0.40);
-  --titlebar-bottom: rgba(233, 230, 225, 0.25);
-  --titlebar-grad: linear-gradient(180deg, var(--titlebar-top), var(--titlebar-bottom));
+  --canvas: #ECEAE5;
+  --sidebar-bg: #F6F5F1;
+  --card-radius: 10px;
+  --card-gutter: 6px;
+  --card-ring: rgba(42, 36, 25, 0.08);
+  --card-ring-active: rgba(42, 36, 25, 0.16);
+  --elev-card: 0 0.5px 2px rgba(42, 36, 25, 0.06);
+  --elev-sidebar: 0 0.5px 2px rgba(42, 36, 25, 0.05), 0 3px 20px rgba(42, 36, 25, 0.07);
+  --elev-focused: 0 1px 3px rgba(42, 36, 25, 0.08), 0 4px 24px rgba(42, 36, 25, 0.12);
+  --split-line: rgba(42, 36, 25, 0.18);
+  --split-handle: rgba(42, 36, 25, 0.30);
+  --split-line-drag: color-mix(in srgb, var(--accent) 40%, transparent);
+  --split-handle-drag: color-mix(in srgb, var(--accent) 85%, transparent);
   --bar-bg: rgba(247, 245, 241, 0.65);
   --surface-sunken: rgba(240, 237, 232, 0.60);
   --field-bg: #ffffff;
@@ -140,7 +148,7 @@
   --ring-chip: inset 0 0 0 1px rgba(0, 0, 0, .1);
 
   /* ——— 1.5 玻璃层 / 阴影 ——— */
-  --glass-menu: rgba(250, 249, 246, .78);
+  --glass-menu: rgba(255, 255, 255, .98);
   --glass-popover: rgba(252, 251, 249, .85);
   --glass-dialog: rgba(252, 251, 249, .92);
   --blur-menu: blur(24px) saturate(1.6);
@@ -149,11 +157,7 @@
   --scrim: rgba(40, 35, 25, .28);
   --scrim-blur: blur(3px);
 
-  --shadow-menu: 0 0 0 0.5px rgba(0, 0, 0, .16), inset 0 0 0 0.5px rgba(255, 255, 255, .5), 0 16px 44px rgba(0, 0, 0, .2), 0 2px 8px rgba(0, 0, 0, .08);
-  --shadow-popover: 0 0 0 0.5px rgba(0, 0, 0, .16), inset 0 0 0 0.5px rgba(255, 255, 255, .5), 0 16px 44px rgba(0, 0, 0, .22), 0 2px 8px rgba(0, 0, 0, .08);
-  --shadow-dialog: 0 0 0 0.5px rgba(0, 0, 0, .18), inset 0 0 0 0.5px rgba(255, 255, 255, .55), 0 24px 70px rgba(0, 0, 0, .3);
   --shadow-knob: 0 1px 3px rgba(0, 0, 0, .25);
-  --titlebar-inset: inset 0 1px 0 rgba(255, 255, 255, .55);
 
   /* ——— 1.6 圆角 ——— */
   --r-4: 4px;
@@ -269,10 +273,17 @@
   --surface-1: #1E242D;
   --surface-2: #272F3A;
   --surface-3: #323D4B;
-  --sidebar-bg: #171B22;
-  --titlebar-top: #1B2028;
-  --titlebar-bottom: #171B22;
-  --titlebar-grad: linear-gradient(180deg, #1B2028 0%, #171B22 100%);
+  --canvas: #181B21;
+  --sidebar-bg: #20232A;
+  --card-ring: rgba(255, 255, 255, 0.07);
+  --card-ring-active: rgba(255, 255, 255, 0.14);
+  --elev-card: 0 0.5px 2px rgba(0, 0, 0, 0.35);
+  --elev-sidebar: 0 0.5px 2px rgba(0, 0, 0, 0.40), 0 3px 20px rgba(0, 0, 0, 0.30);
+  --elev-focused: 0 1px 4px rgba(0, 0, 0, 0.50), 0 0 28px rgba(143, 170, 220, 0.16);
+  --split-line: rgba(255, 255, 255, 0.18);
+  --split-handle: rgba(255, 255, 255, 0.34);
+  --split-line-drag: color-mix(in srgb, var(--accent) 45%, transparent);
+  --split-handle-drag: color-mix(in srgb, var(--accent) 90%, transparent);
   --bar-bg: #171B22;
   --surface-sunken: #171B22;
   --field-bg: #171B22;
@@ -301,7 +312,6 @@
   --border-hairline: #2A323E;
   --border-input: #6D7B90;
   --control-border-hover: #8291A5;
-  --pane-active-border: #5C79A3;
 
   /* ——— 1.5 强调色与状态色 ——— */
   --accent: #8FAADC;
@@ -372,10 +382,6 @@
   --blur-dialog: blur(28px) saturate(1.05);
   --blur-menu: blur(20px) saturate(1.05);
   --blur-popover: blur(24px) saturate(1.05);
-  --titlebar-inset: inset 0 1px 0 rgba(255, 255, 255, .025);
-  --shadow-dialog: 0 0 0 1px var(--border), 0 24px 64px rgba(0, 0, 0, .44), 0 6px 18px rgba(0, 0, 0, .20);
-  --shadow-menu: 0 0 0 1px var(--border), 0 12px 32px rgba(0, 0, 0, .32), 0 2px 6px rgba(0, 0, 0, .20);
-  --shadow-popover: 0 0 0 1px var(--border), 0 12px 32px rgba(0, 0, 0, .32), 0 2px 6px rgba(0, 0, 0, .20);
   --shadow-knob: 0 1px 3px rgba(0, 0, 0, .36);
   --input-focus-ring: rgba(143, 170, 220, .22);
 
@@ -409,10 +415,17 @@
     --surface-1: #1E242D;
     --surface-2: #272F3A;
     --surface-3: #323D4B;
-    --sidebar-bg: #171B22;
-    --titlebar-top: #1B2028;
-    --titlebar-bottom: #171B22;
-    --titlebar-grad: linear-gradient(180deg, #1B2028 0%, #171B22 100%);
+    --canvas: #181B21;
+    --sidebar-bg: #20232A;
+    --card-ring: rgba(255, 255, 255, 0.07);
+    --card-ring-active: rgba(255, 255, 255, 0.14);
+    --elev-card: 0 0.5px 2px rgba(0, 0, 0, 0.35);
+    --elev-sidebar: 0 0.5px 2px rgba(0, 0, 0, 0.40), 0 3px 20px rgba(0, 0, 0, 0.30);
+    --elev-focused: 0 1px 4px rgba(0, 0, 0, 0.50), 0 0 28px rgba(143, 170, 220, 0.16);
+    --split-line: rgba(255, 255, 255, 0.18);
+    --split-handle: rgba(255, 255, 255, 0.34);
+    --split-line-drag: color-mix(in srgb, var(--accent) 45%, transparent);
+    --split-handle-drag: color-mix(in srgb, var(--accent) 90%, transparent);
     --bar-bg: #171B22;
     --surface-sunken: #171B22;
     --field-bg: #171B22;
@@ -439,7 +452,6 @@
     --border-hairline: #2A323E;
     --border-input: #6D7B90;
     --control-border-hover: #8291A5;
-    --pane-active-border: #5C79A3;
 
     --accent: #8FAADC;
     --accent-hover: #A5BBE5;
@@ -507,10 +519,6 @@
     --blur-dialog: blur(28px) saturate(1.05);
     --blur-menu: blur(20px) saturate(1.05);
     --blur-popover: blur(24px) saturate(1.05);
-    --titlebar-inset: inset 0 1px 0 rgba(255, 255, 255, .025);
-    --shadow-dialog: 0 0 0 1px var(--border), 0 24px 64px rgba(0, 0, 0, .44), 0 6px 18px rgba(0, 0, 0, .20);
-    --shadow-menu: 0 0 0 1px var(--border), 0 12px 32px rgba(0, 0, 0, .32), 0 2px 6px rgba(0, 0, 0, .20);
-    --shadow-popover: 0 0 0 1px var(--border), 0 12px 32px rgba(0, 0, 0, .32), 0 2px 6px rgba(0, 0, 0, .20);
     --shadow-knob: 0 1px 3px rgba(0, 0, 0, .36);
     --input-focus-ring: rgba(143, 170, 220, .22);
 
@@ -518,6 +526,24 @@
     --ring-tile: 0 0 0 0.5px rgba(255, 255, 255, .10);
     --ring-tile-sel: 0 0 0 1.5px #8FAADC;
     --ring-chip: inset 0 0 0 1px rgba(255, 255, 255, .14);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --card-ring: rgba(42, 36, 25, 0.20);
+    --card-ring-active: rgba(42, 36, 25, 0.55);
+  }
+  [data-theme='dark'] {
+    --card-ring: rgba(255, 255, 255, 0.18);
+    --card-ring-active: rgba(255, 255, 255, 0.50);
+  }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --card-ring: rgba(255, 255, 255, 0.18);
+    --card-ring-active: rgba(255, 255, 255, 0.50);
   }
 }
 

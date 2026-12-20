@@ -121,7 +121,11 @@ test('fullscreen styles in app.css and chrome.css guarantee edge-to-edge immersi
   // 2. app.css: 容器与舞台区域自适应贴合
   assert.match(appCss, /\.app-root\.is-fullscreen \.app-body\s*\{[^}]*width:\s*100%;/);
   assert.match(appCss, /\.app-root\.is-fullscreen \.app-body\s*\{[^}]*height:\s*100%;/);
-  assert.match(appCss, /\.app-root\.is-fullscreen \.main-stage-container\s*\{[^}]*border-radius:\s*0;/);
+  // The stage container keeps square edges in fullscreen: either it is never rounded or the fullscreen rule resets it
+  const stageRadius = (re) => appCss.match(re)?.[1].match(/border-radius:\s*([^;]+);/)?.[1].trim();
+  const effectiveStageRadius = stageRadius(/\.app-root\.is-fullscreen \.main-stage-container\s*\{([^}]*)\}/)
+    ?? stageRadius(/(?:^|\})\s*\.main-stage-container\s*\{([^}]*)\}/) ?? '0';
+  assert.match(effectiveStageRadius, /^0(px)?$/, `fullscreen stage corner must be 0, got ${effectiveStageRadius}`);
 
   // 3. chrome.css: 全屏顶栏消除投影、边框，贴合视口顶边
   assert.match(chromeCss, /\.app-root\.is-fullscreen \.tb,/);

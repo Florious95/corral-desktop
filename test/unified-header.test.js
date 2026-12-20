@@ -40,7 +40,8 @@ test('App structure implements split header layout per 2026-09-16 ruling and dro
   // App root and body layout structure
   assert.match(appCss, /\.app-root\s*\{[^}]*display:\s*flex;/);
   assert.match(appCss, /\.app-body\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*row;/);
-  assert.match(appCss, /\.app-left\s*\{[^}]*border-right:\s*1px solid/);
+  // Floating cards: the sidebar is a card on the canvas, not a column split off by a full-height line
+  assert.doesNotMatch(appCss, /\.app-left\s*\{[^}]*border-right:\s*1px solid/);
 });
 
 test('Rust main.rs restores macOS native traffic lights and drops hide_native_traffic_lights', async () => {
@@ -151,7 +152,6 @@ test('visual & aesthetic refinement (2026-09-16 advisor review closing)', async 
   const sidebarCss = await readFile(new URL('../src/components/sidebar/sidebar.css', import.meta.url), 'utf8');
   const terminalCss = await readFile(new URL('../src/components/terminal/terminal.css', import.meta.url), 'utf8');
   const agentsListJsx = await readFile(new URL('../src/components/sidebar/AgentsList.jsx', import.meta.url), 'utf8');
-  const splitPanesJsx = await readFile(new URL('../src/components/terminal/SplitPanes.jsx', import.meta.url), 'utf8');
 
   // 1. 彻底消灭未定义 CSS 变量
   assert.equal(chromeCss.includes('--surface-2'), false, 'Undefined --surface-2 must be eliminated');
@@ -172,9 +172,9 @@ test('visual & aesthetic refinement (2026-09-16 advisor review closing)', async 
   assert.match(sidebarCss, /\.agents-row\.is-open\s*\{[^}]*background-color:\s*var\(--fill-subtle\);/);
   assert.match(sidebarCss, /\.agents-row\.is-active\s*\{[^}]*background-color:\s*var\(--sel-bg\);/);
 
-  // 5. 分屏多窗格输入焦点覆盖环
-  assert.match(splitPanesJsx, /data-multi-pane=\{visibleUids\.length > 1/);
-  assert.match(terminalCss, /\[data-multi-pane="true"\] \.pane-host\.is-active::after/);
+  // 5. 浮动卡片：焦点窗格靠卡片环与阴影区分，不再有只在多窗格时出现的焦点描边
+  assert.doesNotMatch(terminalCss, /multi-pane[^{]*\.pane-host\.is-active::after\s*\{[^}]*border:/);
+  assert.doesNotMatch(terminalCss, /--pane-active-border/);
 
   // 6. Pinned Tab 32px 与关闭/新建按钮热区
   assert.match(chromeCss, /\.tb-tab-pinned\s*\{[^}]*width:\s*32px;/);

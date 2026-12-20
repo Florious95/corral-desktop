@@ -170,12 +170,10 @@ test('Issue #296 R3: Restores light mode tokens without regressions', async () =
   assert.match(tokensCss, /--switch-on-border:\s*var\(--ink-800\);/);
   assert.match(chromeCss, /\.settings-switch\[aria-checked='true'\]\s*\{[^}]*border-color:\s*var\(--switch-on-border/);
 
-  // 3. Light pane active border maps to original input-focus
-  assert.match(tokensCss, /--pane-active-border:\s*var\(--input-focus\);/);
-
-  // 4. Border subtle is provided for light mode, preventing 0px header border
+  // 4. Border subtle stays available in light mode; the session header now sits on the continuous
+  //    canvas (floating cards), so it no longer draws a full-width bottom line
   assert.match(tokensCss, /--border-subtle:\s*rgba\(0,\s*0,\s*0,\s*\.06\);/);
-  assert.match(chromeCss, /\.tb-session-header\s*\{[^}]*border-bottom:\s*1px solid var\(--border-subtle/);
+  assert.doesNotMatch(chromeCss, /\.tb-session-header\s*\{[^}]*border-bottom:\s*1px solid/);
 });
 
 test('Issue #296: tokens.css declares paired semantic action tokens in root and dark themes', async () => {
@@ -224,14 +222,6 @@ test('Issue #296: monochrome provider marks follow the theme text colour, not an
   // Dark re-tint now comes from --text itself (Light #3A3835 / Dark #E5E7EB).
   assert.match(providerIconJsx, /backgroundColor:\s*'var\(--text\)'/);
   assert.match(providerIconJsx, /maskImage:\s*`url\("\$\{src\}"\)`/);
-});
-
-test('Issue #296: terminal.css keeps split-resizer visual rail centered at 2px', async () => {
-  const css = await readFile(new URL('../src/components/terminal/terminal.css', import.meta.url), 'utf8');
-
-  assert.match(css, /\.split-resizer\[data-axis="x"\]::after\s*\{[^}]*left:\s*2px;\s*right:\s*2px;/);
-  assert.match(css, /\.split-resizer\[data-axis="y"\]::after\s*\{[^}]*top:\s*2px;\s*bottom:\s*2px;/);
-  assert.match(css, /\.split-resizer::after\s*\{[^}]*background-color:\s*var\(--accent/);
 });
 
 test('Issue #296: UI-SPEC.md §1.10 documents Dark Theme aesthetic reconstruction according to Astra spec', async () => {

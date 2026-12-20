@@ -147,10 +147,11 @@ test('Issue #272: customized split ratios survive serialization and persistence 
 });
 
 test('Issue #271 & #272: SplitPanes component and terminal.css source contracts', async () => {
-  const [splitPanesJsx, terminalCss, appJsx] = await Promise.all([
+  const [splitPanesJsx, terminalCss, appJsx, tokensCss] = await Promise.all([
     readFile(new URL('../src/components/terminal/SplitPanes.jsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/terminal/terminal.css', import.meta.url), 'utf8'),
     readFile(new URL('../src/App.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/styles/tokens.css', import.meta.url), 'utf8'),
   ]);
 
   // 1. SplitPanes declares 6px gap and renders resizer handles
@@ -161,10 +162,12 @@ test('Issue #271 & #272: SplitPanes component and terminal.css source contracts'
   assert.match(splitPanesJsx, /setPointerCapture/);
   assert.match(splitPanesJsx, /releasePointerCapture/);
 
-  // 2. CSS declares split-resizer with col-resize and row-resize and 6px dimension
-  assert.match(terminalCss, /\.split-resizer\[data-axis="x"\]\s*\{[^}]*cursor:\s*col-resize;[^}]*width:\s*6px;/);
-  assert.match(terminalCss, /\.split-resizer\[data-axis="y"\]\s*\{[^}]*cursor:\s*row-resize;[^}]*height:\s*6px;/);
-  assert.match(terminalCss, /\.split-resizer:hover::after/);
+  // 2. CSS declares split-resizer with col-resize and row-resize and a 6px dimension (literal or the 6px gutter token)
+  assert.match(terminalCss, /\.split-resizer\[data-axis="x"\]\s*\{[^}]*cursor:\s*col-resize;[^}]*width:\s*(?:6px|var\(--card-gutter\));/);
+  assert.match(terminalCss, /\.split-resizer\[data-axis="y"\]\s*\{[^}]*cursor:\s*row-resize;[^}]*height:\s*(?:6px|var\(--card-gutter\));/);
+  if (/var\(--card-gutter\)/.test(terminalCss)) assert.match(tokensCss, /--card-gutter:\s*6px;/);
+  // a hover state reveals the divider (hairline and grip)
+  assert.match(terminalCss, /\.split-resizer(?:\[[^\]]*\])?(?::hover|:is\([^)]*:hover[^)]*\))/);
 
   // 3. App passes onSplitResize callback to SplitPanes with cross-tab fence
   assert.match(appJsx, /handleSplitResize/);

@@ -25,8 +25,6 @@
   align-items: center;
   gap: 8px;
   padding: 0 8px 0 0;
-  background: var(--sidebar-bg);
-  border-bottom: 1px solid var(--border-strong);
   box-sizing: border-box;
   user-select: none;
   position: relative;
@@ -81,9 +79,6 @@
   align-items: center;
   gap: 8px;
   padding: 0 10px 0 8px;
-  background: var(--titlebar-grad);
-  border-bottom: 1px solid var(--border-subtle, var(--border-strong));
-  box-shadow: var(--titlebar-inset);
   box-sizing: border-box;
   user-select: none;
   position: relative;
@@ -380,6 +375,14 @@
   will-change: transform, opacity;
 }
 
+.cm,
+.dp,
+.chr-dialog,
+.toast {
+  border-radius: var(--card-radius);
+  box-shadow: 0 0 0 1px var(--card-ring), var(--elev-sidebar);
+}
+
 /* ---------- §4.5 ContextMenu ---------- */
 .cm-overlay {
   position: fixed;
@@ -393,8 +396,6 @@
   background: var(--glass-menu);
   -webkit-backdrop-filter: var(--blur-menu);
   backdrop-filter: var(--blur-menu);
-  border-radius: var(--r-11);
-  box-shadow: var(--shadow-menu);
   padding: 5px;
   animation: menuIn var(--d-menu) ease-out;
 }
@@ -443,8 +444,6 @@
   background: var(--glass-popover);
   -webkit-backdrop-filter: var(--blur-popover);
   backdrop-filter: var(--blur-popover);
-  border-radius: var(--r-12);
-  box-shadow: var(--shadow-popover);
   padding: 6px;
   animation: menuIn var(--d-pop) ease-out;
 }
@@ -659,8 +658,6 @@
   background: var(--glass-dialog);
   -webkit-backdrop-filter: var(--blur-dialog);
   backdrop-filter: var(--blur-dialog);
-  border-radius: var(--r-14);
-  box-shadow: var(--shadow-dialog);
   padding: 20px;
   animation: menuIn var(--d-dialog) var(--ease);
 }
@@ -954,13 +951,11 @@
 .toast {
   max-width: 420px;
   padding: 9px 14px;
-  border-radius: var(--r-10);
   background: rgba(58, 56, 53, 0.92);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   color: #fff;
   font-size: var(--fs-125);
-  box-shadow: var(--shadow-menu);
   animation: rowIn var(--d-toggle) ease-out;
 }
 
@@ -1089,7 +1084,6 @@
   flex-direction: column;
   padding: 0;
   overflow: hidden;
-  border-radius: 18px;
   outline: none;
 }
 .settings-header,
