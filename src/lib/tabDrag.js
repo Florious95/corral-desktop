@@ -310,6 +310,7 @@ export class TabDragController {
     }
 
     this.instantDrag = !!(options?.instant || options?.instantDrag);
+    this.sidebar = options?.sidebar;
     this.pointerId = e.pointerId;
     this.sourceUid = tab.uid;
     this.sourceTitle = title || tab.uid;
@@ -449,7 +450,14 @@ export class TabDragController {
     if (this.state === 'pendingHold') {
       const dist = Math.hypot(this.lastX - this.startX, this.lastY - this.startY);
       if (this.instantDrag) {
-        if (dist > 4) {
+        const moved = dist > 4;
+        if (this.sidebar) {
+          const { row, right, sweep } = this.sidebar;
+          // 已经扫选则锁定本次手势；否则只能从按下行越过列右缘起拖。
+          if (sweep(this.lastX, this.lastY, moved) || this.lastX <= right ||
+              this.lastY < row.top || this.lastY >= row.bottom) return;
+        }
+        if (moved) {
           if (typeof window !== 'undefined' && window.getSelection) {
             try { window.getSelection()?.removeAllRanges(); } catch {}
           }
@@ -786,6 +794,7 @@ export class TabDragController {
   }
 
   _cleanupListeners(captureEl) {
+    this.sidebar = null;
     if (this.resizeObserver) {
       try { this.resizeObserver.disconnect(); } catch {}
       this.resizeObserver = null;

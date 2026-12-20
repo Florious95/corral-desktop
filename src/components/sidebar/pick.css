@@ -1,0 +1,5 @@
+.agents-host .agents-row.is-picked,
+.agents-host .agents-row.is-picked.is-open:hover {
+  background-color: var(--sel-bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}

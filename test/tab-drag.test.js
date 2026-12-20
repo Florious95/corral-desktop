@@ -919,7 +919,7 @@ test('top window drag: native data-tauri-drag-region deep and false contract wit
   assert.match(appJsx, /startDragging/);
 });
 
-test('instant drag & omnipresent dropzone: dx > 4px instant drag and empty stage full preview', () => {
+test('controller instant mode starts dragging after more than 4px without a hold timer and an empty stage previews the full stage', () => {
   const stageRect = { x: 280, y: 38, w: 1000, h: 600 };
   const ctrl = new TabDragController({
     getStageEl: () => ({ getBoundingClientRect: () => ({ left: 280, top: 38, width: 1000, height: 600 }) }),
@@ -932,7 +932,10 @@ test('instant drag & omnipresent dropzone: dx > 4px instant drag and empty stage
   const mockGhost = { style: {} };
   ctrl.mountOverlays(mockOverlay, mockGhost);
 
-  // 1. Instant drag mode from sidebar (instant: true)
+  // 1. Instant mode (instant: true). The sidebar no longer starts it on press: a session row hands its press to the
+  //    controller only after the pointer has left the list column to the right on the pressed row (moving onto
+  //    another row inside the column is a sweep). That column-edge rule lives outside this controller and is
+  //    verified end to end by e2e/sidebar-side-by-side.spec.mjs; here only the controller's own threshold is pinned.
   ctrl.start(
     { button: 0, pointerId: 1, clientX: 100, clientY: 200, target: {}, currentTarget: { setPointerCapture() {}, releasePointerCapture() {} } },
     { uid: 'agent-instant' },

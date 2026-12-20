@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { DeviceManager } from './core/devices.js';
 import { isLocalUrl } from './core/local.js';
@@ -26,6 +26,8 @@ import { createInputAckGate, submitPaneEnter, ACK_TIMEOUT, ACK_CLEARED } from '.
 import Sidebar from './components/sidebar/Sidebar.jsx';
 import { normalizeLayout, sidebarColumns } from './lib/sidebarView.js';
 import { normalizeOrder } from './lib/sidebarOrder.js';
+import { prunePicks, togglePick } from './components/sidebar/sweep.js';
+import { fitsSideBySide, openSideBySide } from './lib/sideBySide.js';
 import SplitPanes from './components/terminal/SplitPanes.jsx';
 import TerminalPane from './components/terminal/TerminalPane.jsx';
 import {
@@ -185,6 +187,8 @@ export default function App({ seedDevices } = {}) {
   const [collapsed, setCollapsed] = useState(() => LS.read('corral.collapsed', false));
   const [sidebarLayout, setSidebarLayout] = useState(() => normalizeLayout(LS.read('corral.sidebarLayout')));
   const [sidebarOrder, setSidebarOrder] = useState(() => normalizeOrder(LS.read('corral.sidebarOrder')));
+  const [picks, setPicks] = useState([]);
+  const [pendingOpen, setPendingOpen] = useState(null);
   const [windowWidth, setWindowWidth] = useState(() => globalThis.innerWidth ?? 1100);
   const { columns, cardWidth } = sidebarColumns(windowWidth, sidebarLayout);
   useEffect(() => {
@@ -231,7 +235,7 @@ export default function App({ seedDevices } = {}) {
   const [pairingOpen, setPairingOpen] = useState(false);
   const [pairingPayload, setPairingPayload] = useState(null);
   const [newAgentSpace, setNewAgentSpace] = useState(null);
-  const [menu, setMenu] = useState(null); // { kind:'space'|'agent'|'sidebarView'|'tab'|'pane', id, x, y }
+  const [menu, setMenu] = useState(null); // { kind:'space'|'agent'|'picks'|'sidebarView'|'tab'|'pane', id, x, y, selection }
 
   const stageRef = useRef(null);
   const overlayRef = useRef(null);
@@ -312,8 +316,8 @@ export default function App({ seedDevices } = {}) {
     dragCtrl.current?.start(e, tab, title);
   }, []);
 
-  const handleAgentPointerDown = useCallback((e, ag) => {
-    dragCtrl.current?.start(e, { uid: ag.key }, ag.title, { instant: true });
+  const handleAgentPointerDown = useCallback((e, ag, sidebar) => {
+    dragCtrl.current?.start(e, { uid: ag.key }, ag.title, { instant: true, sidebar });
   }, []);
 
   // 服务端删掉会话时的 190ms 退场动画：行先留着播动画，再卸载
@@ -521,6 +525,24 @@ export default function App({ seedDevices } = {}) {
     ...ghosts.filter((g) => !agentByKey.has(g.key) && matchSelected(g)),
   ], [allAgents, ghosts, agentByKey, matchSelected]);
 
+  useLayoutEffect(() => {
+    if (!picks.length && !pendingOpen) return;
+    // 退场动画仍占行，但会话已不在可选列表里。
+    const keys = visibleAgents.filter((ag) => agentByKey.has(ag.key)).map((ag) => ag.key);
+    const current = prunePicks(picks, keys);
+    if (current !== picks) setPicks(current);
+
+    if (!pendingOpen) return;
+    setPendingOpen(null);
+    // 点击后到提交前，选取与舞台尺寸都可能变化。
+    if (pendingOpen.picks !== current) return;
+    const next = openSideBySide(workspace, pendingOpen.uids, stageRef.current?.getBoundingClientRect());
+    if (next !== workspace) {
+      setWorkspace(next);
+      setPicks([]);
+    }
+  }, [visibleAgents, agentByKey, picks, pendingOpen, workspace]);
+
   const panes = useMemo(
     () => visibleLeaves.map((k) => agentByKey.get(k)).filter(Boolean),
     [visibleLeaves, agentByKey],
@@ -670,9 +692,13 @@ export default function App({ seedDevices } = {}) {
     if (dragCtrl.current?.suppressClickUntil && Date.now() < dragCtrl.current.suppressClickUntil) {
       return;
     }
+    if (picks.length) {
+      setPicks((prev) => togglePick(prev, key));
+      return;
+    }
     geomTrace('activate', { ref: key });
     setWorkspace((prev) => smartOpenSession(prev, key));
-  }, []);
+  }, [picks.length]);
 
   const toggleFav = useCallback((agent) => {
     setFavs((prev) => toggleAgentFav(prev, agent.spaceKey, agent));
@@ -1228,12 +1254,14 @@ export default function App({ seedDevices } = {}) {
     triggerReflow(uid);
   }, [triggerReflow]);
 
-  const openMenu = useCallback((e, kind, id) => {
+  const openMenu = useCallback((e, kind, id, selection) => {
     e.preventDefault();
     e.stopPropagation();
+    dragCtrl.current?.cancel('contextmenu');
     setMenu({
       kind,
       id,
+      selection,
       x: Math.min(e.clientX, window.innerWidth - MENU_W - 8),
       y: Math.min(e.clientY, window.innerHeight - MENU_H - 8),
     });
@@ -1243,7 +1271,21 @@ export default function App({ seedDevices } = {}) {
     if (key === 'all' || key === 'fav') { e.preventDefault(); return; }
     openMenu(e, 'space', key);
   }, [openMenu]);
-  const handleAgentMenu = useCallback((e, key) => openMenu(e, 'agent', key), [openMenu]);
+  const handleAgentMenu = useCallback((e, key, selection) => {
+    openMenu(e, selection ? 'picks' : 'agent', key, selection);
+  }, [openMenu]);
+
+  const [picksFit, setPicksFit] = useState(false);
+  useLayoutEffect(() => {
+    if (!menu?.selection) return;
+    const stage = stageRef.current;
+    const measure = () => setPicksFit(fitsSideBySide(stage?.getBoundingClientRect(), menu.selection.uids.length));
+    measure();
+    if (!stage) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [menu]);
 
   const menuItems = useMemo(() => {
     if (!menu) return [];
@@ -1283,6 +1325,21 @@ export default function App({ seedDevices } = {}) {
           onClick: () => { closeMenu(); closeAgent(agent); },
         },
       ];
+    }
+
+    if (menu.kind === 'picks') {
+      const { selection } = menu;
+      const count = selection.uids.length;
+      return [{
+        key: 'side-by-side',
+        label: picksFit ? `在右侧新标签页并排打开（${count}）` : `窗口太窄，放不下 ${count} 列并排`,
+        disabled: !picksFit || selection.picks !== picks,
+        onClick: () => {
+          if (selection.picks === picks && fitsSideBySide(stageRef.current?.getBoundingClientRect(), count)) {
+            setPendingOpen(selection);
+          }
+        },
+      }];
     }
 
     if (menu.kind === 'sidebarView') {
@@ -1393,6 +1450,8 @@ export default function App({ seedDevices } = {}) {
     ];
   }, [
     menu,
+    picks,
+    picksFit,
     sidebarLayout,
     chooseSidebarLayout,
     sidebarOrder,
@@ -1478,6 +1537,8 @@ export default function App({ seedDevices } = {}) {
             twoColumn={columns === 2}
             cardWidth={cardWidth}
             sidebarOrder={sidebarOrder}
+            picks={picks}
+            onPicksChange={setPicks}
           />
         </div>
 
