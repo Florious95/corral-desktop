@@ -83,6 +83,8 @@ export default function Sidebar({
   twoColumn = false,
   cardWidth = 274,
   sidebarOrder = 'topDown',
+  picks,
+  onPicksChange,
 }) {
   const spaceName = spaces.find((s) => isSameSpaceKey(s.key, selected))?.name;
   const agentsTitle =
@@ -112,6 +114,8 @@ export default function Sidebar({
           onContextMenu={onAgentMenu}
           onPointerDown={onAgentPointerDown}
           multiDevice={multiDevice}
+          picks={picks}
+          onPicksChange={onPicksChange}
         />
       ) : (
         <div className="agents-host" />

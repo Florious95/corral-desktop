@@ -4,6 +4,8 @@ import ProviderIcon from './ProviderIcon.jsx';
 import { StarIcon, CheckIcon } from '../../lib/icons.jsx';
 import { AGENT_ROW_HEIGHT as ROW, sortAgents, visibleWindow } from './agentWindow.js';
 import { keepBottomDistance, orderRows } from '../../lib/sidebarOrder.js';
+import { sweepPicks } from './sweep.js';
+import './pick.css';
 import { formatDeviceBadge, getDeviceBadgeTitle } from '../../lib/deviceBadge.js';
 
 const MIN_H = ROW * 2;
@@ -24,6 +26,7 @@ const sameAgentRow = (prev, next) => {
   return prev.top === next.top
     && prev.isOpen === next.isOpen
     && prev.isActive === next.isActive
+    && prev.isPicked === next.isPicked
     && prev.isClosing === next.isClosing
     && prev.multiDevice === next.multiDevice
     && prev.onOpen === next.onOpen
@@ -41,7 +44,7 @@ const sameAgentRow = (prev, next) => {
 };
 
 const AgentRow = memo(function AgentRow({
-  agent: ag, top, isOpen, isActive = false, isClosing, onOpen, onContextMenu, multiDevice, onPointerDown,
+  agent: ag, top, isOpen, isActive = false, isPicked, isClosing, onOpen, onContextMenu, multiDevice, onPointerDown,
 }) {
   const badgeLabel = multiDevice
     ? formatDeviceBadge(ag.deviceName, { deviceLocal: ag.deviceLocal, deviceUrl: ag.deviceUrl })
@@ -51,7 +54,7 @@ const AgentRow = memo(function AgentRow({
     : null;
   return (
     <div
-      className={`agents-row agents-item${isOpen ? ' is-open' : ''}${isActive ? ' is-active' : ''}`}
+      className={`agents-row agents-item${isOpen ? ' is-open' : ''}${isActive ? ' is-active' : ''}${isPicked ? ' is-picked' : ''}`}
       data-agent-key={ag.key}
       style={{
         top,
@@ -60,7 +63,10 @@ const AgentRow = memo(function AgentRow({
       }}
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
-      onClick={() => onOpen(ag.key)}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!isClosing && e.detail < 2) onOpen(ag.key);
+      }}
       onContextMenu={(e) => onContextMenu(e, ag.key)}
       onPointerDown={(e) => onPointerDown && onPointerDown(e, ag)}
     >
@@ -117,6 +123,8 @@ export default function AgentsList({
   onContextMenu,
   multiDevice,
   onPointerDown,
+  picks = [],
+  onPicksChange,
   emptyHint = '会话由主机发现后会出现在这里',
   emptyTitle = '这个空间还没有 Agent',
 }) {
@@ -175,6 +183,35 @@ export default function AgentsList({
     setScroll({ order: sidebarOrder, scrollTop: renderTop, scrollHeight, clientHeight: vpH });
   }, [bottomUp, bottomScrollRef, switched, sidebarOrder, scroll, scrollHeight, vpH, renderTop]);
 
+  const swept = useRef(false);
+  const handlePress = useCallback((e, ag) => {
+    if (e.button !== 0 || closing[ag.key]) return;
+    swept.current = false;
+    // 按下时缓存几何；以按下行作锚点，滚动与底部留白都已计入。
+    const row = e.currentTarget.getBoundingClientRect();
+    const column = hostRef.current.getBoundingClientRect();
+    const viewport = viewportRef.current.getBoundingClientRect();
+    const keys = sorted.map((agent) => agent.key);
+    const press = tops.get(ag.key) / ROW;
+    let last = press;
+    const sweep = (x, y, moved) => {
+      if ((moved || swept.current) && x >= column.left && x <= column.right && y >= viewport.top && y < viewport.bottom) {
+        const index = press + Math.floor((y - row.top) / ROW);
+        if (index >= 0 && index < keys.length && index !== last) {
+          swept.current = true;
+          last = index;
+          onPicksChange(sweepPicks(keys, press, index));
+        }
+      }
+      return swept.current;
+    };
+    onPointerDown?.(e, ag, { row, right: column.right, sweep });
+  }, [closing, sorted, tops, onPicksChange, onPointerDown]);
+
+  const handleClick = useCallback((key) => {
+    if (!swept.current) onOpen(key);
+  }, [onOpen]);
+
   const { start, end } = visibleWindow(sorted.length, renderTop, vpH);
   const windowed = sorted.slice(start, end);
 
@@ -182,6 +219,11 @@ export default function AgentsList({
     <div
       className="agents-host"
       ref={hostRef}
+      onClick={picks.length ? () => onPicksChange([]) : undefined}
+      onContextMenuCapture={picks.length ? (e) => {
+        const uids = sorted.filter((ag) => picks.includes(ag.key)).map((ag) => ag.key);
+        onContextMenu(e, null, { picks, uids });
+      } : undefined}
       style={bottomUp ? { display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' } : undefined}
     >
       <div
@@ -200,12 +242,13 @@ export default function AgentsList({
               agent={ag}
               top={tops.get(ag.key)}
               isOpen={openSet.has(ag.key)}
-              isActive={activeUid === ag.key}
+              isActive={!picks.length && activeUid === ag.key}
+              isPicked={picks.includes(ag.key)}
               isClosing={!!closing[ag.key]}
-              onOpen={onOpen}
+              onOpen={handleClick}
               onContextMenu={onContextMenu}
               multiDevice={multiDevice}
-              onPointerDown={onPointerDown}
+              onPointerDown={handlePress}
             />
           ))}
         </div>
