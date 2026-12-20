@@ -1,4 +1,4 @@
-// Spaces 列表（UI-SPEC §5.2）。虚拟行 All Spaces / 收藏 置顶，其后是真实 workspace 行。
+// Spaces 列表（UI-SPEC §5.2）。All Spaces 和收藏与工作区行一起按方向排列。
 import { FolderIcon, GridIcon, StarIcon, PlusIcon } from '../../lib/icons.jsx';
 import { isSameSpaceKey } from '../../lib/wslPath.js';
 import { formatDeviceBadge, getDeviceBadgeTitle } from '../../lib/deviceBadge.js';
@@ -65,6 +65,7 @@ function SpaceRow({
 /**
  * @param {Object} props
  * @param {Array}  props.spaces
+ * @param {'topDown'|'bottomUp'} [props.sidebarOrder]
  * @param {number} props.allCount
  * @param {number} [props.allWorkingCount]
  * @param {number} props.favCount
@@ -77,6 +78,7 @@ function SpaceRow({
  */
 export default function SpacesList({
   spaces,
+  sidebarOrder = 'topDown',
   allCount,
   allWorkingCount = 0,
   favCount,
@@ -87,8 +89,12 @@ export default function SpacesList({
   onNewAgent,
   multiDevice,
 }) {
+  // 反向弹性列以底边为滚动原点，增删行或调整窗口时原生保持底距。
   return (
-    <div className="spaces-list">
+    <div
+      className="spaces-list"
+      style={sidebarOrder === 'bottomUp' ? { flexDirection: 'column-reverse', overflowAnchor: 'none' } : undefined}
+    >
       <SpaceRow
         icon={<GridIcon size={15} stroke="var(--icon-strong)" />}
         name="All Spaces"
