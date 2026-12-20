@@ -1,11 +1,13 @@
-// 侧栏容器（UI-SPEC §5.1）。宽度折叠动画在外层，内层固定 280px 保证折叠时内容不重排。
+// 侧栏容器（UI-SPEC §5.1）。折叠动画在外层，内层保持卡宽以免内容重排。
 import SpacesList from './SpacesList.jsx';
 import AgentsList from './AgentsList.jsx';
 import { isSameSpaceKey } from '../../lib/wslPath.js';
 import { ChevronDown, LayersIcon, GearIcon } from '../../lib/icons.jsx';
 import './sidebar.css';
+import './twocolumn.css';
 
 function GroupHeader({ open, onToggle, working = false, children }) {
+  if (!onToggle) return <span className="sidebar-group-label sidebar-static-label">{children}</span>;
   return (
     <span className="sidebar-group-btn" onClick={onToggle}>
       <span className="sidebar-chevron" style={{ transform: `rotate(${open ? 0 : -90}deg)` }}>
@@ -26,6 +28,8 @@ function GroupHeader({ open, onToggle, working = false, children }) {
 /**
  * @param {Object} props
  * @param {boolean} props.collapsed
+ * @param {boolean} props.twoColumn
+ * @param {number} props.cardWidth
  * @param {boolean} props.spacesOpen
  * @param {() => void} props.onToggleSpaces
  * @param {boolean} props.agentsOpen
@@ -74,6 +78,8 @@ export default function Sidebar({
   allWorkingCount,
   favCount,
   favWorkingCount,
+  twoColumn = false,
+  cardWidth = 274,
 }) {
   const spaceName = spaces.find((s) => isSameSpaceKey(s.key, selected))?.name;
   const agentsTitle =
@@ -82,15 +88,40 @@ export default function Sidebar({
   const spacesHasWorking = spaces.some((s) => s.state === 'working' || (s.workingCount ?? 0) > 0);
   const agentsHasWorking = agents.some((a) => a.state === 'working' || a.status === 'working');
 
-  return (
-    <aside className="sidebar" style={{ width: collapsed ? 0 : 280 }}>
-      <div className="sidebar-inner">
+  const agentsGroup = (
+    <>
+      <div className="sidebar-group-head sidebar-group-head-agents">
+        <GroupHeader open={agentsOpen} onToggle={twoColumn ? undefined : onToggleAgents} working={agentsHasWorking}>
+          {agentsTitle}
+        </GroupHeader>
+      </div>
+      {twoColumn || agentsOpen ? (
+        <AgentsList
+          agents={agents}
+          openKeys={openKeys}
+          activeUid={activeUid}
+          closing={closing}
+          onOpen={onOpenAgent}
+          onContextMenu={onAgentMenu}
+          onPointerDown={onAgentPointerDown}
+          multiDevice={multiDevice}
+        />
+      ) : (
+        <div className="agents-host" />
+      )}
+    </>
+  );
+
+  const cardStyle = { width: collapsed ? 0 : cardWidth };
+  const spacesCard = (
+    <aside className="sidebar" style={cardStyle}>
+      <div className="sidebar-inner" style={{ width: cardWidth }}>
         <div className="sidebar-group-head sidebar-group-head-spaces">
-          <GroupHeader open={spacesOpen} onToggle={onToggleSpaces} working={spacesHasWorking}>
+          <GroupHeader open={spacesOpen} onToggle={twoColumn ? undefined : onToggleSpaces} working={spacesHasWorking}>
             Spaces
           </GroupHeader>
         </div>
-        {spacesOpen ? (
+        {twoColumn || spacesOpen ? (
           <SpacesList
             spaces={spaces}
             allCount={allCount ?? spaces.reduce((n, s) => n + (s.count ?? 0), 0)}
@@ -105,25 +136,7 @@ export default function Sidebar({
           />
         ) : null}
 
-        <div className="sidebar-group-head sidebar-group-head-agents">
-          <GroupHeader open={agentsOpen} onToggle={onToggleAgents} working={agentsHasWorking}>
-            {agentsTitle}
-          </GroupHeader>
-        </div>
-        {agentsOpen ? (
-          <AgentsList
-            agents={agents}
-            openKeys={openKeys}
-            activeUid={activeUid}
-            closing={closing}
-            onOpen={onOpenAgent}
-            onContextMenu={onAgentMenu}
-            onPointerDown={onAgentPointerDown}
-            multiDevice={multiDevice}
-          />
-        ) : (
-          <div className="agents-host" />
-        )}
+        {!twoColumn && agentsGroup}
 
         <div className="sidebar-footer">
           <button
@@ -149,5 +162,15 @@ export default function Sidebar({
         </div>
       </div>
     </aside>
+  );
+
+  if (!twoColumn) return spacesCard;
+  return (
+    <>
+      {spacesCard}
+      <aside className="sidebar" style={cardStyle}>
+        <div className="sidebar-inner" style={{ width: cardWidth }}>{agentsGroup}</div>
+      </aside>
+    </>
   );
 }

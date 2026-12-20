@@ -1,0 +1,40 @@
+.tb-view-options {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 26px;
+  border-radius: var(--r-6);
+  cursor: pointer;
+  color: var(--icon-titlebar);
+}
+.tb-view-options:hover,
+.tb-view-options[aria-expanded="true"] {
+  background: var(--hover-4);
+  color: var(--icon-strong);
+}
+
+/* 顶栏跨两张卡片，每张卡片只占自身宽度和左侧一道留白。 */
+.app-left.is-two-column {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.app-left.is-two-column > .tb {
+  grid-column: 1 / -1;
+}
+:where(.app-left.is-two-column > .sidebar) {
+  margin: 0 0 var(--card-gutter, 6px) var(--card-gutter, 6px);
+  border-radius: var(--card-radius, 10px);
+  box-shadow: var(--elev-sidebar, var(--ring-hairline));
+}
+.is-two-column .spaces-list {
+  flex: 1;
+  max-height: none;
+}
+.sidebar-static-label {
+  padding: 2px 0;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--text-muted);
+}
