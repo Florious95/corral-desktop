@@ -149,10 +149,13 @@ window.__fc = {
 true`;
 
 function parseColors(text) {
-  return (String(text).match(/rgba?\([^)]*\)/g) || []).map((c) => {
-    const n = c.match(/[\d.]+/g).map(Number);
-    return [n[0], n[1], n[2], n[3] ?? 1];
-  });
+  const out = [];
+  for (const m of String(text).matchAll(/rgba?\(([^)]*)\)|color\(srgb\s+([^)]*)\)/g)) {
+    const n = (m[1] ?? m[2]).match(/[\d.]+/g).map(Number);
+    const k = m[1] ? 1 : 255; // color(srgb …) channels are 0–1
+    out.push([n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1]);
+  }
+  return out;
 }
 const sameRgb = (a, b) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= 1);
 const sameColor = (a, b) => sameRgb(a, b) && Math.abs((a[3] ?? 1) - (b[3] ?? 1)) <= 0.01;
@@ -269,7 +272,7 @@ async function main() {
     check(2, 'dark: the canvas shows through a 6px gap between the two pane cards', near(b.rect.left - a.rect.right, GUTTER), { a: a.rect, b: b.rect });
   }
   const resting = await evaluate('__fc.resizer()');
-  const lit = (decor) => decor.filter((d) => Number(d.opacity) > 0 && d.bg && !/rgba\(0, 0, 0, 0\)|transparent/.test(d.bg));
+  const lit = (decor) => decor.filter((d) => Number(d.opacity) > 0 && parseColors(d.bg).some((c) => c[3] > 0));
   check(2, 'dark: at rest the gap paints nothing', resting && lit(resting.decor).length === 0, { decor: resting?.decor });
   if (resting) {
     const c = { x: resting.rect.left + resting.rect.width / 2, y: resting.rect.top + resting.rect.height / 2 };
@@ -281,7 +284,7 @@ async function main() {
     await dragPath(c, { x: c.x + 2, y: c.y }, 2, false);
     const dragging = await evaluate('__fc.resizer()');
     check(2, 'dark: dragging stretches the grip to 2×48', grip(dragging.decor, 48), { decor: dragging.decor });
-    check(2, 'dark: the dragged grip uses the accent colour', dragging.decor.some((d) => parseColors(d.bg).some((col) => sameRgb(col, EXPECT.dark.accent))), { decor: dragging.decor });
+    check(2, 'dark: the dragged grip uses the accent colour', dragging.decor.some((d) => parseColors(d.bg).some((col) => sameColor(col, [...EXPECT.dark.accent, 0.9]))), { decor: dragging.decor });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c.x, y: c.y, button: 'left', buttons: 1 });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: c.x, y: c.y, button: 'left', buttons: 0, clickCount: 1 });
     await sleep(300);

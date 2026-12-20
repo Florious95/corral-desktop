@@ -170,9 +170,10 @@ test('Issue #296 R3: Restores light mode tokens without regressions', async () =
   assert.match(tokensCss, /--switch-on-border:\s*var\(--ink-800\);/);
   assert.match(chromeCss, /\.settings-switch\[aria-checked='true'\]\s*\{[^}]*border-color:\s*var\(--switch-on-border/);
 
-  // 4. Border subtle is provided for light mode, preventing 0px header border
+  // 4. Border subtle stays available in light mode; the session header now sits on the continuous
+  //    canvas (floating cards), so it no longer draws a full-width bottom line
   assert.match(tokensCss, /--border-subtle:\s*rgba\(0,\s*0,\s*0,\s*\.06\);/);
-  assert.match(chromeCss, /\.tb-session-header\s*\{[^}]*border-bottom:\s*1px solid var\(--border-subtle/);
+  assert.doesNotMatch(chromeCss, /\.tb-session-header\s*\{[^}]*border-bottom:\s*1px solid/);
 });
 
 test('Issue #296: tokens.css declares paired semantic action tokens in root and dark themes', async () => {
