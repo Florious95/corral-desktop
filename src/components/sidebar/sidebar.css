@@ -5,8 +5,11 @@
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  max-width: calc(100% - var(--card-gutter));
+  margin: 0 0 var(--card-gutter) var(--card-gutter);
   background: var(--sidebar-bg);
-  border-right: 0;
+  border-radius: var(--card-radius);
+  box-shadow: 0 0 0 1px var(--card-ring), var(--elev-sidebar);
   display: flex;
   flex-direction: column;
   user-select: none;
@@ -15,7 +18,7 @@
   transition: width var(--d-sidebar) var(--ease);
 }
 .sidebar-inner {
-  width: 280px;
+  min-width: 274px;
   flex: 1;
   display: flex;
   flex-direction: column;

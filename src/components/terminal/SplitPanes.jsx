@@ -498,7 +498,9 @@ export default function SplitPanes({
           onPointerUp={handleResizerPointerUp}
           onPointerCancel={handleResizerPointerCancel}
           onLostPointerCapture={handleResizerPointerCancel}
-        />
+        >
+          <span className="split-resizer-handle" aria-hidden="true" />
+        </div>
       ))}
     </div>
   );

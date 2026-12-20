@@ -21,8 +21,6 @@ body {
 button, input, textarea, select { font-family: inherit; color: inherit }
 button { border: 0; background: none; padding: 0 }
 
-/* ——— 左列：38px chrome + 侧栏撑满；右列终端从窗口内容区顶边开始（2026-08-22 用户裁定） ——— */
-
 /* position:relative 是 DevicesPopover 的定位基准（UI-SPEC §4.2） */
 .app-root {
   position: relative;
@@ -30,10 +28,10 @@ button { border: 0; background: none; padding: 0 }
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: transparent;
+  background: var(--canvas);
 }
 
-/* 分列式架构主体布局：左侧菜单栏 + 垂直贯穿分隔线 + 右侧会话主舞台（2026-09-16 裁定） */
+/* 左右顶栏留在画布上，卡片从顶栏下方开始。 */
 .app-body {
   flex: 1;
   min-height: 0;
@@ -50,15 +48,12 @@ button { border: 0; background: none; padding: 0 }
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--sidebar-bg);
-  border-right: 1px solid var(--border-strong);
   box-sizing: border-box;
   transition: width var(--d-sidebar) var(--ease);
 }
 .app-left.is-collapsed {
   width: 0;
   overflow: hidden;
-  border-right: 0;
 }
 
 .app-main {
@@ -76,7 +71,7 @@ button { border: 0; background: none; padding: 0 }
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  margin: 0 var(--card-gutter) var(--card-gutter);
 }
 
 /* ——— 全屏沉浸式体验（Fullscreen Immersive Experience） ——— */
@@ -101,12 +96,6 @@ button { border: 0; background: none; padding: 0 }
 
 .app-root.is-fullscreen .app-main {
   border-radius: 0;
-  height: 100%;
-}
-
-.app-root.is-fullscreen .main-stage-container {
-  border-radius: 0;
-  width: 100%;
   height: 100%;
 }
 

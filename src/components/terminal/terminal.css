@@ -9,8 +9,6 @@
   min-height: 0;
   min-width: 0;
   position: relative;
-  overflow: hidden;
-  background: var(--bg);
 }
 
 .pane-host {
@@ -20,28 +18,17 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--bg);
+  border-radius: var(--card-radius);
+  box-shadow: 0 0 0 1px var(--card-ring), var(--elev-card);
 }
 
-/* 多分屏状态下带有卡片边框与圆角，透出 6px 底层间隙 (Issue #271 / #296) */
+/* 保留原分屏边框占位，避免同尺寸舞台的终端行列数变化。 */
 [data-multi-pane="true"] .pane-host {
-  border: 1px solid var(--border-subtle, var(--border));
-  border-radius: var(--r-8);
+  border: 1px solid transparent;
 }
 
 .pane-host.is-active {
-  box-shadow: none;
-}
-
-[data-multi-pane="true"] .pane-host.is-active::after,
-.is-multi-pane .pane-host.is-active::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 4;
-  border: 1px solid var(--pane-active-border, var(--input-focus));
-  border-radius: var(--r-8);
-  box-sizing: border-box;
+  box-shadow: 0 0 0 1px var(--card-ring-active), var(--elev-focused);
 }
 
 .pane-host.is-hidden {
@@ -70,36 +57,67 @@
 
 .split-resizer[data-axis="x"] {
   cursor: col-resize;
-  width: 6px;
+  width: var(--card-gutter);
 }
 
 .split-resizer[data-axis="y"] {
   cursor: row-resize;
-  height: 6px;
+  height: var(--card-gutter);
 }
 
-.split-resizer::after {
-  content: '';
+.split-resizer::before,
+.split-resizer-handle {
   position: absolute;
   inset: 0;
-  transition: background-color var(--d-hover), opacity var(--d-hover);
+  margin: auto;
+  pointer-events: none;
   opacity: 0;
-  background-color: var(--accent, var(--input-focus));
+  transition: opacity var(--d-hover);
 }
 
-.split-resizer[data-axis="x"]::after {
-  left: 2px;
-  right: 2px;
+.split-resizer::before {
+  content: '';
+  background: var(--split-line);
 }
 
-.split-resizer[data-axis="y"]::after {
-  top: 2px;
-  bottom: 2px;
+.split-resizer[data-axis="x"]::before {
+  inset: var(--card-radius) 0;
+  width: 1px;
 }
 
-.split-resizer:hover::after,
-.split-resizer.is-dragging::after {
+.split-resizer[data-axis="y"]::before {
+  inset: 0 var(--card-radius);
+  height: 1px;
+}
+
+.split-resizer-handle {
+  background: var(--split-handle);
+  border-radius: var(--r-pill);
+}
+
+.split-resizer[data-axis="x"] .split-resizer-handle {
+  width: 2px;
+  height: var(--handle-length, 32px);
+}
+
+.split-resizer[data-axis="y"] .split-resizer-handle {
+  width: var(--handle-length, 32px);
+  height: 2px;
+}
+
+.split-resizer:is(:hover, .is-dragging)::before,
+.split-resizer:is(:hover, .is-dragging) .split-resizer-handle {
   opacity: 1;
+}
+
+.split-resizer.is-dragging::before {
+  background: var(--split-line-drag);
+}
+
+.split-resizer.is-dragging .split-resizer-handle {
+  --handle-length: 48px;
+  background: var(--split-handle-drag);
+  box-shadow: 0 0 6px var(--split-line-drag);
 }
 
 .pane-close-btn {
@@ -131,19 +149,6 @@
   background: var(--hover-4);
   color: var(--icon-strong);
 }
-
-.splitpanes-col {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  border-left: 1px solid var(--border);
-  position: relative;
-  animation: paneIn var(--d-sidebar) var(--ease);
-}
-
-/* 侧栏已有 border-right，首列再画一条会并出双线 */
-.splitpanes-col:first-child { border-left: none }
 
 .splitpanes-empty {
   position: absolute;
