@@ -14,6 +14,16 @@
   color: var(--icon-strong);
 }
 
+/* 单、双列共用卡片宽度，窄卡片优先收窄设备徽章，保留右侧操作。 */
+.app-left:not(.is-collapsed) > .sidebar > .sidebar-inner {
+  min-width: 0;
+  max-width: 100%;
+}
+.spaces-row .spaces-badge,
+.agents-row .agents-badge {
+  flex-shrink: 1;
+}
+
 /* 顶栏跨两张卡片，每张卡片只占自身宽度和左侧一道留白。 */
 .app-left.is-two-column {
   display: grid;
