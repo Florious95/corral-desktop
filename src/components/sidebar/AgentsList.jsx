@@ -214,6 +214,8 @@ export default function AgentsList({
 
   const { start, end } = visibleWindow(sorted.length, renderTop, vpH);
   const windowed = sorted.slice(start, end);
+  // 倒序收藏时只改 top；移动 DOM 节点会重播 rowIn，打断滑动。扫选仍按 sorted 的视觉顺序。
+  if (bottomUp) windowed.sort((a, b) => a.key.localeCompare(b.key));
 
   return (
     <div
