@@ -73,7 +73,9 @@ test('#195 directory tracking defaults off, persists, and scrolls the selected p
   assert.match(text, /chr-setting-dir-tracking|aria-label=[{"'][^"']*(?:directory tracking|目录跟踪)/i);
   assert.match(text, /directoryTracking\s*:\s*false|useState\s*\(\s*false\s*\)/);
   assert.match(text, /scrollIntoView\s*\(\s*\{[\s\S]{0,120}block\s*:\s*['"]nearest['"]/);
-  assert.match(text, /expanded\s*[:=]\s*true|set.*Expanded/);
+  const trackingEffect = text.match(/Issue #195[\s\S]*?},\s*\[[^\]]+\]\);/)?.[0] || '';
+  assert.match(trackingEffect, /setSpacesOpen\(\s*true\s*\)/, 'tracking expands the Spaces group');
+  assert.match(trackingEffect, /setAgentsOpen\(\s*true\s*\)/, 'tracking expands the Agents group');
 });
 
 test('#204 manual Space selection is not overwritten by directory tracking rerenders', async () => {

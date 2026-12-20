@@ -5,6 +5,7 @@ import { isLocalUrl } from './core/local.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
   CloseLeftIcon, CloseRightIcon, PlusIcon, StarIcon, StarOutline, TerminalIcon, XIcon, PinIcon, SidebarIcon, ReflowIcon,
+  CheckIcon, GridIcon,
 } from './lib/icons.jsx';
 
 import TitleBar from './components/chrome/TitleBar.jsx';
@@ -23,6 +24,7 @@ import { loadSettings, saveSetting } from './core/settings.js';
 import { watchFullscreen } from './lib/fullscreen.js';
 import { createInputAckGate, submitPaneEnter, ACK_TIMEOUT, ACK_CLEARED } from './term/inputAckGate.js';
 import Sidebar from './components/sidebar/Sidebar.jsx';
+import { normalizeLayout, sidebarColumns } from './lib/sidebarView.js';
 import SplitPanes from './components/terminal/SplitPanes.jsx';
 import TerminalPane from './components/terminal/TerminalPane.jsx';
 import {
@@ -87,7 +89,10 @@ const LS = {
     } catch { return fallback }
   },
   write(key, value) {
-    try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* 隐私模式/配额满：忽略 */ }
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch { return false }
   },
 };
 
@@ -177,6 +182,14 @@ export default function App({ seedDevices } = {}) {
 
   const [selected, setSelected] = useState(() => LS.read('corral.selected', 'all'));
   const [collapsed, setCollapsed] = useState(() => LS.read('corral.collapsed', false));
+  const [sidebarLayout, setSidebarLayout] = useState(() => normalizeLayout(LS.read('corral.sidebarLayout')));
+  const [windowWidth, setWindowWidth] = useState(() => globalThis.innerWidth ?? 1100);
+  const { columns, cardWidth } = sidebarColumns(windowWidth, sidebarLayout);
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [spacesOpen, setSpacesOpen] = useState(() => LS.read('corral.spacesOpen', true));
   const [agentsOpen, setAgentsOpen] = useState(() => LS.read('corral.agentsOpen', true));
@@ -216,7 +229,7 @@ export default function App({ seedDevices } = {}) {
   const [pairingOpen, setPairingOpen] = useState(false);
   const [pairingPayload, setPairingPayload] = useState(null);
   const [newAgentSpace, setNewAgentSpace] = useState(null);
-  const [menu, setMenu] = useState(null); // { kind:'space'|'agent'|'tab'|'pane', id, x, y }
+  const [menu, setMenu] = useState(null); // { kind:'space'|'agent'|'sidebarView'|'tab'|'pane', id, x, y }
 
   const stageRef = useRef(null);
   const overlayRef = useRef(null);
@@ -335,6 +348,10 @@ export default function App({ seedDevices } = {}) {
   }, [collapsed]);
   useEffect(() => { LS.write('corral.spacesOpen', spacesOpen) }, [spacesOpen]);
   useEffect(() => { LS.write('corral.agentsOpen', agentsOpen) }, [agentsOpen]);
+  const chooseSidebarLayout = useCallback((layout) => {
+    if (layout === sidebarLayout) return;
+    setSidebarLayout(LS.write('corral.sidebarLayout', layout) ? layout : 'singleColumn');
+  }, [sidebarLayout]);
 
   /* ——— 派生模型：AggregatedWorkspace[] → Space[] / Agent[] ——— */
   const localById = useMemo(() => {
@@ -446,10 +463,11 @@ export default function App({ seedDevices } = {}) {
   useEffect(() => {
     if (!settings.directoryTracking || !activeKey || !activeSpaceKey) return;
 
-    // 自动展开 Spaces 与 Agents，标记展开状态
-    setSpacesOpen(true);
-    setAgentsOpen(true);
-    const expanded = true;
+    // 双列始终展开，跟踪目录时不改动单列的折叠偏好。
+    if (columns === 1) {
+      setSpacesOpen(true);
+      setAgentsOpen(true);
+    }
     setSelected(activeSpaceKey);
 
     const selector = `[data-space-key="${activeSpaceKey}"], [data-agent-key="${activeKey}"]`;
@@ -1261,6 +1279,22 @@ export default function App({ seedDevices } = {}) {
       ];
     }
 
+    if (menu.kind === 'sidebarView') {
+      const check = (active) => active ? icon(CheckIcon) : <span aria-hidden="true" style={{ width: 14 }} />;
+      return [
+        { key: 'topDown', label: '自上而下', icon: check(true), onClick: closeMenu },
+        { key: 'bottomUp', label: '自下往上', icon: check(false), disabled: true },
+        {
+          key: 'singleColumn', label: '单列', separator: true,
+          icon: check(sidebarLayout === 'singleColumn'), onClick: () => chooseSidebarLayout('singleColumn'),
+        },
+        {
+          key: 'twoColumn', label: '双列',
+          icon: check(sidebarLayout === 'twoColumn'), onClick: () => chooseSidebarLayout('twoColumn'),
+        },
+      ];
+    }
+
     if (menu.kind === 'tab') {
       const tab = workspace.tabs.find((t) => (t.id || t.uid) === menu.id);
       const isPinned = !!tab?.pinned;
@@ -1347,6 +1381,8 @@ export default function App({ seedDevices } = {}) {
     ];
   }, [
     menu,
+    sidebarLayout,
+    chooseSidebarLayout,
     spaces,
     agentByKey,
     workspace,
@@ -1371,12 +1407,33 @@ export default function App({ seedDevices } = {}) {
   return (
     <div className={`app-root${collapsed ? ' is-collapsed' : ''}${nativeFullscreen ? ' is-fullscreen' : ''}${isWindows ? ' is-windows' : ''}`}>
       <div className="app-body">
-        <div className={`app-left${collapsed ? ' is-collapsed' : ''}`}>
+        <div
+          className={`app-left${collapsed ? ' is-collapsed' : ''}${columns === 2 ? ' is-two-column' : ''}`}
+          style={{ width: collapsed ? 0 : `calc(${columns} * (${cardWidth}px + var(--card-gutter, 6px)))` }}
+        >
           <TitleBar
             fullscreen={nativeFullscreen}
             sidebarCollapsed={collapsed}
             onToggleSidebar={() => setCollapsed((v) => !v)}
-          />
+          >
+            {!collapsed && (
+              <button
+                type="button"
+                className="tb-btn tb-view-options"
+                data-tauri-drag-region="false"
+                title="视图选项"
+                aria-label="视图选项"
+                aria-haspopup="menu"
+                aria-expanded={menu?.kind === 'sidebarView'}
+                onClick={(e) => {
+                  const { left, bottom } = e.currentTarget.getBoundingClientRect();
+                  setMenu({ kind: 'sidebarView', x: left, y: bottom + 4 });
+                }}
+              >
+                <GridIcon size={16} />
+              </button>
+            )}
+          </TitleBar>
           <Sidebar
             collapsed={collapsed}
             spacesOpen={spacesOpen}
@@ -1404,6 +1461,8 @@ export default function App({ seedDevices } = {}) {
             onToggleDevices={() => setDevicesOpen((v) => !v)}
             onOpenSettings={() => setSettingsOpen(true)}
             multiDevice={multiDevice}
+            twoColumn={columns === 2}
+            cardWidth={cardWidth}
           />
         </div>
 
