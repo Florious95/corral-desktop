@@ -88,6 +88,24 @@ test('Issue #268: AgentsList mounts and renders cleanly without throwing Referen
   assert.match(html, /agents-dot is-idle/);
 });
 
+test('Bottom-up favourite changes slide existing rows via top without reinserting keyed siblings', () => {
+  const render = (fav) => {
+    const agents = ['a', 'b', 'c'].map((key) => ({ key, title: key, fav: key === 'b' && fav }));
+    const html = renderToStaticMarkup(createElement(AgentsList, {
+      agents, sidebarOrder: 'bottomUp', openKeys: [],
+    }));
+    return [...html.matchAll(/data-agent-key="([^"]+)"[^>]*style="top:(\d+)/g)]
+      .map(([, key, top]) => [key, Number(top)]);
+  };
+
+  const before = render(false);
+  const after = render(true);
+  // Reordering DOM siblings restarts rowIn in WebView2, losing the top transition.
+  assert.deepEqual(after.map(([key]) => key), before.map(([key]) => key));
+  assert.deepEqual(Object.fromEntries(before), { a: 68, b: 34, c: 0 });
+  assert.deepEqual(Object.fromEntries(after), { a: 34, b: 68, c: 0 });
+});
+
 test('Issue #268: AgentsList renders empty state cleanly when agents array is empty', () => {
   let html = '';
   assert.doesNotThrow(() => {
