@@ -93,7 +93,10 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
   setNativeEngineForTests({platform,wsl:{checkEnvironment:async()=>{native.push('checkEnvironment');return {wsl_installed:false,ubuntu_installed:false};},...wsl}});
   t.after(async()=>{
     await new Promise(setImmediate);
-    try {for(const fn of cleanup.reverse())fn();for(const dm of managers)dm.disconnectAll();}
+    try {
+      for(const fn of cleanup.reverse())fn();for(const dm of managers)dm.disconnectAll();
+      await new Promise(setImmediate); // what unmounting starts, such as stopping a scan, still needs the window
+    }
     finally{resetNativeEngineForTests();restore();}
   });
   const local={id:'local',name:'Local QA',url:'ws://127.0.0.1:9900/ws',token:''};
