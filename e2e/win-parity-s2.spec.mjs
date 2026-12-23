@@ -94,6 +94,19 @@ const PROBES = String.raw`(() => {
     fits: (what) => { const el = find(what); return el ? { text: el.textContent.trim(), full: el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).display === 'inline', lines: new Set(lines(el).map((r) => Math.round(r.y / 6))).size } : null; },
     lines: (what) => { const el = find(what); return el ? lines(el) : []; },
     ink: (what) => { const el = find(what); if (!el) return null; const node = letters(el)[0]; return node ? rgba(getComputedStyle(node.parentElement).color).slice(0, 3) : null; },
+    /* the background and ink of a pressed element, up to the frame where holding it turns into a drag */
+    recordPress: (what) => {
+      const el = find(what), began = performance.now(), full = getComputedStyle(el).opacity; let last = null;
+      const tick = () => {
+        const s = getComputedStyle(el), ms = performance.now() - began;
+        if (s.opacity !== full || ms > 600) return;
+        if (el.matches(':active')) last = { fill: rgba(s.backgroundColor), ink: window.__s2.ink(what), box: rect(el.getBoundingClientRect()), ms };
+        requestAnimationFrame(tick);
+      };
+      window.__s2.pressed = () => last;
+      tick();
+    },
+    fill: (what) => rgba(getComputedStyle(find(what)).backgroundColor),
     opacity: (what) => { let o = 1; for (let e = find(what); e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; },
     /* the weakest text of each kind against what lies under it */
     textContrast: (kinds) => kinds.map((css) => {
@@ -278,7 +291,7 @@ const collapsed = (app) => app.call('stored', 'corral.collapsed');
 /* ——— controls ——— */
 
 /** Ground colour at rest, under the pointer, held down, and after sliding off while held. */
-async function states(app, what, { slides = true } = {}) {
+async function states(app, what, { slides = true, drags = false } = {}) {
   const sample = async () => { const box = await ask(app, 'box', what); if (!box) return null; const at = await look(app); return { c: ground(at, inset(box, Math.min(2, box.w / 6))), box, ink: await ask(app, 'ink', what), at }; };
   await away(app);
   const rest = await sample();
@@ -286,8 +299,21 @@ async function states(app, what, { slides = true } = {}) {
   const p = await app.point(what);
   await app.move(p); await sleep(230);
   const hover = await sample();
+  // Held for 180 ms, a tab becomes a drag and fades: too soon for a screenshot. Its colour is read frame by
+  // frame until then and laid over the painted resting colour, which must also give the painted hover colour.
+  const laid = (fill) => rest.c.map((v, i) => fill[i] * fill[3] + v * (1 - fill[3]));
+  if (drags) {
+    const fill = await ask(app, 'fill', what);
+    if (apart(laid(fill), hover.c) > 2) throw new Error('its colour cannot be worked out: hover is painted ' + toHex(hover.c) + ', worked out ' + toHex(laid(fill)));
+    await ask(app, 'recordPress', what);
+  }
   await app.mouse('mousePressed', p, 'left', 1); await sleep(230);
-  const press = await sample();
+  let press;
+  if (drags) {
+    const last = await app.eval('window.__s2.pressed()');
+    if (!last) throw new Error('the press was not seen');
+    press = { c: laid(last.fill), box: last.box, ink: last.ink };
+  } else press = await sample();
   let off = null;
   if (slides) { const v = await viewport(app); await app.glide({ x: v.w - 2, y: v.h - 2 }); await sleep(230); off = await sample(); }
   await app.release();
@@ -305,10 +331,14 @@ async function states(app, what, { slides = true } = {}) {
 }
 
 /** Points where the pointer is not what the contract says. */
-async function wrongPointers(app, region, wanted) {
+async function wrongPointers(app, region, wanted, { moving = false } = {}) {
   const points = [];
   for (let y = region.y + 5; y < region.y + region.h - 2; y += 16) for (let x = region.x + 5; x < region.x + region.w - 2; x += 16) points.push([Math.round(x), Math.round(y)]);
-  const bad = (await ask(app, 'pointer', points)).filter((p) => p.cursor !== wanted(p));
+  const read = [];
+  // Moving: really go to every point, for a layer that follows the pointer instead of catching it.
+  if (moving) for (const [x, y] of points) { await app.move({ x, y }); read.push(...await ask(app, 'pointer', [[x, y]])); }
+  else read.push(...await ask(app, 'pointer', points));
+  const bad = read.filter((p) => p.cursor !== wanted(p));
   const kinds = new Map();
   for (const b of bad) { const key = b.cursor + ' on ' + b.on; kinds.set(key, [...(kinds.get(key) ?? []), [b.x, b.y]]); }
   return [...kinds].map(([what, at]) => ({ what, points: at.length, first: at[0] }));
@@ -833,7 +863,9 @@ const cases = {
       a.onClose = (p) => a.broadcast('close_session_result', { req_id: p.req_id, ok: false, reason: 'unsupported_type' });
       await askClose(app, other); await app.click({ css: '.chr-dialog button', text: '关闭 Agent' });
       await until(() => app.call('has', '.toast'), 'the message'); await sleep(250);
-      return listed(await wrongPointers(app, inset(await ask(app, 'box', '.toast'), 2), arrows), 'wrong pointer', null);
+      const bad = await wrongPointers(app, inset(await ask(app, 'box', '.toast'), 2), arrows, { moving: true });
+      if (!(await app.call('has', '.toast'))) throw new Error('the message went away while the pointer was moving over it');
+      return listed(bad, 'wrong pointer', null);
     });
     await step('in the history panel text has a bar, its heading and buttons an arrow', async () => {
       serveHistory(a); await openHistory(app, other); await older(app, titleOf(PAGES[1]));
@@ -871,7 +903,7 @@ const cases = {
       await step(mode.name + ': session rows and tabs', async () => {
         await app.newTab(); await sleep(250);
         const idle = (await app.tabs()).find((t) => !t.active);
-        const got = await sweep([['tab', { tab: idle.id }, { slides: false }], ['selected tab', { css: '.tb-tab.is-active' }, { slides: false }], ['close button of a tab', { css: '.tb-tab.is-active .tb-tab-close' }], ['session', { row: a.uid(a.named('zeta-2')) }, { slides: false }], ['selected session', { css: '.agents-row.is-active' }, { slides: false }]]);
+        const got = await sweep([['tab', { tab: idle.id }, { slides: false, drags: true }], ['selected tab', { css: '.tb-tab.is-active' }, { slides: false, drags: true }], ['close button of a tab', { css: '.tb-tab.is-active .tb-tab-close' }], ['session', { row: a.uid(a.named('zeta-2')) }, { slides: false }], ['selected session', { css: '.agents-row.is-active' }, { slides: false }]]);
         const extra = (await app.tabs()).filter((t) => t.id !== idle.id);
         for (const t of extra) { await app.click({ tab: t.id }); await app.click({ css: '.tb-tab.is-active .tb-tab-close' }); }
         return judge(got);
