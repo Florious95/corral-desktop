@@ -58,8 +58,8 @@ case "${1:-}" in
     cd /tmp
     case "$2" in
       service) shift 2; exec node "$LAB/e2e/win-parity-s4-service.mjs" --root /root/parity "$@" ;;
-      # CORRAL_PRIVATE_NETNS declares what was checked just above.
-      upgrade) CORRAL_PRIVATE_NETNS=1 exec python3 "$LAB/verify-wsl-install.py" "$LAB/runtime" "$LAB/previous" "$LAB/wsl.rs" "$LAB/Cargo.toml" "$(cat "$LAB/previous-version")" ;;
+      # CORRAL_WSL_PRIVATE_NAMESPACE declares what was checked just above.
+      upgrade) CORRAL_WSL_PRIVATE_NAMESPACE=1 exec python3 "$LAB/verify-wsl-install.py" "$LAB/runtime" "$LAB/previous" "$LAB/wsl.rs" "$LAB/Cargo.toml" "$(cat "$LAB/previous-version")" ;;
     esac
     ;;
   *) echo 'usage: see the top of this file' >&2; exit 2 ;;
