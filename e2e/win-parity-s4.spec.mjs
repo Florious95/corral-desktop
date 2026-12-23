@@ -522,7 +522,7 @@ const cases = {
       } finally { gate.release(); gate.restore(); }
       await idle(app, 45000); await sleep(2000);
       await shot('compose-unconfirmed');
-      const got = { says: await ask(app, 'reads', '发送结果未确认'), draft: (await ask(app, 'draft')).text, sent: prompts(mark).length, seen: (await asked('offline words')).length };
+      const got = { says: await ask(app, 'reads', '连接或视图已改变；草稿与附件已保留，请核对后重试'), draft: (await ask(app, 'draft')).text, sent: prompts(mark).length, seen: (await asked('offline words')).length };
       return expect(got.says && got.draft === 'offline words' && got.sent === 1 && got.seen === 1, 'not said, or repeated', got);
     });
     receipt.unverified.push('compose: composing was scripted; Microsoft Pinyin with a real keyboard has to be looked at once by a person');
