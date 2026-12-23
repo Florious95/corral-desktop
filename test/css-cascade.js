@@ -185,6 +185,13 @@ function matchCompound(node, compound, pseudo) {
       spec = add(spec, [0, 1, 0]);
     } else if (t[0] === ':') {
       const [, name, arg] = t.match(/^:([\w-]+)(?:\(([\s\S]*)\))?$/);
+      if (name === 'has') {
+        const holds = (s) => (s.startsWith('>') ? node.children.some((c) => typeof c !== 'string' && matchSelector(c, s.slice(1).trim())) : node.children.some((c) => all(c, (n) => matchSelector(n, s)).length));
+        const found = splitTop(arg).filter(holds);
+        if (!found.length) return null;
+        spec = add(spec, splitTop(arg).map(specificityOf).sort(higher).pop());
+        continue;
+      }
       if (['is', 'where', 'not', 'matches'].includes(name)) {
         const found = splitTop(arg).map((s) => matchSelector(node, s));
         if (name === 'not') {
@@ -213,7 +220,7 @@ function matchCompound(node, compound, pseudo) {
 const specificityOf = (selector) => (selector.match(TOKEN) ?? []).reduce((s, t) => {
   if (t[0] === '#') return add(s, [1, 0, 0]);
   if (t.startsWith(':where')) return s;
-  if (/^:(is|not)\(/.test(t)) return add(s, splitTop(t.slice(t.indexOf('(') + 1, -1)).map(specificityOf).sort(higher).pop());
+  if (/^:(is|not|has)\(/.test(t)) return add(s, splitTop(t.slice(t.indexOf('(') + 1, -1)).map(specificityOf).sort(higher).pop());
   return add(s, /^[.[]|^:[^:]/.test(t) ? [0, 1, 0] : t === '*' ? [0, 0, 0] : [0, 0, 1]);
 }, [0, 0, 0]);
 

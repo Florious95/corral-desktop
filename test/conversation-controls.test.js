@@ -106,6 +106,8 @@ test('the model picker groups by provider, names the levels, and marks a choice 
   await u.respond(u.sent('set_model')[0], { data: {} });
   await u.respond(u.sent('get_available_thinking_levels').at(-1), { data: { levels: ['off'] } });
   assert.ok(text(picker()).includes('当前模型不支持调节思考强度'));
+  await u.respond(u.sent('get_state').at(-1), { data: { sessionId: 'session-a', model: { id: 'model-z', name: '末模型', provider: 'prov-z' }, thinkingLevel: 'off' } });
+  assert.match(chosen(), /末模型/, 'chosen once the session says so');
   await u.pressed('刷新');
   await u.respond(u.sent('get_available_thinking_levels').at(-1), { success: false, error: '读取被拒绝' });
   await u.respond(u.sent('get_available_models').at(-1), { data: MODELS });
@@ -121,12 +123,12 @@ test('typing a slash offers commands above the card; choosing one only fills the
   await u.type('/rev');
   assert.ok(u.says('/review') && !u.says('/zeta'));
   const e = await u.hit('Enter');
-  assert.deepEqual([u.composer().props.value, e.defaultPrevented, u.sent('prompt')], ['/review ', true, []]);
+  assert.deepEqual([u.shown(u.composer()), e.defaultPrevented, u.sent('prompt')], ['/review ', true, []]);
   assert.ok(!u.says('看改动'), 'a space ends the completion');
   await u.type('/'); await u.hit('ArrowDown'); await u.hit('Tab');
-  assert.match(u.composer().props.value, /^\/\S+ $/);
+  assert.match(u.shown(u.composer()), /^\/\S+ $/);
   await u.type('/rev'); await u.hit('Escape');
-  assert.deepEqual([u.says('看改动'), u.composer().props.value], [false, '/rev']);
+  assert.deepEqual([u.says('看改动'), u.shown(u.composer())], [false, '/rev']);
   await u.type('路径 /rev');
   assert.ok(!u.says('看改动'), 'only at the very start');
 });
@@ -146,8 +148,9 @@ test('templates are saved on this computer and inserted after the draft without 
   await u.pressed('保存');
   assert.ok(u.says('已保存'));
   assert.deepEqual(JSON.parse(u.f.mem.getItem('corral.conversation.prompts.v1')).map(({ title, text: body }) => [title, body]), [['复查', '请复查这次改动']]);
+  await u.type('已有草稿');
   await u.pressed('插入草稿');
   if (box()) { u.key('Escape'); await u.settle(); }
-  assert.match(u.composer().props.value, /^\/\s*请复查这次改动$/);
+  assert.match(u.shown(u.composer()), /^已有草稿\s*请复查这次改动$/);
   assert.deepEqual(u.sent('prompt'), []);
 });

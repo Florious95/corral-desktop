@@ -97,6 +97,14 @@ export function mount(Component,props={},refs=()=>{},beforeEffects=()=>{}) {
   }
   return {run,unmount(){for(const x of [...host.slots].reverse())x.cleanup?.();}};
 }
+/** The `type` elements in a tree, also inside a component that gets its children as a function: that one is drawn once. */
+export function drawn(tree,type) {
+  return elements(tree,x=>x.type===type||(typeof x.type==='function'&&typeof x.props.children==='function')).flatMap(x=>{
+    if(x.type===type)return [x];
+    const host=mount(x.type,x.props);
+    try{return drawn(host.run(),type);}finally{host.unmount();}
+  });
+}
 export function signals() {
   const m=new Map();
   const key=(name,options)=>`${options===true||options?.capture?'capture':'bubble'}:${name}`;

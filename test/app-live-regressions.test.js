@@ -5,7 +5,7 @@ import { getLeaves } from '../src/lib/workspaceLayout.js';
 import { fixture,leaf,tab,setup,box,agentMenu,pick } from './stage1-app-fixture.js';
 import { screen } from './live-tree.js';
 import { byClass,text } from './css-cascade.js';
-import { mount,signals,elements,event } from './stage1-v2-component-fixture.js';
+import { mount,signals,elements,drawn,event } from './stage1-v2-component-fixture.js';
 import { R,uid,rows,catalog,until } from './stage1-v2-wire-fixture.js';
 
 const A=uid('A'),B=uid('B');
@@ -74,7 +74,7 @@ test('a first session opened before the model lists it resizes its stream instea
   assert.ok(!f.side().spaces.length,'the model has not listed it yet');
   const host=Object.assign(box(0,0,400,300),signals(),{closest:()=>null,isConnected:true,exactGrid:true});
   const stage=mount(f.splitComponent,f.stage(),e=>{if(e.props['data-stage'])e.props.ref.current=f.stageEl;});
-  const paneProps=()=>elements(stage.run(f.stage()),e=>e.type===f.TerminalPane)[0].props;
+  const paneProps=()=>drawn(stage.run(f.stage()),f.TerminalPane)[0].props;
   const pane=mount(f.TerminalPane,paneProps(),e=>{if(e.type==='div')e.props.ref.current=host;});
   f.cleanup.push(()=>{pane.unmount();stage.unmount();});
   pane.run();

@@ -218,7 +218,7 @@ test('a fork starts before the chosen message and brings its text back as the dr
   await u.respond(u.sent('fork_session')[0], { data: { session_id: 'session-f', draft: '原来的\n请求' } });
   Object.assign(u.view, { view_id: 'view-2', source_epoch: 'src-2', session_id: 'session-f' });
   await u.windowReady();
-  assert.equal(u.composer().props.value, '原来的\n请求');
+  assert.equal(u.shown(u.composer()), '原来的\n请求');
   await u.pressed('完成');
 });
 test('while the session works, or when the host says busy, a new session needs a second yes', async (t) => {
@@ -252,13 +252,13 @@ test('an answer that is cancelled or names the same session never reads as done'
 test('renaming happens in the header, trims the name and waits for the host', async (t) => {
   const u = await open(t);
   await u.action('重命名会话');
-  const field = () => all(u.dom(), (n) => n.tag === 'input' && n.props.value !== undefined && /会话甲|新名字/.test(n.props.value))[0];
+  const field = () => all(u.dom(), (n) => n.tag === 'input' && /会话甲|新名字/.test(u.shown(n)))[0];
   assert.ok(field() && u.says('Enter 保存 · Escape 取消'));
   await u.type('   ', field());
-  const blank = all(u.dom(), (n) => n.tag === 'input' && n.props.value === '   ')[0];
+  const blank = all(u.dom(), (n) => n.tag === 'input' && u.shown(n) === '   ')[0];
   await u.hit('Enter', {}, blank);
   assert.deepEqual(u.sent('rename_session'), []);
-  await u.type('  新名字 ', all(u.dom(), (n) => n.tag === 'input' && n.props.value === '   ')[0]);
+  await u.type('  新名字 ', all(u.dom(), (n) => n.tag === 'input' && u.shown(n) === '   ')[0]);
   await u.hit('Enter', {}, field()); 
   assert.deepEqual(u.sent('rename_session').map((p) => p.command), [{ type: 'rename_session', name: '新名字' }]);
   assert.ok(field().props.disabled || field().props.readOnly, 'fixed while it waits');

@@ -89,7 +89,7 @@ test('at most the limit is shown: the oldest rows go, the live end stays, and ol
   assert.deepEqual([ids(t), t.truncated, t.hasOlder], [['2', '3', '4'], true, false]);
   const s = make({ limit: 3 });
   s.adoptInitial(page([item('8', 'k8'), item('9', 'k9')], older));
-  s.adoptOlder(page([item('5', 'k5'), item('6', 'k6'), item('7', 'k7')], older));
+  s.adoptOlder(page([item('5', 'k5'), item('6', 'k6'), item('7', 'k7')], { ...older, before_cursor: 'c0' }));
   assert.deepEqual([ids(s), s.truncated, s.hasOlder], [['7', '8', '9'], true, false], 'the newest part of the page that fits');
 });
 test('the limit is 1500 rows when none is given', () => {

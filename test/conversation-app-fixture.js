@@ -35,7 +35,7 @@ export async function chat(t, { caps = WINDOWED, conversation = true, name = '�
       ...commands,
     },
   });
-  const { f } = u;
+  const { f } = u, typed = new Map(); // text in fields without a ref or a controlled value
   Object.assign(u, {
     view: { view_id: 'view-1', source_epoch: 'src-1', snapshot_seq: 10, window_token: 'window-1', session_id: 'session-a', history_support: 'complete' },
     page, commit: 10,
@@ -73,16 +73,18 @@ export async function chat(t, { caps = WINDOWED, conversation = true, name = '�
       else u.fire(n, 'onClick');
       await u.settle();
     },
+    /** What a field shows: its own value, whether or not the component controls it. */
+    shown: (n) => n?.props.value ?? n?.props.ref?.current?.value ?? typed.get(accessibleName(n ?? u.dom())) ?? n?.props.defaultValue,
     fire(n, handler, over = {}) {
       assert.ok(n, `${handler} has a target`);
       let stopped = false, seen = 0;
       const e = event({ target: n.props?.ref?.current ?? n, nativeEvent: {}, isPropagationStopped: () => stopped, stopPropagation() { stopped = true; }, persist() {}, ...over });
-      for (const x of ancestors(n)) if (x.props?.[handler]) { e.currentTarget = x.props.ref?.current ?? x; x.props[handler](e); seen++; if (stopped) break; }
+      for (const x of ancestors(n)) if (x.props?.[handler]) { e.currentTarget = x.props.ref?.current ?? x; if (/^(input|textarea)$/.test(x.tag)) e.currentTarget.value = u.shown(x); x.props[handler](e); seen++; if (stopped) break; }
       f.run(); u.dom();
       return Object.assign(e, { seen });
     },
     composer: () => all(u.dom(), (n) => n.tag === 'textarea' && n.attrs.placeholder === PLACEHOLDER)[0],
-    async type(value, n = u.composer()) { assert.ok(n, 'the field is on screen'); const target = { value, selectionStart: value.length, selectionEnd: value.length }; u.fire(n, 'onChange', { target }); await u.settle(); },
+    async type(value, n = u.composer()) { assert.ok(n, 'the field is on screen'); const target = Object.assign(n.props.ref?.current ?? {}, { value, selectionStart: value.length, selectionEnd: value.length }); if (n.props.value === undefined) typed.set(accessibleName(n), value); u.fire(n, 'onChange', { target }); await u.settle(); },
     async hit(key, over = {}, n = u.composer()) { const e = u.fire(n, 'onKeyDown', { type: 'keydown', key, keyCode: key === 'Enter' ? 13 : 0, ...over, nativeEvent: { isComposing: false, keyCode: key === 'Enter' ? 13 : 0, ...over } }); await u.settle(); return e; },
     async pressed(label) { await u.pressNode(u.button(label), `the button ${label}`); await u.settle(); },
     /** Right click, 切换为 GUI 模式, and the host opens the window. */

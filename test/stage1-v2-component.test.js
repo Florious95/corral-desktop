@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as w from '../src/lib/workspaceLayout.js';
 import { HOLD_DELAY_MS } from '../src/lib/tabDrag.js';
-import { mount,signals,elements,event } from './stage1-v2-component-fixture.js';
+import { mount,signals,elements,drawn,event } from './stage1-v2-component-fixture.js';
 import { fixture,leaf,split,tab,setup,sleep,evt,box,fillRef,pickClose } from './stage1-app-fixture.js';
 import { MemoryWire,R,R2,S,CWD,OTHER,uid,rows,catalog,devices,storage,until } from './stage1-v2-wire-fixture.js';
 
@@ -209,13 +209,13 @@ async function geometryFixture(t,layout=setup([tab('one',split(leaf(A),leaf(B),.
   const updateSize=(host,props)=>{host.clientWidth=props.containerWidth;host.clientHeight=props.containerHeight;};
   const stage=mount(f.splitComponent,f.stage(),x=>{if(x.props['data-stage'])x.props.ref.current=f.stageEl;}, tree=>{
     // In a commit the viewport is laid out before layout effects signal the divider phase.
-    if(options.exactGrid)for(const node of elements(tree,x=>x.type===f.TerminalPane)){
+    if(options.exactGrid)for(const node of drawn(tree,f.TerminalPane)){
       const resident=terminals.get(node.props.agent.key);
       if(resident)updateSize(resident.host,node.props);
     }
   });
   let tree=stage.run();
-  const children=()=>elements(tree,x=>x.type===f.TerminalPane);
+  const children=()=>drawn(tree,f.TerminalPane);
   function projectTerminals(){
     const nodes=children(), live=new Set(nodes.map(node=>node.props.agent.key));
     for(const [key,{term}] of terminals)if(!live.has(key)){term.unmount();terminals.delete(key);}

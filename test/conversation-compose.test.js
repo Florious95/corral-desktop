@@ -233,7 +233,7 @@ test('Enter sends; Shift+Enter, a held key and an unfinished input method do not
   await u.hit('Enter');
   await u.update({ upserts: [item('b', 'k2', '同时到达')] });
   assert.ok(u.says('同时到达'), 'live content goes on');
-  assert.equal(u.composer().props.value ?? '你好', '你好', 'and leaves the text alone');
+  assert.equal(u.shown(u.composer()), '你好', 'and leaves the text alone');
   assert.deepEqual(u.sent('prompt'), []);
   u.fire(u.composer(), 'onCompositionEnd', { data: '你好' });
   const e = await u.hit('Enter');
