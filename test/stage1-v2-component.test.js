@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as w from '../src/lib/workspaceLayout.js';
 import { HOLD_DELAY_MS } from '../src/lib/tabDrag.js';
 import { mount,signals,elements,event } from './stage1-v2-component-fixture.js';
-import { fixture,leaf,split,tab,setup,sleep,evt,box,fillRef } from './stage1-app-fixture.js';
+import { fixture,leaf,split,tab,setup,sleep,evt,box,fillRef,pickClose } from './stage1-app-fixture.js';
 import { MemoryWire,R,R2,S,CWD,OTHER,uid,rows,catalog,devices,storage,until } from './stage1-v2-wire-fixture.js';
 
 const A=uid('A'),B=uid('B'),A2=uid('A',R2), AS=uid('A',S), BS=uid('B',S);
@@ -69,7 +69,7 @@ test('C1/C2 production confirm path: absence before matching typed result preser
   const f=await fixture(t,{layout:setup([tab('one',split(leaf(A),split(leaf(B),leaf(AS),.30),.32),B,true),tab('two',leaf(A))])});
   const a=f.auth('A',two()),b=f.auth('B',one(R));await f.catalogVisible(A);await f.catalogVisible(B);
   f.side().onAgentMenu(evt(210,150),A);
-  f.lookup(f.ContextMenu).items.find(item=>item.label==='关闭').onClick();
+  pickClose(f.lookup(f.ContextMenu).items).onClick();
   assert.equal(f.lookup(f.CloseAgentDialog).open,true);
   f.lookup(f.CloseAgentDialog).onConfirm();
   const close=a.of('close_session').at(-1);assert.equal(close?.ref,R);
@@ -86,12 +86,12 @@ test('C1/C2 production confirm path: absence before matching typed result preser
 
 test('H3 production App sidebar selection persists fallback after a real host directory disappears and returns', async t=>{
   const f=await fixture(t,{layout:setup([tab('one',leaf(A))])});
-  const a=f.auth('A',one(R));f.auth('B',one(R));
+  const a=f.auth('A',one(R)),b=f.auth('B',one(R));
   await f.catalogVisible(A);await f.catalogVisible(B);
-  f.side().onSelect(uid('A',CWD));
-  assert.equal(f.side().selected,uid('A',CWD));
-  a.delta({remove:[R]});
-  await until(()=>!f.side().spaces.some(x=>x.key===uid('A',CWD)),'A Space actually absent from UI projection');
+  f.side().onSelect(CWD);
+  assert.equal(f.side().selected,CWD);
+  a.delta({remove:[R]});b.delta({remove:[R]});
+  await until(()=>!f.side().spaces.some(x=>x.key===CWD),'the Space is actually absent from UI projection on every host');
   assert.equal(f.side().selected,'all','real selected Space must be reset, not only display a fallback');
   assert.equal(JSON.parse(f.mem.getItem('corral.selected')),'all');
   a.delta({add:rows([R])});await f.catalogVisible(A);
@@ -105,7 +105,7 @@ test('H2 production App: missing catalog leaf releases responder and never write
   await f.catalogVisible(A);await f.catalogVisible(B);
   assert.equal(f.terminal(A).focused,true);
   a.delta({remove:[R]});
-  await until(()=>!f.side().spaces.some(x=>x.key===uid('A',CWD)),'owner really missing despite still authenticated socket');
+  await until(()=>!f.side().spaces.some(x=>x.sessions.some(s=>s.uid===A)),'owner really missing despite still authenticated socket');
   const prior=[a.of('input').length,b.of('input').length];
   f.terminal(A).onText?.('must not send to missing A');
   assert.deepEqual([a.of('input').length,b.of('input').length],prior,'explicit input into absent leaf must not write, even on ready socket');
@@ -370,7 +370,7 @@ test('V2R 1a/H2: accepted removal invalidates A text before debounced React proj
 
 test('V2R 1a/K1: accepted removal invalidates the open create dialog anchor before model flush', async t=>{
   const f=await fixture(t,{layout:dualAB()}); const [a,b]=await pairAB(f);
-  f.side().onNewAgent(uid('A',CWD));
+  f.side().onNewAgent(f.side().spaces[0].key);
   const form=f.lookup(f.NewAgentDialog);
   assert.equal(form.open,true,'creation dialog really anchored on live A');
   a.delta({remove:[R]});
@@ -386,7 +386,7 @@ test('V2R 1b/H2: late positive ACK after A is absent cannot release a waiting ba
   const pending=pane.onEnter();
   assert.equal(a.of('input').length,1,'bare Enter is truly held by the ACK gate');
   a.delta({remove:[R]});
-  await until(()=>!f.side().spaces.some(x=>x.key===uid('A',CWD)),'App model has removed A while socket stays ready');
+  await until(()=>!f.side().spaces.some(x=>x.sessions.some(s=>s.uid===A)),'App model has removed A while socket stays ready');
   a.receive('input_ack',{req_id:sent.req_id,ok:true});
   await pending;
   assert.deepEqual(a.of('input'),[sent],'a matching ACK is not permission to send to the removed ref');
@@ -423,7 +423,7 @@ test('V2R 1c/H1/H2: deferred image conversion and queued text cannot cross A lin
 test('V2R 1d/H2: missing terminal rejects mouse-focus even when its host is still connected', async t=>{
   const f=await fixture(t,{layout:dualAB()}); const [a]=await pairAB(f);
   a.delta({remove:[R]});
-  await until(()=>!f.side().spaces.some(x=>x.key===uid('A',CWD)),'A missing from the accepted model');
+  await until(()=>!f.side().spaces.some(x=>x.sessions.some(s=>s.uid===A)),'A missing from the accepted model');
   const dead=f.terminal(A);
   assert.equal(dead.focused,false);
   const termHost=Object.assign(box(0,0,400,300),signals(),{closest:()=>null});
@@ -453,12 +453,12 @@ test('V2R 2a/H1: unchecking Local cancels each remaining WSL heal step after in-
 test('V2R 2b/H3: directory tracking cannot reselect a Space on mere catalog reappearance after reset', async t=>{
   const data=storage();data.setItem('directoryTracking','true');
   const f=await fixture(t,{layout:dualAB(),data});
-  const a=f.auth('A',one(R));f.auth('B',one(R));await f.catalogVisible(A);
-  assert.ok(f.manager().agent(B),'B is live even while tracking projects only A’s Space');
-  const key=uid('A',CWD);
+  const a=f.auth('A',one(R)),b=f.auth('B',one(R));await f.catalogVisible(A);
+  assert.ok(f.manager().agent(B),'B is live in the same directory');
+  const key=CWD;
   f.side().onSelect(key);assert.equal(f.side().selected,key);
   const activeId=f.bar().activeTabId;
-  a.delta({remove:[R]});
+  a.delta({remove:[R]});b.delta({remove:[R]});
   await until(()=>f.side().selected==='all','vanished selected Space resets to All');
   assert.equal(JSON.parse(data.getItem('corral.selected')),'all');
   a.delta({add:rows([R])});
@@ -733,8 +733,8 @@ test('V2R3 4/H2/W3/G2: accepted removal fences stale focus, menu add and strip r
 
 test('V2R3 5/K1: accepted same-ref directory move invalidates the originally selected New Agent Space',async t=>{
   const f=await fixture(t,{layout:dualAB()});const [a,b]=await pairAB(f);
-  f.side().onSelect(uid('A',CWD));
-  f.side().onNewAgent(uid('A',CWD));
+  f.side().onSelect(f.side().spaces[0].key);
+  f.side().onNewAgent(f.side().spaces[0].key);
   const form=f.lookup(f.NewAgentDialog);assert.equal(form.open,true);
   const epoch=f.manager().liveEpoch(A);assert.notEqual(epoch,null);
   const before=a.of('list').length;

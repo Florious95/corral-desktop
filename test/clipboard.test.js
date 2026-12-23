@@ -4,6 +4,9 @@ import {
   isCmdV, isCtrlV, readCtrlV, readClipboardImage, readClipboardFiles,
   formatClipboardFiles, textFromPasteEvent,
 } from '../src/term/clipboard.js';
+import { override } from './stage1-v2-component-fixture.js';
+import { R, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
+import { desktop, settle } from './stage3-fixture.js';
 
 test('clipboard shortcuts keep Cmd+V and Ctrl+V distinct', () => {
   assert.equal(isCmdV({ type: 'keydown', key: 'v', metaKey: true, ctrlKey: false, altKey: false }), true);
@@ -83,4 +86,27 @@ test('Finder file paths use POSIX quoting only when needed', () => {
   assert.equal(formatClipboardFiles(["/Users/me/o'k.txt", '/Users/me/$draft`1`']), "'/Users/me/o'\"'\"'k.txt' '/Users/me/$draft`1`'");
   assert.throws(() => formatClipboardFiles(['/Users/me/bad\nname']), /无法安全粘贴/);
   assert.throws(() => formatClipboardFiles(['relative.txt']), /无法安全粘贴/);
+});
+
+/* Forced paste in the production App: files before text (shared:input/files, win:diff/host/clipboard). */
+const NOTHING = '剪贴板中没有文本';
+async function paste(t, files, clipboardText) {
+  let read = 0;
+  const { f } = await desktop(t, { commands: { read_clipboard_files: files } });
+  const wire = f.auth('A', [catalog(rows([R]))]);
+  await f.catalogVisible(uid('A'));
+  t.after(override({ navigator: { clipboard: { readText: async () => { read++; return clipboardText; } } } }));
+  await f.terminal(uid('A')).onForceTextPaste();
+  await settle(); f.run();
+  return { sent: wire.of('input').map((m) => m.text), read: () => read, notice: f.lookup(f.Toast).message };
+}
+test('copied files win over text and arrive as quoted paths in order, without Enter', async (t) => {
+  const p = await paste(t, () => ['C:\\a b.txt', 'D:\\c.txt'], 'text');
+  assert.deepEqual([p.sent, p.read()], [["'/mnt/c/a b.txt' /mnt/d/c.txt"], 0]);
+});
+test('no files, or files that cannot be read, fall back to the text; no text says so', async (t) => {
+  for (const [what, files] of [['no files', () => null], ['failure', () => { throw 'clipboard_unavailable'; }]]) {
+    await t.test(what, async (t) => assert.deepEqual((await paste(t, files, 'plain')).sent, ['plain']));
+    await t.test(`${what}, no text`, async (t) => { const p = await paste(t, files, ''); assert.deepEqual([p.sent, p.notice], [[], NOTHING]); });
+  }
 });

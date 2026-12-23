@@ -291,3 +291,55 @@ test('secureStore.set rejects with fail-closed Error when devices payload is not
   resetNativeEngineForTests();
 });
 
+/* Stage 3 commands: win:diff/host/routing, win:diff/device/{pairing-image,nearby-scan,host-proof}. */
+const target = { host: '192.168.7.20', port: 9900, secure: false, timeoutMs: 2500 };
+/** Runs `use` in a desktop shell whose commands are answered here; returns what was invoked. */
+async function inShell(answers, use) {
+  resetNativeEngineForTests();
+  const calls = [];
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  globalThis.window = { __TAURI_INTERNALS__: { transformCallback: () => 1, unregisterCallback() {}, invoke: async (cmd, args) => { calls.push([cmd, args]); return answers[cmd]?.(args) ?? null; } } };
+  try { await use(calls); } finally { if (had) Object.defineProperty(globalThis, 'window', had); else delete globalThis.window; }
+  return calls;
+}
+const bytesOf = (body) => { assert.ok(body instanceof Uint8Array || body instanceof ArrayBuffer, 'a raw body, not a JSON list'); return [...new Uint8Array(body)]; };
+
+test('outside the desktop shell every new entry is refused as unsupported_platform', async () => {
+  resetNativeEngineForTests();
+  for (const [name, call] of Object.entries({
+    decode: () => nativeCapabilities.pairingImage.decode(new Uint8Array([1])),
+    save: () => nativeCapabilities.pairingImage.save(new Uint8Array([1])),
+    nearby: () => nativeCapabilities.nearby.start(() => {}),
+    whoami: () => nativeCapabilities.hostIdentity.whoami(target),
+    identify: () => nativeCapabilities.hostIdentity.identify({ ...target, body: '{}' }),
+  })) {
+    await assert.rejects(async () => call(), (e) => { assert.match(`${e?.code} ${e?.message ?? e}`, /unsupported_platform/, name); return true; }, name);
+  }
+});
+test('pairing pictures travel as raw bytes and the answers come back unchanged', async () => {
+  const calls = await inShell({ decode_pairing_qr: () => ['one', 'two'], save_pairing_qr: () => true }, async () => {
+    assert.deepEqual(await nativeCapabilities.pairingImage.decode(new Uint8Array([1, 2, 255])), ['one', 'two']);
+    assert.equal(await nativeCapabilities.pairingImage.save(new Uint8Array([9, 8])), true);
+  });
+  assert.deepEqual(calls.map(([cmd, body]) => [cmd, bytesOf(body)]), [['decode_pairing_qr', [1, 2, 255]], ['save_pairing_qr', [9, 8]]]);
+  await inShell({ decode_pairing_qr: () => [], save_pairing_qr: () => false }, async () => {
+    assert.deepEqual([await nativeCapabilities.pairingImage.decode(new Uint8Array([1])), await nativeCapabilities.pairingImage.save(new Uint8Array([1]))], [[], false]);
+  });
+});
+test('a nearby scan reports each find and is stopped by its own number', async () => {
+  const seen = [], find = { host: '192.168.7.20', port: 9900, advertisedHostId: null, source: 'lan' };
+  const calls = await inShell({ start_nearby_scan: ({ onSighting }) => { onSighting.onmessage(find); return 7; } }, async () => {
+    const stop = await nativeCapabilities.nearby.start((s) => seen.push(s));
+    assert.deepEqual(seen, [find]);
+    await stop();
+  });
+  assert.deepEqual(calls.map(([cmd]) => cmd), ['start_nearby_scan', 'stop_nearby_scan']);
+  assert.deepEqual([Object.keys(calls[0][1]), calls[1][1]], [['onSighting'], { scanId: 7 }]);
+});
+test('identity requests pass exactly the agreed arguments and return the status and text as they are', async () => {
+  const calls = await inShell({ host_whoami: () => ({ status: 302, body: '' }), host_identify: () => ({ status: 200, body: '{"v":1}' }) }, async () => {
+    assert.deepEqual(await nativeCapabilities.hostIdentity.whoami(target), { status: 302, body: '' });
+    assert.deepEqual(await nativeCapabilities.hostIdentity.identify({ ...target, body: '{"v":1}' }), { status: 200, body: '{"v":1}' });
+  });
+  assert.deepEqual(calls, [['host_whoami', target], ['host_identify', { ...target, body: '{"v":1}' }]]);
+});

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fixture, leaf, tab, setup, space, evt, agentMenu, pick } from './stage1-app-fixture.js';
+import { fixture, leaf, tab, setup, evt, agentMenu, pickClose } from './stage1-app-fixture.js';
 import { R, S, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 import { live, screen, inApp } from './live-tree.js';
 import {
@@ -37,9 +37,9 @@ const CONTROLS = [
   ['size step', settings, named('增大字号')],
   ['settings close', settings, named('关闭设置')],
   ['settings done', settings, named('完成')],
-  ['dialog cancel', (f) => f.side().onNewAgent(space('A')), named('取消')],
-  ['launcher tile', (f) => f.side().onNewAgent(space('A')), first('nad-tile', (n) => n.attrs['aria-pressed'] !== 'true')],
-  ['dialog danger', (f) => pick(agentMenu(f, A), '关闭').onClick(), first('cad-danger')],
+  ['dialog cancel', (f) => f.side().onNewAgent(f.side().spaces[0].key), named('取消')],
+  ['launcher tile', (f) => f.side().onNewAgent(f.side().spaces[0].key), first('nad-tile', (n) => n.attrs['aria-pressed'] !== 'true')],
+  ['dialog danger', (f) => pickClose(agentMenu(f, A)).onClick(), first('cad-danger')],
   ['directory row', none, first('spaces-row', (n) => !has(n, 'is-selected'))],
   ['session row', none, first('agents-row', (n) => !has(n, 'is-active'))],
   ['group head', none, first('sidebar-group-btn')],
@@ -252,7 +252,7 @@ function shape(node, env) {
 }
 const interactive = (n) => n.tag === 'button' || ['checkbox', 'radio', 'switch', 'tab', 'menuitem'].includes(n.attrs.role) || n.attrs.type === 'range'
   || ['agents-row', 'spaces-row', 'dp-row'].some((c) => has(n, c));
-for (const [what, open] of [['main window', none], ['settings', settings], ['new agent', (f) => f.side().onNewAgent(space('A'))], ['devices', devices], ['menu', (f) => agentMenu(f, A)], ['add device', (f) => { devices(f); f.lookup(f.DevicesPopover).onAddDevice(); }]]) {
+for (const [what, open] of [['main window', none], ['settings', settings], ['new agent', (f) => f.side().onNewAgent(f.side().spaces[0].key)], ['devices', devices], ['menu', (f) => agentMenu(f, A)], ['add device', (f) => { devices(f); f.lookup(f.DevicesPopover).onAddDevice(); }]]) {
   test(`${what}: buttons, rows, tabs, sliders and everything inside them show the plain arrow`, async (t) => {
     const f = await app(t);
     open(f);

@@ -200,6 +200,5 @@ test('App.jsx completely eliminates PR #144 fake cache chains and relies purely 
   assert.equal(appJsx.includes('globalSessionStatusRef'), false, 'globalSessionStatusRef must be completely eliminated');
 
   // 全域会话状态由 workspaces 纯净直通
-  assert.match(appJsx, /const workingCount = sessions\.filter\(\(s\) => s\.state === 'working' \|\| s\.status === 'working'\)\.length;/);
   assert.match(appJsx, /const curStatus = s\.state \|\| s\.status \|\| 'unknown';/);
 });

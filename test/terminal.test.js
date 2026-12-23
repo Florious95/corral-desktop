@@ -32,7 +32,8 @@ class FakeTerminal {
     this.dataHandlers = [];
     this.binaryHandlers = [];
     this.keyHandler = null;
-    this.buffer = { active: { viewportY: 0, getLine: () => null } };
+    this.buffer = { active: { type: 'normal', viewportY: 0, getLine: () => null } };
+    this.modes = { mouseTrackingMode: 'none' };
     this.textarea = { style: {} };
     this.composition = { style: {} };
     this.element = {
@@ -79,7 +80,7 @@ function makeView(overrides = {}) {
     onHistoryBoundary: () => { calls.history += 1 },
     ...overrides,
   });
-  return { view, container, calls, wheel: (deltaY) => wheelHandlers.forEach((fn) => fn({ deltaY })) };
+  return { view, container, calls, wheelHandlers };
 }
 
 test('the fallback grid uses the 1.19 row height on both platforms', () => {
@@ -195,16 +196,34 @@ test('滚到顶触发拉历史；停在顶部不重复触发', () => {
   view.dispose();
 });
 
-test('顶部上滚滚轮触发拉历史（scrollback=0 时 onScroll 永不触发）', () => {
-  const { view, calls, wheel } = makeView();
+test('顶部上滚滚轮触发拉历史（scrollback=0 时 onScroll 永不触发）', async () => {
+  const { view, calls, wheelHandlers } = makeView();
   view.open();
-  wheel(50);                                    // 向下滚：不管
-  assert.equal(calls.history, 0);
-  wheel(-50);
-  assert.equal(calls.history, 1);
-  wheel(-50);                                   // 400ms 节流内
-  assert.equal(calls.history, 1);
-  view.term.buffer.active.viewportY = 3;        // 还能本地往上滚就先滚本地
+  assert.equal(wheelHandlers.length, 0, '终端内不另设滚轮监听，否则一次滚动算两次');
+  assert.deepEqual([view.handleHistoryWheel(50), view.handleHistoryWheel(0), calls.history], [false, false, 0]); // 向下滚：不管
+  assert.deepEqual([view.handleHistoryWheel(-50), calls.history], [true, 1]);
+  assert.deepEqual([view.handleHistoryWheel(-50), calls.history], [false, 1]); // 400ms 节流内
+  await sleep(420);
+  assert.deepEqual([view.handleHistoryWheel(-50), calls.history], [true, 2]);
+  view.dispose();
+});
+
+test('还能本地上滚、备用屏或程序接管鼠标时，上滚滚轮不拉历史，也不占用节流', () => {
+  const { view, calls } = makeView();
+  view.open();
+  const { term } = view;
+  term.buffer.active.viewportY = 3;
+  assert.equal(view.handleHistoryWheel(-50), false);
+  term.buffer.active.viewportY = 0;
+  term.buffer.active.type = 'alternate';
+  assert.equal(view.handleHistoryWheel(-50), false);
+  term.buffer.active.type = 'normal';
+  for (const mode of ['x10', 'vt200', 'drag', 'any']) {
+    term.modes.mouseTrackingMode = mode;
+    assert.equal(view.handleHistoryWheel(-50), false, mode);
+  }
+  term.modes.mouseTrackingMode = 'none';
+  assert.deepEqual([calls.history, view.handleHistoryWheel(-50), calls.history], [0, true, 1]);
   view.dispose();
 });
 

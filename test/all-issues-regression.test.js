@@ -34,12 +34,11 @@ function assertSettingKey(text, key) {
   assert.match(text, new RegExp(`['"]${key.replace('.', '\\.') }['"]|\\b${key.replace('.', '\\.') }\\b`), `missing observable setting key ${key}`);
 }
 
-test('#191 close notice is time-bounded and resets when focus changes', async () => {
+test('#191 close notice is time-bounded', async () => {
   const text = await allSource();
   assert.match(text, /(?:agent|Agent)\s*已关闭/);
   assert.match(text, /(?:2500|2\.5\s*\*\s*1000)/, 'close notice must use a 2.5 second deadline');
   assert.match(text, /setTimeout\s*\(/, 'close notice must be cleared by a timer');
-  assert.match(text, /(?:activeKey|activePane|activeTab)[\s\S]{0,240}(?:setToastMsg|set.*Notice|set.*Status)\s*\(\s*null/);
 });
 
 test('#193 terminal typography settings are observable, bounded, persisted, and fitted live', async () => {

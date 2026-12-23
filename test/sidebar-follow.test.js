@@ -66,7 +66,7 @@ test('refresh, rename and leaving then returning in the same directory never pul
   assert.equal(f.side().selected,THERE);
 });
 test('a selected directory that vanishes falls back to all and is not selected again when it returns',async t=>{
-  const {f,a}=await start(t);
+  const {f,a}=await start(t);f.auth('B',[]);f.run(); // every checked host has said what it has
   assert.equal(f.side().selected,HERE,'following is really on');
   a.delta({remove:[R]});await until(()=>f.side().selected==='all','fallback');
   assert.equal(JSON.parse(f.mem.getItem('corral.selected')),'all');

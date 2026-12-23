@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture,leaf,tab,setup,sleep,evt,agentMenu,space } from './stage1-app-fixture.js';
+import { fixture,leaf,tab,setup,sleep,evt,agentMenu } from './stage1-app-fixture.js';
 import { R,uid,rows,catalog,storage } from './stage1-v2-wire-fixture.js';
 import { elements } from './stage1-v2-component-fixture.js';
 
@@ -133,7 +133,7 @@ test('an inactive window neither floats the sidebar nor keeps it',async t=>{
 });
 for(const [what,open,close] of [
   ['a menu',f=>agentMenu(f,A),f=>f.lookup(f.ContextMenu).onClose()],
-  ['a dialog',f=>f.side().onNewAgent(space('A')),f=>f.lookup(f.NewAgentDialog).onCancel()],
+  ['a dialog',f=>f.side().onNewAgent(f.side().spaces[0].key),f=>f.lookup(f.NewAgentDialog).onCancel()],
 ]) {
   test(`${what} blocks floating, and holds a sidebar that already floats until it closes`,async t=>{
     const f=await start(t);

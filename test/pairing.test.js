@@ -77,6 +77,27 @@ test('DeviceManager exposes pairing material only through explicit QR handoff', 
   assert.ok(dm.devices.every((device) => !Object.hasOwn(device, 'token')));
 });
 
+test('a paired remote host hands out its host id, name, port and every route in dial order', () => {
+  const [lan, tailscale] = ['ws://192.168.7.20:9911/ws', 'ws://100.90.1.2:9911/ws'];
+  const dm = new DeviceManager({
+    storage: storage(),
+    autoLocal: false,
+    seedDevices: [{ id: 'remote', name: 'Windows 5090 · 工作站', url: lan, token: 'pair-token', hostId: 'QAHOSTAAAAAAAAAAAAAAAAAAAA', routes: [tailscale] }],
+  });
+  const payload = dm.createPairingPayload();
+  assert.deepEqual(payload, {
+    v: 1,
+    url: tailscale,
+    token: 'pair-token',
+    ts_authkey: '',
+    candidates: [tailscale, lan],
+    host_id: 'QAHOSTAAAAAAAAAAAAAAAAAAAA',
+    port: 9911,
+    name: 'Windows 5090 · 工作站',
+  });
+  assert.deepEqual(parsePairingPayload(serializePairingPayload(payload)), payload, 'what the picture carries can be read back');
+});
+
 test('local zero-config pairing asks for a token, then persists it for QR handoff', () => {
   const dm = new DeviceManager({ storage: storage(), autoLocal: true });
   assert.equal(dm.createPairingPayload(), null);

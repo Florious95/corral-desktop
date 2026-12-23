@@ -86,15 +86,14 @@ test('a stale menu applies the state it promised and never flips it back',async 
   toggle(f,c,'取消固定');unpin.onClick();f.run();
   assert.deepEqual(saved(f),[]);
 });
-test('the same path on two hosts stays two rows that pin and unpin together',async t=>{
+test('the same path on two hosts is one row with one pin',async t=>{
   const {f}=await start(t);
   f.auth('B',[catalog(rows([R],'/w/c'),'/w/c')]);await f.catalogVisible(uid('B'));
-  const both=[space('A','/w/c'),space('B','/w/c')];
-  toggle(f,both[0],'固定');
-  assert.deepEqual(order(f).slice(2,4),both);
-  assert.deepEqual(both.map(key=>pinIcons(f,key)),[1,1]);
-  toggle(f,both[1],'取消固定');
-  assert.deepEqual(both.map(key=>pinIcons(f,key)),[0,0]);
+  toggle(f,'/w/c','固定');
+  assert.deepEqual(order(f),['all','fav','/w/c','/w/A','/w/b']);
+  assert.equal(pinIcons(f,'/w/c'),1);
+  toggle(f,'/w/c','取消固定');
+  assert.equal(pinIcons(f,'/w/c'),0);
   assert.deepEqual(saved(f),[]);
 });
 test('a drive path is pinned under its mounted path',async t=>{

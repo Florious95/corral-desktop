@@ -35,7 +35,7 @@ test('P0 regression: clicking preview stage pane does NOT contaminate Tab 1 acti
         : (leaves[0] || tab.activeUid || tab.uid);
       const agent = effectiveActiveUid ? agentsByUid.get(effectiveActiveUid) : agentsByUid.get(tab.uid);
       const activeTitle = agent ? agent.title : (effectiveActiveUid || tab.uid);
-      return tab.name || (leaves.length > 1 ? `${activeTitle} (${leaves.length})` : activeTitle);
+      return tab.name || activeTitle;
     });
   }
 

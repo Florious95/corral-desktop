@@ -22,13 +22,13 @@ const shares=(node,share=1)=>node.kind==='leaf'?[share]:[...shares(node.first,sh
 test('the first menu item adds the session to the right of the focused pane and leaves its other tab alone',async t=>{
   const {f,a,b}=await start(t,[tab('one',split(leaf(A),leaf(AS)),A),tab('two',leaf(B))]);
   const items=agentMenu(f,B);
-  assert.deepEqual(labels(items),[ADD,'收藏','关闭']);
+  assert.deepEqual(labels(items),[ADD,'收藏','关闭 agent-cli']);
   pick(items,ADD).onClick();
   assert.deepEqual(f.paneIds(),[['tab-one',[A,B,AS]],['tab-two',[B]]]);
   assert.equal(f.stage().activeUid,B);
   for(const share of shares(f.dataOf().tabs[0].root))assert.ok(Math.abs(share-1/3)<1e-9,'three equal columns');
   assert.deepEqual([...a.of('close_session'),...b.of('close_session')],[]);
-  assert.deepEqual(labels(agentMenu(f,B)),['收藏','关闭'],'not offered again');
+  assert.deepEqual(labels(agentMenu(f,B)),['收藏','关闭 agent-cli'],'not offered again');
 });
 test('the saved focus decides the place, not a preview, and the preview is cleared',async t=>{
   const {f}=await start(t,[tab('one',split(leaf(A),leaf(AS)),A)]);

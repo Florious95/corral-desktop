@@ -44,6 +44,7 @@ test('agent lifecycle UI is capability-driven and uses typed request state', () 
   assert.match(closeDialog, /onConfirm/);
   assert.doesNotMatch(closeDialog, /window\.confirm|globalThis\.confirm/);
   assert.match(app, /key: 'close'/);
+  assert.match(app, /关闭 agent-cli/);
   assert.doesNotMatch(app, /onCloseAgent/);
   assert.doesNotMatch(agents, /XIcon|agents-row-close|onClose/);
   assert.doesNotMatch(spaces, /XIcon|close Agent/i);
