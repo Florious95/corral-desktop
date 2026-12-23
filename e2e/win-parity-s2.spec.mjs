@@ -110,7 +110,8 @@ const PROBES = String.raw`(() => {
       let cursor = s.cursor;
       if (cursor === 'auto') cursor = field ? 'text' : el.closest('a[href]') ? 'pointer'
         : s.userSelect !== 'none' && lines(el).some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) ? 'text' : 'default';
-      return { x, y, cursor, on: (el.className?.baseVal ?? el.className ?? '').toString().slice(0, 60) || el.tagName, field, link: !!el.closest('a[href]') };
+      const named = (el.closest('svg') && el.closest('button')) || el;
+      return { x, y, cursor, on: (named.className?.baseVal ?? named.className ?? '').toString().slice(0, 60) || el.tagName, field, link: !!el.closest('a[href]') };
     }),
     focus: () => { const el = document.activeElement; return { ring: !!el && el !== document.body && el.matches(':focus-visible'), role: el?.getAttribute('role'), cls: String(el?.className ?? ''), id: el?.id ?? '', text: el?.textContent.trim().slice(0, 40), inRow: el?.classList.contains('dp-row') ?? false }; },
     screen: (uid) => { const pane = find({ pane: uid }); return pane ? [...pane.querySelectorAll('.xterm-rows > div')].map((d) => d.textContent.replace(/\u00a0/g, ' ').trimEnd()) : null; },
@@ -242,8 +243,9 @@ async function measureSheet(app, uid) {
   for (let x = origin.x; x < origin.x + 400 * p.scale; x += 1) if (apart(p.at(x, origin.y + 3), GREEN) <= 12) green.push(x);
   const cell = green.length / 10, start = green[0] - 5 * cell;
   const paper = p.at(Math.round(start + 2.5 * cell), rows[1].y + 2);
+  // Full ink is the solid block, not a letter: thin fonts never reach the text colour.
   let strongest = 1;
-  for (let x = Math.round(start + 3 * cell); x < start + 4 * cell; x += 1) for (let y = rows[1].y; y < rows[1].y + rows[1].n; y += 1) strongest = Math.max(strongest, apart(p.at(x, y), paper));
+  for (let x = Math.round(start + 7 * cell); x < start + 8 * cell; x += 1) for (let y = rows[11].y; y < rows[11].y + rows[11].n; y += 1) strongest = Math.max(strongest, apart(p.at(x, y), paper));
   const ink = (x, y) => Math.min(1, apart(p.at(x, y), paper) / strongest);
   /** Ink of some cells, looking half a row above and below as well, or `beyond` pixels. */
   const mark = (row, col, cells, beyond) => {
@@ -616,7 +618,7 @@ const cases = {
     const read = async () => ({ preview: (await drawnWith(app, "document.querySelector('.settings-preview-sample > span') ?? document.querySelector('.settings-preview-sample')"))[0]?.family ?? null, panel: await ask(app, 'read', '.settings-dialog'), stack: await app.call('stored', 'terminal.fontFamily') });
     const seen = {};
     await step('each preset can be chosen, and the preview and the terminal are drawn with the same font', async () => {
-      await firstPane(app); await show(app, uid); await openSettings(app);
+      await firstPane(app); await show(app, uid); a.repaint(a.named('zeta-1').ref); await sleep(400); await openSettings(app);
       for (const preset of PRESETS) {
         await pick(app, preset); await sleep(400);
         const r = await read();
@@ -643,7 +645,9 @@ const cases = {
       const got = {};
       for (const preset of ['Consolas', 'Courier New', 'JetBrains Mono']) { await pick(app, preset); await sleep(400); got[preset] = { chinese: (await drawnWith(app, chinese))[0] ?? null }; }
       await closeSettings(app);
-      const families = new Set(Object.values(got).map((v) => v.chinese?.family));
+      const unread = Object.keys(got).filter((k) => !got[k].chinese?.family);
+      if (unread.length) throw Object.assign(new Error('read no Chinese text in the terminal with ' + unread.join(', ')), { measured: got });
+      const families = new Set(Object.values(got).map((v) => v.chinese.family));
       if (!existsSync('C:\\Windows\\Fonts\\msyh.ttc')) { receipt.unverified.push('Microsoft YaHei is not on this computer; Chinese was drawn with ' + [...families].join(', ')); return expect(families.size === 1, 'the Chinese font follows the text font', got); }
       return expect(families.size === 1 && /YaHei|雅黑/.test([...families][0]), 'another Chinese font', got);
     });
