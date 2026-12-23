@@ -198,7 +198,7 @@ async function splitWith(app, uid) {
   await until(async () => (await app.paneUids()).includes(uid), uid + ' to get a pane');
 }
 async function newAgent(app, space) { await app.rightClick({ space }); await app.choose('新建 Agent'); await until(() => app.call('has', '#new-agent-name'), 'the new agent dialog'); await sleep(350); }
-async function askClose(app, uid) { await app.rightClick({ row: uid }); await app.choose('关闭'); await until(async () => (await app.call('dialog')).includes('关闭 Agent'), 'the close confirmation'); await sleep(350); }
+async function askClose(app, uid) { await app.rightClick({ row: uid }); await app.choose('关闭 agent-cli'); await until(async () => (await app.call('dialog')).includes('关闭 Agent'), 'the close confirmation'); await sleep(350); }
 async function openDevices(app) { await app.click({ css: '.sidebar-devices' }); await until(() => app.call('has', '.dp'), 'the device card'); await sleep(350); }
 async function closeDevices(app) { await app.press({ x: 900, y: 300 }); await until(async () => !(await app.call('has', '.dp')), 'the device card to close'); }
 const cancel = async (app) => { await app.click({ css: '.chr-dialog button', text: '取消' }); await sleep(250); };
