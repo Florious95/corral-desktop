@@ -76,7 +76,7 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
   let lastRaf=0;
   const stageEl=Object.assign(box(0,60,width,500),signals());
   const strip=Object.assign(box(0,0,720,48),{querySelectorAll:()=>[]});
-  const doc=Object.assign(signals(),{documentElement:{...signals(),setAttribute(){},getAttribute(){return null;},style:{}},activeElement:null,hasFocus:()=>true,elementFromPoint:()=>null,querySelector:s=>s==='.tb-tabbar'?strip:null});
+  const doc=Object.assign(signals(),{documentElement:{...signals(),classList:{add(){},remove(){},toggle(){},contains:()=>false},setAttribute(){},getAttribute(){return null;},style:{}},activeElement:null,hasFocus:()=>true,elementFromPoint:()=>null,querySelector:s=>s==='.tb-tabbar'?strip:null});
   const WebSocket=class extends MemoryWire {constructor(url){super(url);sockets.push(this);}};
   const ResizeObserver=class{
     constructor(cb){this.cb=cb;this.owned=new Set();}

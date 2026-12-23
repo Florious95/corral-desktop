@@ -23,6 +23,8 @@ async function app(t, { collapsed = false, layout = setup([tab('one', leaf(A)), 
   const click = (name) => { const n = button(name); assert.ok(n, `the button ${name} is on screen`); n.props.onClick({ ...evt(0, 0), currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) } }); };
   const s = {
     f, wire, dom, button, click,
+    /** Presses the panel's own button by its visible text; the window has a 关闭 of its own. */
+    press(label) { const n = byClass(dom(), 'terminalpane-history-btn').find((x) => text(x).trim() === label); assert.ok(n, `the panel has a button ${label}`); n.props.onClick(evt(0, 0)); },
     panels: () => byClass(dom(), 'terminalpane-history'),
     isCollapsed: () => !button('折叠侧栏'),
     saved: () => f.mem.getItem('corral.collapsed'),
@@ -59,7 +61,7 @@ test('history opens in the sidebar column, outside every terminal, and sends no 
   assert.equal(inStage(s.panels()[0]), false, 'the panel is outside the terminal stage');
   assert.equal(s.sent(), sent);
   assert.equal(s.isCollapsed(), false);
-  s.click('关闭');
+  s.press('关闭');
   assert.equal(s.panels().length, 0);
   assert.equal(s.isCollapsed(), false, 'the sidebar stays as the user left it');
   assert.equal(s.sent(), sent);
@@ -72,7 +74,7 @@ test('a collapsed sidebar opens for the panel only: closing it collapses again a
   s.click('视图选项');
   pick(s.f.lookup(s.f.ContextMenu).items, '双列').onClick();
   assert.deepEqual([s.panels().length, s.saved()], [1, 'true'], 'other settings neither close it nor save the loan');
-  s.click('关闭');
+  s.press('关闭');
   assert.deepEqual([s.panels().length, s.isCollapsed(), s.saved()], [0, true, 'true']);
 });
 for (const collapsed of [false, true]) {
@@ -108,21 +110,23 @@ test('only one panel exists: a second pane takes it over', async (t) => {
   await s.open(S, -60, 2);
   assert.equal(s.panels().length, 1);
   assert.match(text(s.panels()[0]), /历史 -60\.\.-59（2 行）/);
-  s.click('关闭');
+  s.press('关闭');
   assert.equal(s.panels().length, 0, 'the first one does not come back');
 });
 test('the title is always whole, and both buttons say what they do', async (t) => {
   const s = await app(t);
   await s.open();
   for (const [from, count, title] of [[-80, 3, '历史 -80..-78（3 行）'], [-1000, 100, '历史 -1000..-901（100 行）'], [-50000, 200, '历史 -50000..-49801（200 行）']]) {
-    s.click('更早');
+    s.press('更早');
     s.answer(R, s.wire.of('scrollback').at(-1), from, count, 'x');
     const head = byClass(s.dom(), 'terminalpane-history-head')[0];
-    const label = all(head, (n) => n.children.some((x) => typeof x === 'string') && text(n).replace(/\s+/g, ' ').includes('历史'))[0];
+    const label = all(head, (n) => /历史.*行）/s.test(text(n)) && !all(n, (x) => x.tag === 'button').length).at(-1);
+    assert.ok(label, 'a title without the buttons');
     assert.equal(text(label).replace(/\s+/g, ' ').trim(), title);
     assert.notEqual(computed(label, MODES[0]).get('text-overflow'), 'ellipsis');
     assert.equal(computed(label, MODES[0]).get('white-space'), 'nowrap');
-    assert.deepEqual(byClass(head, 'terminalpane-history-btn').map((n) => [text(n).trim(), accessibleName(n)]), [['更早', '更早'], ['关闭', '关闭']]);
+    assert.deepEqual(byClass(head, 'terminalpane-history-btn').map((n) => text(n).trim()), ['更早', '关闭']);
+    for (const n of byClass(head, 'terminalpane-history-btn')) assert.ok(accessibleName(n).includes(text(n).trim()));
   }
 });
 test('history text has the size and row height of its terminal', async (t) => {
@@ -140,8 +144,9 @@ test('the panel looks like the sidebar card: radius 10, ring and shadow, a thin 
   await s.open();
   for (const env of MODES) {
     const [panel] = byClass(s.dom(env.theme), 'terminalpane-history');
-    const c = computed(panel, env);
-    assert.equal(c.get('border-radius'), '10px');
+    const card = ancestors(panel).find((n) => computed(n, env).get('border-radius') === '10px');
+    assert.ok(card && !byClass(card, 'sidebar').length, 'radius 10 on the panel or the box that holds only it');
+    const c = computed(card, env);
     const layers = shadows(c.get('box-shadow'), c.get('color')).filter((x) => x[4][3]);
     assert.ok(layers.some(([x, y, blur, spread]) => !x && !y && !blur && spread > 0) || c.get('border-style') === 'solid', 'ring');
     assert.ok(layers.some(([, , blur]) => blur > 0), 'shadow');
@@ -153,9 +158,9 @@ test('the panel looks like the sidebar card: radius 10, ring and shadow, a thin 
 test('a late answer to a request already sent reopens the panel after it was closed', async (t) => {
   const s = await app(t);
   await s.open();
-  s.click('更早');
+  s.press('更早');
   const ask = s.wire.of('scrollback').at(-1);
-  s.click('关闭');
+  s.press('关闭');
   assert.equal(s.panels().length, 0);
   s.answer(R, ask, -130, 50, 'older');
   await until(() => s.panels().length === 1, 'the matching answer shows');

@@ -56,7 +56,7 @@ test('Issue #270: sidebar toggle button is vertically centered and collinear wit
   assert.match(chromeCss, /\.tb-session-header\.is-sidebar-collapsed\.is-windows\s*\{[^}]*padding-left:\s*8px;/);
 
   // 6. JSX structures in collapsed and expanded states
-  assert.match(appJsx, /className=\{`tb-session-header\$\{collapsed \? ' is-sidebar-collapsed' : ''\}\$\{isWindows \? ' is-windows' : ''\}`\}/);
+  assert.match(appJsx, /className=\{`tb-session-header\$\{\w+ \? ' is-sidebar-collapsed' : ''\}\$\{isWindows \? ' is-windows' : ''\}`\}/);
   assert.match(appJsx, /<button[^<]*?tb-btn tb-sidebar-toggle[^<]*?aria-label="展开侧栏"/);
   assert.match(titleBarJsx, /<button[\s\S]*?className="tb-btn tb-sidebar-toggle"[\s\S]*?onClick=\{onToggleSidebar\}/);
 });

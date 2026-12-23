@@ -31,13 +31,13 @@ test('Issue #277: tokens.css declares same-origin Corral Symbols @font-face for 
 });
 
 test('Issue #277: TerminalView.js terminalFontFamily places symbol fallbacks BEFORE generic monospace', async () => {
-  const terminalViewJs = await readFile(
-    new URL('../src/term/TerminalView.js', import.meta.url),
-    'utf8'
-  );
+  // The helper may live beside TerminalView.js in a module of its own.
+  const terminalViewJs = (await Promise.all(['TerminalView.js', 'terminalFont.js'].map((name) => (
+    readFile(new URL(`../src/term/${name}`, import.meta.url), 'utf8').catch(() => '')
+  )))).join('\n');
 
   // Source contract for terminalFontFamily helper: strips generic monospace and appends symbol fonts before monospace
-  assert.match(terminalViewJs, /const terminalFontFamily =/);
+  assert.match(terminalViewJs, /(?:const terminalFontFamily =|function terminalFontFamily\()/);
   assert.match(terminalViewJs, /replace\(\/\(\?:,\\s\*\)\?\\bmonospace\\b\\s\*\$\/i,\s*''\)/);
   assert.match(terminalViewJs, /"Corral Symbols"/);
   assert.match(terminalViewJs, /"Symbols Nerd Font Mono"/);

@@ -205,8 +205,8 @@ test('web interaction matrix: split-pane and terminal host contracts preserve fu
   const view = await source('term/TerminalView.js');
   assert.match(view, /clientWidth/);
   assert.match(view, /clientHeight/);
-  assert.match(view, /Math\.floor\s*\(\s*w\s*\/\s*cell\.w\)/);
-  assert.match(view, /Math\.floor\s*\(\s*h\s*\/\s*cell\.h\)/);
+  assert.match(view, /(?:Math\.floor\s*\(\s*w\s*\/|wholeCells\(\s*w\s*,)\s*cell\.w\s*\)/);
+  assert.match(view, /(?:Math\.floor\s*\(\s*h\s*\/|wholeCells\(\s*h\s*,)\s*cell\.h\s*\)/);
 });
 
 test('web interaction matrix: fullscreen CSS removes outer inset and fills viewport', async () => {

@@ -2,6 +2,7 @@
 // Contract: win:diff/chrome/pointer, win:diff/chrome/feedback, shared:chrome/deviceitems, shared:sidebar/footer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { fixture, leaf, tab, setup, space, evt, agentMenu, pick } from './stage1-app-fixture.js';
 import { R, S, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 import { live, screen, inApp } from './live-tree.js';
@@ -55,8 +56,9 @@ const CONTROLS = [
   ['add device', devices, first('dp-add', (n) => !has(n, 'dp-pair'))],
   ['menu item', (f) => agentMenu(f, A), first('cm-item')],
 ];
+const historyBtn = readFileSync(new URL('../src/components/terminal/TerminalPane.jsx', import.meta.url), 'utf8').match(/className="([^"]*\bterminalpane-history-btn\b[^"]*)"/)[1];
 const historyDom = (theme) => inApp([el('div', { class: 'terminalpane-history' }, [
-  el('div', { class: 'terminalpane-history-head' }, [el('button', { class: 'terminalpane-history-btn' }, ['更早'])]),
+  el('div', { class: 'terminalpane-history-head' }, [el('button', { class: historyBtn }, ['更早'])]),
   el('pre', { class: 'terminalpane-history-body' }, ['x']),
 ])], theme);
 
@@ -113,7 +115,9 @@ test('text on every control reaches 4.5 and icons reach 3, at rest, hovered and 
           for (const part of parts) {
             const { back, ink, words, alpha } = seen(part, env);
             if (alpha === 0) continue; // not shown in this state
-            const ratio = contrast(ink, back), need = words ? 4.5 : 3;
+            // A provider's letter badge is a mark, held to 3 like the images (chrome/surfaces).
+            const mark = ancestors(part).some((n) => n.attrs.role === 'img');
+            const ratio = contrast(ink, back), need = words && !mark ? 4.5 : 3;
             if (ratio < need) failures.add(`${env.mode} ${what} ${state} ${part.attrs.class ?? part.tag}: ${hex(ink)} on ${hex(back)} = ${ratio.toFixed(2)}, needs ${need}`);
           }
         });

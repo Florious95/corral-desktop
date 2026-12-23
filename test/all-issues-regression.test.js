@@ -93,8 +93,8 @@ test('#196 & #233 terminal viewport uses unified outer spacing (padding: 0 5px) 
   assert.match(paneRule, /box-sizing\s*:\s*border-box\s*;/);
   assert.match(text, /clientWidth/);
   assert.match(text, /clientHeight/);
-  assert.match(text, /Math\.floor\s*\(\s*w\s*\/\s*cell\.w\s*\)/);
-  assert.match(text, /Math\.floor\s*\(\s*h\s*\/\s*cell\.h\s*\)/);
+  assert.match(text, /(?:Math\.floor\s*\(\s*w\s*\/|wholeCells\(\s*w\s*,)\s*cell\.w\s*\)/);
+  assert.match(text, /(?:Math\.floor\s*\(\s*h\s*\/|wholeCells\(\s*h\s*,)\s*cell\.h\s*\)/);
 });
 
 test('#187 Pi launcher is advertised and create payload keeps provider and bypass fields', () => {

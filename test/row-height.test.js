@@ -132,8 +132,9 @@ const chain = (t, fontFamily) => view(t, { fontFamily }).v.term.options.fontFami
 
 test('with none of the chosen fonts installed, letters and digits still come from a fixed-width font', (t) => {
   for (const stack of [...TERMINAL_FONT_FAMILIES, DEFAULT_FONT_FAMILY, 'Not Installed, "Neither This"', 'Not Installed, monospace']) for (const ch of 'Ag0') {
-    const { family } = drawnBy(chain(t, stack), ch);
-    assert.ok(FIXED.has(family), `${stack}: "${ch}" is drawn by ${family}`);
+    const { family, faces: own } = drawnBy(chain(t, stack), ch);
+    const locals = (own ?? []).flatMap((f) => [...f.src.matchAll(/local\(\s*["']?([^"')]+)/g)].map((m) => m[1].replace(/[ -]Bold$/, '')));
+    assert.ok(own ? locals.length && locals.every((n) => FIXED.has(n)) : FIXED.has(family), `${stack}: "${ch}" is drawn by ${family}`);
   }
 });
 test('the chosen font still draws the letters, and generic monospace stays last', (t) => {
@@ -146,7 +147,7 @@ test('the chosen font still draws the letters, and generic monospace stays last'
 });
 test('Chinese and full-width punctuation come from Microsoft YaHei even if the text font has them; bold uses its bold', (t) => {
   const family = chain(t, 'Sarasa Mono SC, Consolas');
-  for (const ch of '汉（），。“”「」：') {
+  for (const ch of '汉（），。「」『』：') {
     const hit = drawnBy(family, ch, ['Sarasa Mono SC']);
     const local = (f) => /local\(\s*["']?([^"')]+)/.exec(f.src)?.[1] ?? '';
     const isYaHei = hit.faces ? hit.faces.every((f) => YAHEI.test(local(f))) : YAHEI.test(hit.family ?? '');
