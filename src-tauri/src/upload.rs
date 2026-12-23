@@ -182,8 +182,9 @@ fn read_macos_clipboard() -> Result<Option<ClipboardImage>, String> {
     Ok(None)
 }
 
-/// Return Finder file URLs as decoded absolute paths, preserving pasteboard order.
-#[tauri::command]
+/// Preserve the order and spelling from the system clipboard.
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 pub fn read_clipboard_files() -> Result<Option<Vec<String>>, String> {
     #[cfg(target_os = "macos")]
     { return read_macos_clipboard_files(); }
@@ -195,9 +196,58 @@ pub fn read_clipboard_files() -> Result<Option<Vec<String>>, String> {
 
 #[cfg(target_os = "windows")]
 fn read_windows_clipboard_files() -> Result<Option<Vec<String>>, String> {
-    // CF_HDROP support can be added here later; preserve the same Tauri command
-    // shape in the meantime so upload_http remains fully cross-platform.
-    Err("unsupported_platform: clipboard file reader is not implemented on Windows".to_string())
+    use windows::Win32::{
+        System::{
+            DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard},
+            Ole::CF_HDROP,
+        },
+        UI::Shell::{DragQueryFileW, HDROP},
+    };
+
+    struct Clipboard;
+    impl Drop for Clipboard {
+        fn drop(&mut self) {
+            unsafe { let _ = CloseClipboard(); }
+        }
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_millis(200);
+    let retry = Duration::from_millis(10);
+    while unsafe { OpenClipboard(None) }.is_err() {
+        if std::time::Instant::now() + retry >= deadline {
+            return Err("clipboard_unavailable".into());
+        }
+        std::thread::sleep(retry);
+    }
+    let _clipboard = Clipboard;
+    let format = u32::from(CF_HDROP.0);
+    // Windows owns the handle until CloseClipboard. In particular, never call DragFinish.
+    unsafe {
+        if IsClipboardFormatAvailable(format).is_err() {
+            return Ok(None);
+        }
+        let handle = GetClipboardData(format).map_err(|_| "invalid_file_list")?;
+        drop_paths(|index, buffer| DragQueryFileW(HDROP(handle.0), index, buffer))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn drop_paths(
+    mut query: impl FnMut(u32, Option<&mut [u16]>) -> u32,
+) -> Result<Option<Vec<String>>, String> {
+    let mut paths = Vec::new();
+    for index in 0..query(u32::MAX, None) {
+        let len = query(index, None);
+        if len == 0 || len == u32::MAX {
+            return Err("invalid_file_list".into());
+        }
+        let mut buffer = vec![0; len as usize + 1];
+        if query(index, Some(&mut buffer)) != len {
+            return Err("invalid_file_list".into());
+        }
+        paths.push(String::from_utf16(&buffer[..len as usize]).map_err(|_| "invalid_file_list")?);
+    }
+    Ok((!paths.is_empty()).then_some(paths))
 }
 
 #[cfg(target_os = "macos")]
@@ -238,6 +288,33 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    fn files(entries: &[Vec<u16>]) -> Result<Option<Vec<String>>, String> {
+        drop_paths(|index, buffer| {
+            if index == u32::MAX { return entries.len() as u32; }
+            let units = &entries[index as usize];
+            if let Some(buffer) = buffer {
+                assert_eq!(buffer.len(), units.len() + 1);
+                buffer[..units.len()].copy_from_slice(units);
+            }
+            units.len() as u32
+        })
+    }
+
+    #[test]
+    fn drop_list_preserves_order_duplicates_unicode_and_long_paths() {
+        let long = format!("C:\\{}\\文档 📂.txt", "a\\".repeat(180));
+        let expected = [long.as_str(), r"D:/Some File", long.as_str()];
+        let entries = expected.map(|s| s.encode_utf16().collect());
+        assert_eq!(files(&entries).unwrap().unwrap(), expected);
+        assert_eq!(files(&[]).unwrap(), None);
+    }
+
+    #[test]
+    fn drop_list_rejects_the_whole_batch_on_invalid_utf16_or_short_read() {
+        assert_eq!(files(&[vec![65], vec![0xD800]]).unwrap_err(), "invalid_file_list");
+        assert_eq!(drop_paths(|_, buffer| u32::from(buffer.is_none())).unwrap_err(), "invalid_file_list");
+    }
 
     fn server(response: &'static str, check_request: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
