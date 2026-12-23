@@ -511,7 +511,7 @@ const cases = {
     await step('cut off before the answer: the message is marked unconfirmed and never repeated', async () => {
       await idle(app, 45000);
       // Words only: with a file, the answer held back would be that of its upload, before the message is sent.
-      if (await ask(app, 'control', '移除 parity-note.txt')) { await press(app, '移除 parity-note.txt'); await until(async () => !(await ask(app, 'control', '移除 parity-note.txt')), 'the file to leave the box'); }
+      if (await ask(app, 'control', '移除 parity-note.txt')) { await press(app, '移除 parity-note.txt'); await until(async () => !(await ask(app, 'control', '移除 parity-note.txt')), 'the file to leave the box'); await write(app, ''); }
       if ((await ask(app, 'draft')).text !== 'offline words') { await clear(app); await write(app, 'offline words'); }
       const mark = app.sent.length;
       gate.hold();
