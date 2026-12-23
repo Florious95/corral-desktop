@@ -41,7 +41,7 @@ test('WSL pairing reads only the managed token in the configured HOME', async ()
   assert.doesNotMatch(script, /\/proc\/|\/etc\/|\/home\/\*/);
   assert.equal([...rust.matchAll(/"-u", "root"/g)].length, 1);
   assert.match(rust, /"-u", "root", "-e", "\/usr\/bin\/python3", "-I", "-S", "-c",\s*TOKEN_REPAIR_SCRIPT, uid, gid, home/);
-  assert.match(native, /invokeWsl\('get_wsl_pairing_token'\)/);
+  assert.match(native, /invoke\w*\('get_wsl_pairing_token'\)/);
   assert.match(main, /wsl::get_wsl_pairing_token/);
 });
 

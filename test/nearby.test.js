@@ -97,6 +97,9 @@ async function open(t, options) {
     isOpen: () => all(u.dom(), (n) => n.attrs.role === 'dialog' && text(n).includes(ENTRY) && !all(n, (x) => x.attrs.id === 'add-url').length).length > 0,
     async found(...sightings) { for (const s of sightings) u.scan().see(s); await until(() => { u.f.run(); return !u.says(SEARCHING); }, 'a host is listed'); },
     choose(name) {
+      const label = all(u.dialog(ENTRY), (n) => n.tag === 'label' && text(n).includes(name))[0];
+      const radio = label && all(label, (n) => n.tag === 'input' && n.attrs.type === 'radio')[0];
+      if (radio) { assert.ok(!radio.props.disabled); radio.props.onChange({ target: { checked: true, value: radio.props.value }, currentTarget: { checked: true } }); u.f.run(); u.dom(); return; }
       const [row] = all(u.dialog(ENTRY), (n) => typeof n.props?.onClick === 'function' && text(n).includes(name) && !all(n, (x) => x !== n && x.props?.onClick && text(x).includes(name)).length);
       u.pressNode(row ?? ancestors(all(u.dialog(ENTRY), (n) => text(n).trim() === name).at(-1)).find((n) => n.props?.onClick), `the row ${name}`);
       u.f.run();

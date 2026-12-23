@@ -64,7 +64,7 @@ async function openPairing(t, { save, prepare } = {}) {
   await u.f.lookup(u.f.DevicesPopover).onPairMobile();
   u.f.run();
   assert.ok(u.dialog('配对移动端'), 'the pairing dialog is open');
-  return Object.assign(u, { painted: canvas.painted, toast: () => u.f.lookup(u.f.Toast).message });
+  return Object.assign(u, { painted: canvas.painted, toast: () => u.f.lookup(u.f.Toast).message ?? null });
 }
 test('saving sends the drawn code as raw PNG bytes and says it is saved', async (t) => {
   const u = await openPairing(t, { save: () => true });

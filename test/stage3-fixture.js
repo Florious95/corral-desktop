@@ -94,7 +94,10 @@ export function ui(f) {
   const pressNode = (n, what) => {
     assert.ok(n, `${what} is on screen`);
     assert.ok(!n.props.disabled, `${what} can be pressed`);
-    const done = n.props.onClick(event({ target: n, currentTarget: n }));
+    // A submit button without a handler of its own submits its form, as a browser does.
+    const form = !n.props.onClick && n.attrs.type === 'submit' && ancestors(n).find((x) => x.tag === 'form');
+    assert.ok(n.props.onClick || form, `${what} does something`);
+    const done = form ? form.props.onSubmit(event({ target: form, currentTarget: form })) : n.props.onClick(event({ target: n, currentTarget: n }));
     f.run(); dom(); // drawn before the next event, as in a browser
     return done;
   };

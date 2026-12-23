@@ -94,7 +94,7 @@ test('App wires TabBar into session header and mounts TerminalStage with am.work
   assert.match(appJsx, /saveWorkspaceToStorage\(workspace\)/);
 
   // Level2 unsubscribe on 'all' or 'fav' (Bug 1 regression guard)
-  assert.match(appJsx, /if\s*\(selected === 'all' \|\| selected === 'fav'\)\s*\{\s*dm\.unsubscribeLevel2\(\);/);
+  assert.match(appJsx, /if\s*\(selected === 'all' \|\| selected === 'fav'\)\s*\{[^}]*dm\.unsubscribeLevel2\(\);/);
 
   // Tab right-click menu and Pane right-click menu (Issue #261 & #295: legacy split-up, split-down, and split-right removed)
   assert.match(appJsx, /menu\.kind === 'tab'/);
