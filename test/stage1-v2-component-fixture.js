@@ -35,6 +35,15 @@ function effect(fn,deps,layout) {
 }
 export const useEffect=(fn,deps)=>effect(fn,deps,false);
 export const useLayoutEffect=(fn,deps)=>effect(fn,deps,true);
+export const useReducer=(reduce,value,init)=>{const [state,set]=useState(()=>init?init(value):value);return [state,useCallback(action=>set(s=>reduce(s,action)),[])];};
+let lastId=0;
+export const useId=()=>useState(()=>`:unit-${++lastId}:`)[0];
+export function useSyncExternalStore(subscribe,getSnapshot) {
+  const [,redraw]=useState(null);
+  const value=getSnapshot();
+  useEffect(()=>{redraw(getSnapshot);return subscribe(()=>redraw(getSnapshot));},[subscribe]);
+  return value;
+}
 export const memo=fn=>fn;
 export const Fragment=Symbol('Fragment');
 export const jsx=(type,props,key)=>({type,props,key});

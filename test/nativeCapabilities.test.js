@@ -298,7 +298,7 @@ async function inShell(answers, use) {
   resetNativeEngineForTests();
   const calls = [];
   const had = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  globalThis.window = { __TAURI_INTERNALS__: { transformCallback: () => 1, unregisterCallback() {}, invoke: async (cmd, args) => { calls.push([cmd, args]); return answers[cmd]?.(args) ?? null; } } };
+  globalThis.window = { __TAURI_INTERNALS__: { transformCallback: () => 1, unregisterCallback() {}, invoke: async (cmd, args, options) => { calls.push(options === undefined ? [cmd, args] : [cmd, args, options]); return answers[cmd]?.(args) ?? null; } } };
   try { await use(calls); } finally { if (had) Object.defineProperty(globalThis, 'window', had); else delete globalThis.window; }
   return calls;
 }
@@ -342,4 +342,58 @@ test('identity requests pass exactly the agreed arguments and return the status 
     assert.deepEqual(await nativeCapabilities.hostIdentity.identify({ ...target, body: '{"v":1}' }), { status: 200, body: '{"v":1}' });
   });
   assert.deepEqual(calls, [['host_whoami', target], ['host_identify', { ...target, body: '{"v":1}' }]]);
+});
+
+/* Stage 4 commands: win:diff/conversation/native. */
+const route = 'ws://192.168.7.20:9900/ws', token = 'synthetic-令牌';
+test('outside the desktop shell the conversation entries and external links are refused', async () => {
+  resetNativeEngineForTests();
+  const { conversation, shell } = nativeCapabilities;
+  for (const [name, call] of Object.entries({
+    history: () => conversation.history({ route, token, body: '{}' }),
+    upload: () => conversation.upload({ route, token, name: 'a', mime: '', bytes: new Uint8Array([1]) }),
+    choose: () => conversation.exportChoose(),
+    download: () => conversation.exportDownload({ ticket: 't', route, token, sessionId: 's', sessionRef: 'r' }),
+    finish: () => conversation.exportFinish({ ticket: 't', keep: true }),
+    link: () => shell.openExternal('https://example.com'),
+  })) await assert.rejects(async () => call(), (e) => { assert.match(e?.message ?? '', /unsupported_platform/, name); return true; }, name);
+});
+test('conversation commands get exactly the agreed arguments and give back the answer', async () => {
+  const download = { ticket: 't', route, token, sessionId: 's', sessionRef: 'r' };
+  const calls = await inShell({ conversation_history: () => '{"items":[]}', conversation_export_choose: () => ({ ticket: 't', name: '会话.html' }), conversation_export_download: () => 12, conversation_export_finish: () => true }, async () => {
+    const c = nativeCapabilities.conversation;
+    assert.equal(await c.history({ route, token, body: '{"op":"initial"}' }), '{"items":[]}', 'as text');
+    assert.deepEqual(await c.exportChoose(), { ticket: 't', name: '会话.html' });
+    assert.equal(await c.exportDownload(download), 12);
+    assert.equal(await c.exportFinish({ ticket: 't', keep: false }), true);
+    await nativeCapabilities.shell.openExternal('https://example.com/a');
+  });
+  assert.deepEqual(calls.map(([cmd, args]) => [cmd, args ?? {}]), [
+    ['conversation_history', { route, token, body: '{"op":"initial"}' }], ['conversation_export_choose', {}],
+    ['conversation_export_download', download], ['conversation_export_finish', { ticket: 't', keep: false }], ['open_external_link', { url: 'https://example.com/a' }],
+  ]);
+  await inShell({}, async () => assert.equal(await nativeCapabilities.conversation.exportChoose(), null, 'cancelled'));
+});
+test('an upload is the raw file with its details in encoded headers', async () => {
+  const calls = await inShell({ conversation_upload: () => '/srv/a' }, async () => {
+    assert.equal(await nativeCapabilities.conversation.upload({ route, token, name: '图 1.png', mime: 'image/png', bytes: new Uint8Array([0, 200, 255]) }), '/srv/a');
+  });
+  const [[cmd, body, options]] = calls;
+  assert.deepEqual([cmd, bytesOf(body)], ['conversation_upload', [0, 200, 255]]);
+  const headers = new Headers(options.headers);
+  assert.deepEqual(['route', 'token', 'name', 'mime'].map((k) => decodeURIComponent(headers.get('x-corral-' + k))), [route, token, '图 1.png', 'image/png']);
+  assert.equal(headers.get('x-corral-name'), encodeURIComponent('图 1.png'));
+});
+test('a refused command is an Error whose message is the code', async () => {
+  const refuse = (code) => () => { throw code; }; // Tauri rejects with a plain string
+  await inShell({ conversation_history: refuse('stale_view'), conversation_upload: refuse('file_size'), open_external_link: refuse('invalid_url') }, async () => {
+    for (const [code, call] of [['stale_view', () => nativeCapabilities.conversation.history({ route, token, body: '{}' })], ['file_size', () => nativeCapabilities.conversation.upload({ route, token, name: 'a', mime: '', bytes: new Uint8Array([1]) })], ['invalid_url', () => nativeCapabilities.shell.openExternal('file:///x')]]) {
+      await assert.rejects(call(), (e) => e instanceof Error && e.message === code, code);
+    }
+  });
+});
+test('tests can replace single conversation entries', async () => {
+  setNativeEngineForTests({ conversation: { history: async () => 'replaced' }, shell: { openExternal: async (url) => url } });
+  assert.deepEqual([await nativeCapabilities.conversation.history({}), await nativeCapabilities.shell.openExternal('x')], ['replaced', 'x']);
+  resetNativeEngineForTests();
 });
