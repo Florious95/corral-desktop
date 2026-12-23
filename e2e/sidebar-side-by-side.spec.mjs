@@ -9,7 +9,8 @@
  *      绝不连生产客户端或生产服务端（端口 9900）。
  *   2. 启动前设置 WebView2 调试端口，例如：
  *        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=19752"
- *   3. 测试服务端里至少有一个空间含 4 条以上会话（或 All Spaces 下至少 4 条）；侧栏展开；窗口为默认尺寸。
+ *   3. 测试服务端里有一个空间含 4 条以上会话，已选中它，当前标签页显示的也是它的会话
+ *      （侧栏会跟随当前会话换空间，混用几个空间会让列表中途改变）；侧栏展开；窗口为默认尺寸。
  *
  * 运行：
  *   node e2e/sidebar-side-by-side.spec.mjs --debug-port 19752 \
