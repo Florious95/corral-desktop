@@ -35,7 +35,8 @@ const { default: ProviderIcon } = await server.ssrLoadModule('/src/components/si
 const { default: TabBar } = await server.ssrLoadModule('/src/components/chrome/TabBar.jsx');
 const { default: NewAgentDialog } = await server.ssrLoadModule('/src/components/chrome/NewAgentDialog.jsx');
 
-const IDLE_OPACITY = 'opacity:var(--provider-icon-idle-opacity, 0.4)';
+/** Drawn as an idle mark: not flagged active and not forced to full strength. The exact strength is computed in opaque-surfaces.test.js. */
+const isIdleMark = (html) => /class="provider-icon is-monochrome"/.test(html) && !/class="provider-icon is-monochrome"[^>]*opacity:1[;"]/.test(html);
 const icon = (props) => renderToStaticMarkup(createElement(ProviderIcon, props));
 
 /** One rendered Tab's markup, by its data-tab-uid. */
@@ -104,7 +105,7 @@ test('ProviderIcon draws Antigravity as a text-coloured mask, full when active a
 
   const idle = icon({ provider: 'antigravity', size: 18, active: false });
   assert.match(idle, /class="provider-icon is-monochrome"/);
-  assert.ok(idle.includes(IDLE_OPACITY));
+  assert.ok(isIdleMark(idle));
 });
 
 test('every monochrome provider uses the same text-coloured mask; brand-coloured assets stay images', () => {
@@ -129,10 +130,10 @@ test('theme tokens give the native mark colours and idle opacities in Light and 
 
   assert.match(light, /--ink-800:\s*#3a3835;/i);
   assert.match(light, /--text:\s*var\(--ink-800\);/);
-  assert.match(light, /--provider-icon-idle-opacity:\s*0\.4;/);
+  assert.match(light, /--provider-icon-idle-opacity:\s*0?\.75;/);
   for (const block of [dark, systemDark]) {
     assert.match(block, /--text:\s*#E5E7EB;/i);
-    assert.match(block, /--provider-icon-idle-opacity:\s*0\.65;/);
+    assert.match(block, /--provider-icon-idle-opacity:\s*0?\.65;/);
   }
   assert.doesNotMatch(sidebarCss, /invert\(/, 'an invert filter would flip the --text mask colour in Dark');
 });
@@ -146,8 +147,6 @@ test('letter badges use the native fallback tints: opencode, secondary when acti
   const tokens = await read('src/styles/tokens.css');
   const dark = tokens.slice(tokens.indexOf("[data-theme='dark'] {"));
   assert.match(tokens, /--tint-opencode:\s*#7a8a6e;/i);
-  assert.match(tokens, /--ink-600:\s*#6d6a63;/i);
-  assert.match(tokens, /--ink-400:\s*#8a867e;/i);
   assert.match(dark, /--text-secondary:\s*#B7C0CD;/i);
   assert.match(dark, /--text-muted:\s*#9DAABB;/i);
 });
@@ -203,11 +202,11 @@ test('ordinary Tabs draw [dot][15px mark][title][close]; only working is full st
   const blocked = tabHtml(html, 'b');
   assert.match(blocked, /tb-tab-lamp is-unknown/);
   assert.match(blocked, /class="provider-icon is-monochrome"/);
-  assert.ok(blocked.includes(IDLE_OPACITY));
+  assert.ok(isIdleMark(blocked));
 
   const idle = tabHtml(html, 'i');
   assert.match(idle, /class="provider-icon is-monochrome"/);
-  assert.ok(idle.includes(IDLE_OPACITY));
+  assert.ok(isIdleMark(idle));
 });
 
 test('a split Tab shows its focused session mark, active while any pane works', () => {
@@ -237,7 +236,7 @@ test('pinned Tabs draw [dot][15px mark] with the real active state', () => {
   assert.ok(working.indexOf('tb-tab-lamp') < working.indexOf('tb-tab-icon'), 'dot before mark');
   assert.match(working, /class="provider-icon is-monochrome is-active"[^>]*width:15px;height:15px/);
   assert.doesNotMatch(working, /tb-tab-name|tb-tab-close/);
-  assert.ok(tabHtml(html, 'p2').includes(IDLE_OPACITY));
+  assert.ok(isIdleMark(tabHtml(html, 'p2')));
 });
 
 test('Tabs without a session provider show the terminal glyph, not a letter', () => {

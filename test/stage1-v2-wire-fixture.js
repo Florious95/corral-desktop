@@ -31,7 +31,7 @@ export class MemoryWire {
   send(frame) { assert.equal(this.readyState,1); this.sent.push(JSON.parse(frame)); }
   open() { this.readyState=1; this.onopen?.({}); }
   receive(type,payload) { this.onmessage?.({data:encodeControl(type,payload)}); }
-  accept() { this.receive('auth_ack',{ok:true,agent_launchers:[{provider:'pi',display_name:'Pi',naming:'cli',supports_bypass:false}]}); }
+  accept(launchers=[{provider:'pi',display_name:'Pi',naming:'cli',supports_bypass:false}]) { this.receive('auth_ack',{ok:true,agent_launchers:launchers}); }
   full(workspaces, {req,seq=++this.seq}={}) {
     req ??= this.of('list').at(-1)?.req_id;
     assert.ok(req, 'fixture must answer an actual list request');

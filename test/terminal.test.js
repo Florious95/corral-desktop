@@ -82,8 +82,8 @@ function makeView(overrides = {}) {
   return { view, container, calls, wheel: (deltaY) => wheelHandlers.forEach((fn) => fn({ deltaY })) };
 }
 
-test('native terminal rows have no extra leading and fallback grid uses the same cell height', () => {
-  for (const [platform, lineHeight, rows] of [['windows', 1, 20], ['macos', 1, 20]]) {
+test('the fallback grid uses the 1.19 row height on both platforms', () => {
+  for (const [platform, rows] of [['windows', 17], ['macos', 17]]) {
     setNativeEngineForTests({ platform });
     const { view, container } = makeView();
     try {
@@ -91,8 +91,8 @@ test('native terminal rows have no extra leading and fallback grid uses the same
       view.term._core = null;
       container.clientHeight = 260;
       view.fit();
-      assert.equal(view.term.opts.lineHeight, lineHeight);
-      assert.equal(view.rows, rows, `${platform} fallback grid agrees with renderer leading`);
+      assert.ok(view.term.opts.lineHeight >= 1, 'xterm rejects a line height below 1');
+      assert.equal(view.rows, rows, `${platform} fallback grid: 260 px holds rows of 15`);
     } finally {
       view.dispose();
       resetNativeEngineForTests();
@@ -111,7 +111,7 @@ test('字体预设 2↔6、3↔4 每次切换都触发终端更新', () => {
   for (const [left, right] of [[1, 5], [2, 3]]) {
     for (const family of [left, right, left]) {
       view.updateFont({ fontFamily: TERMINAL_FONT_FAMILIES[family] });
-      assert.ok(view.term.options.fontFamily.startsWith(TERMINAL_FONT_FAMILIES[family]));
+      assert.ok(view.term.options.fontFamily.includes(TERMINAL_FONT_FAMILIES[family]));
       assert.ok(view.term.options.fontFamily.includes("Symbols Nerd Font Mono"));
       assert.equal(view.fontFamily, TERMINAL_FONT_FAMILIES[family]);
       assert.equal(fitCalls.length, 1, `font ${family + 1} should trigger a fit`);

@@ -196,11 +196,10 @@ test('visual & aesthetic refinement (2026-09-16 advisor review closing)', async 
   assert.match(chromeCss, /\.tb-tab\.is-active\s*\{[^}]*border-color:\s*var\(--border-input\);/);
 
   // 3. Inactive Tab 与 Agent meta 提升对比度
-  assert.match(chromeCss, /\.tb-tab\s*\{[^}]*color:\s*var\(--ink-700\);/);
-  assert.match(sidebarCss, /\.agents-row-meta\s*\{[^}]*color:\s*var\(--ink-700\);/);
+  assert.match(chromeCss, /\.tb-tab\s*\{[^}]*color:\s*var\(--text-secondary\);/);
+  assert.match(sidebarCss, /\.agents-row-meta\s*\{[^}]*color:\s*var\(--(?:ink-700|text-secondary)\);/);
 
-  // 4. 区分已打开（open）与当前选中活跃（active）；扫选期间只高亮选取，清空后活动行高亮恢复
-  assert.match(sidebarCss, /\.agents-row\.is-open\s*\{[^}]*background-color:\s*var\(--fill-subtle\);/);
+  // 4. 只突出当前活跃（active）行，已打开的行与未打开的一样（tab-strip.test.js 核对算出的底色）；扫选期间只高亮选取，清空后活动行高亮恢复
   assert.match(sidebarCss, /\.agents-row\.is-active\s*\{[^}]*background-color:\s*var\(--sel-bg\);/);
   assert.match(pickCss, /\.agents-row\.is-picked[^{]*\{[^}]*background-color:/);
   const rowsWith = (picks) => sidebarRowClasses(AgentsList, { activeUid: 'b', openKeys: ['b', 'c'], picks });
@@ -212,7 +211,6 @@ test('visual & aesthetic refinement (2026-09-16 advisor review closing)', async 
   assert.deepEqual(highlighted(picking), ['a', 'c'], 'while picking only the picked rows are highlighted');
   assert.ok(!Object.values(picking).some((c) => c.has('is-active')), 'the active-row highlight is hidden while picking');
   assert.ok(picking.a.has('is-picked') && picking.c.has('is-picked'));
-  assert.deepEqual(Object.keys(picking).filter((k) => picking[k].has('is-open')), ['b', 'c'], 'open styling is kept while picking');
   const cleared = rowsWith([]);
   assert.deepEqual(highlighted(cleared), ['b'], 'clearing the picks restores the active-row highlight');
   assert.ok(cleared.b.has('is-active'));

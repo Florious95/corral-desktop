@@ -73,19 +73,19 @@ test('W3 existing pane-close action: preview dismisses, last leaf remains, no ow
   assert.deepEqual(owned(w.closeWorkspacePane(s,A)),[[A],[B,A]], 'local pane close cannot empty the last durable leaf');
 });
 
-test('B3 existing serializer preserves exact owned bindings across v2 reload and never serializes preview/foreign data', () => {
+test('B3 existing serializer preserves exact owned bindings across v2 reload and never serializes foreign data; the preview is kept apart from them', () => {
   const s = w.smartOpenSession(state([tab('durable', leaf(A))], 'durable'), E);
   const a = { uid:A, deviceId:'A', cwd:'/mnt/c/QA/Deep', name:'Exact Name' };
   const rest = { uid:E, deviceId:'A', cwd:'/different', name:'ephemeral' };
   const json = w.serializeWorkspace({ ...s, sessionBindings:[a, rest], payload:'must-not-save', input:'private' });
   const saved = JSON.parse(json);
   assert.deepEqual(saved.sessionBindings, [a], 'real v2 artifact should be sufficient to recover after ref drift');
-  assert.equal(saved.previewUid, undefined);
+  assert.equal(saved.previewUid, E);
   assert.equal(saved.payload, undefined);
   assert.equal(saved.input, undefined);
   const loaded = w.deserializeWorkspace(json);
   assert.deepEqual(loaded.sessionBindings, [a]);
-  assert.equal(loaded.previewUid, null);
+  assert.equal(loaded.previewUid, E);
   assert.deepEqual(owned(loaded), [[A]]);
 });
 

@@ -72,7 +72,8 @@ test('Issue #277: TerminalView.js terminalFontFamily places symbol fallbacks BEF
   });
 
   const fontOptions = view.term.options.fontFamily;
-  assert.ok(fontOptions.startsWith('Cascadia Code, Consolas,'), 'Primary font must be preserved without premature monospace');
+  // A range-limited alias for Chinese may stand in front (row-height.test.js); the user's own list stays whole.
+  assert.ok(fontOptions.includes('Cascadia Code, Consolas,'), 'Primary font must be preserved without premature monospace');
   assert.ok(fontOptions.includes('"Corral Symbols"'), 'Must include Corral Symbols');
   assert.ok(fontOptions.includes('"Symbols Nerd Font Mono"'), 'Must include Symbols Nerd Font Mono');
   assert.ok(fontOptions.includes('"JetBrainsMono Nerd Font Mono"'), 'Must include JetBrainsMono Nerd Font Mono');
