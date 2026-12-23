@@ -212,7 +212,7 @@ async function splitWith(app, uid) {
   await until(async () => (await app.paneUids()).includes(uid), uid + ' to get a pane');
 }
 async function newAgent(app, space) { await app.rightClick({ space }); await app.choose('新建 Agent'); await until(() => app.call('has', '#new-agent-name'), 'the new agent dialog'); await sleep(350); }
-async function askClose(app, uid) { await app.rightClick({ row: uid }); await app.choose('关闭'); await until(async () => (await app.call('dialog')).includes('关闭 Agent'), 'the close confirmation'); await sleep(350); }
+async function askClose(app, uid) { await app.rightClick({ row: uid }); await app.choose('关闭 agent-cli'); await until(async () => (await app.call('dialog')).includes('关闭 Agent'), 'the close confirmation'); await sleep(350); }
 async function openDevices(app) { await app.click({ css: '.sidebar-devices' }); await until(() => app.call('has', '.dp'), 'the device card'); await sleep(350); }
 async function closeDevices(app) { await app.press({ x: 900, y: 300 }); await until(async () => !(await app.call('has', '.dp')), 'the device card to close'); }
 const cancel = async (app) => { await app.click({ css: '.chr-dialog button', text: '取消' }); await sleep(250); };
@@ -746,7 +746,7 @@ const cases = {
       await openHistory(app, zeta);
       await shot('history-open');
       const now = await app.panes(), panel = await card();
-      const got = { sidebar, panel, radius: (await ask(app, 'style', '.terminalpane-history', 'borderTopLeftRadius', 'borderBottomRightRadius')), panes: now.map((p) => p.rect), sent: a.since(mark, 'resize', 'subscribe').length, covers: now.filter((p) => overlap(p.rect, panel)).length, sameGrids: sameBox(grids[0], await ask(app, 'grid', zeta)) && sameBox(grids[1], await ask(app, 'grid', other)) };
+      const got = { sidebar, panel, radius: (await ask(app, 'style', '.history-dock', 'borderTopLeftRadius', 'borderBottomRightRadius')), panes: now.map((p) => p.rect), sent: a.since(mark, 'resize', 'subscribe').length, covers: now.filter((p) => overlap(p.rect, panel)).length, sameGrids: sameBox(grids[0], await ask(app, 'grid', zeta)) && sameBox(grids[1], await ask(app, 'grid', other)) };
       return expect(sameBox(sidebar, panel) && got.radius.borderTopLeftRadius === '10px' && got.radius.borderBottomRightRadius === '10px' && got.covers === 0 && got.sent === 0 && got.sameGrids && now.every((p, i) => sameBox(p.rect, before[i].rect)), 'the panel is in the wrong place', got);
     });
     await step('three titles are complete, and 更早 and 关闭 stay where they are, under the title', async () => {

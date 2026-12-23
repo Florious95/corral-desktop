@@ -8,10 +8,12 @@
  * before the system one, so the app cannot start or reach a real WSL service.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
-import { release } from 'node:os';
+import { networkInterfaces, release } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import process from 'node:process';
 import { inflateSync } from 'node:zlib';
@@ -51,11 +53,24 @@ export const session = (n, name, cwd, extra = {}) => ({
   ref: '/tmp/corral-e2e\x1f%' + n, name, cwd, title: '', rows: 24, cols: 80, provider: 'codex', activity: 'idle', ...extra,
 });
 
-/** One host. Sessions keep wire order; replies to close/create stay with the test. */
+const ownIPv4 = () => Object.values(networkInterfaces()).flat().filter((a) => a.family === 'IPv4').map((a) => a.address);
+
+/** This computer's own private addresses in dialling order: Tailscale first, then the local network. */
+export function ownAddresses() {
+  const all = ownIPv4();
+  return [/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/].flatMap((range) => all.filter((ip) => range.test(ip)));
+}
+
+/**
+ * One host. Sessions keep wire order; replies to close/create stay with the test.
+ * It listens on this computer's own addresses only, drops callers from any other
+ * computer, and announces itself to nobody. With a hostId it also answers the
+ * identity questions; "announced" is what it claims its addresses are.
+ */
 export class Host {
-  constructor({ id, name, port, sessions }) {
+  constructor({ id, name, port, sessions, addresses = ['127.0.0.1'], hostId = null, token = 'e2e-' + id, announced = addresses, secrets = [] }) {
     if (port === FORBIDDEN_PORT) throw new Error('refusing port 9900');
-    Object.assign(this, { id, name, port, sessions: [...sessions], token: 'e2e-' + id, log: [], conns: new Set() });
+    Object.assign(this, { id, name, port, sessions: [...sessions], addresses, hostId, token, announced, secrets, log: [], conns: new Set(), doors: new Map(), visits: [] });
     this.onClose = () => {};
     this.onCreate = () => {};
     /** The full screen of a session. */
@@ -65,24 +80,74 @@ export class Host {
   }
 
   uid(ref) { return this.id + '::' + (ref.ref ?? ref); }
-  space(cwd) { return this.id + '::' + cwd; }
+  /** Folder rows are one per path, whatever the host. */
+  space(cwd) { return cwd; }
   named(name) { return this.sessions.find((s) => s.name === name); }
-  get device() { return { id: this.id, name: this.name, url: 'ws://127.0.0.1:' + this.port + '/ws', token: this.token }; }
+  url(ip) { return 'ws://' + ip + ':' + this.port + '/ws'; }
+  get device() {
+    const [url, ...routes] = this.addresses.map((ip) => this.url(ip));
+    return { id: this.id, name: this.name, url, token: this.token, ...(this.hostId ? { hostId: this.hostId, routes } : {}) };
+  }
 
   async start() {
-    this.server = new WebSocketServer({ host: '127.0.0.1', port: this.port });
+    this.server = new WebSocketServer({ noServer: true });
     this.server.on('connection', (ws) => this.accept(ws));
-    await once(this.server, 'listening');
+    for (const ip of this.addresses) await this.open(ip);
+  }
+
+  /** Start answering on one address. */
+  async open(ip) {
+    const own = ownIPv4();
+    if (!own.includes(ip)) throw new Error('not an address of this computer: ' + ip);
+    const door = createHttpServer((req, res) => this.answer(req, res, ip).catch(() => res.destroy()));
+    door.on('connection', (socket) => { if (!own.includes(socket.remoteAddress)) socket.destroy(); });
+    door.on('upgrade', (req, socket, head) => {
+      this.visit(ip, 'socket', req.url, JSON.stringify(req.rawHeaders));
+      this.server.handleUpgrade(req, socket, head, (ws) => { ws.via = ip; this.server.emit('connection', ws); });
+    });
+    door.listen(this.port, ip);
+    await once(door, 'listening');
+    this.doors.set(ip, door);
+  }
+
+  /** Stop answering on one address and cut what came in through it. */
+  async shut(ip) {
+    const door = this.doors.get(ip);
+    if (!door) return;
+    this.doors.delete(ip);
+    for (const ws of this.server.clients) if (ws.via === ip) ws.terminate();
+    door.closeAllConnections();
+    await new Promise((resolve) => door.close(resolve));
+  }
+
+  /** Who knocked, on which address, and whether they gave away one of this host's "secrets". */
+  visit(via, kind, path, text) { this.visits.push({ at: Date.now(), via, kind, path, leaked: this.secrets.some((s) => text.includes(s)) }); }
+
+  async answer(req, res, ip) {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    const body = Buffer.concat(parts);
+    this.visit(ip, 'http', req.url, JSON.stringify(req.rawHeaders) + body.toString('latin1'));
+    const say = (status, value) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
+    const asked = req.method + ' ' + req.url;
+    if (asked === 'POST /upload') return say(...(req.headers.authorization === 'Bearer ' + this.token ? [200, { path: '/tmp/corral-e2e.png' }] : [401, {}]));
+    if (!this.hostId) return say(404, {});
+    if (asked === 'GET /pair/whoami') return say(200, { v: 1, host_id: this.hostId, name: this.name, port: this.port, addresses: this.announced });
+    if (asked !== 'POST /pair/identify') return say(404, {});
+    const { nonce } = JSON.parse(body);
+    const mac = createHmac('sha256', this.token).update(['agentmirror-identify-v1', this.hostId, nonce, ip, this.port].join('\x1f')).digest('hex');
+    return say(200, { v: 1, host_id: this.hostId, bound: ip + ':' + this.port, mac });
   }
 
   accept(ws) {
-    const conn = { ws, seq: 0, authed: false, live: new Map() };
+    const conn = { ws, via: ws.via, seq: 0, authed: false, live: new Map() };
     ws.on('close', () => this.conns.delete(conn));
     ws.on('error', () => {});
     ws.on('message', (raw, isBinary) => {
       if (isBinary) return;
+      if (this.secrets.some((s) => String(raw).includes(s))) this.visit(ws.via, 'message', '', String(raw));
       const { type, payload: p = {} } = JSON.parse(String(raw));
-      const entry = { at: Date.now(), type, payload: type === 'auth' ? { ok: p.token === this.token } : p };
+      const entry = { at: Date.now(), via: ws.via, type, payload: type === 'auth' ? { ok: p.token === this.token } : p };
       if (type === 'subscribe') { entry.duplicate = conn.live.has(p.ref); conn.live.set(p.ref, p.rows + 'x' + p.cols); }
       if (type === 'unsubscribe') conn.live.delete(p.ref);
       this.log.push(entry);
@@ -108,6 +173,8 @@ export class Host {
       // a pane that really changed size repaints, as after a subscription
       case 'subscribe':
         this.paint(conn, p.ref);
+        // Without this the app keeps a pane at phone size after a reconnect, in case a phone is using it.
+        if (type === 'subscribe') this.send(conn, 'presence_update', { ref: p.ref, has_mobile: false, mobile_count: 0, desktop_count: 1 });
         break;
       case 'scrollback': {
         const page = this.onHistory(p);
@@ -157,9 +224,7 @@ export class Host {
   since(mark, ...types) { return this.log.slice(mark).filter((f) => types.length === 0 || types.includes(f.type)); }
 
   async stop() {
-    if (!this.server) return;
-    for (const ws of this.server.clients) ws.terminate();
-    await new Promise((resolve) => this.server.close(resolve));
+    for (const ip of [...this.doors.keys()]) await this.shut(ip);
   }
 }
 
@@ -250,10 +315,76 @@ export function assertIsolated({ exe, bundle }) {
   if (run.status !== 1 || guardLines(dir) <= before) throw new Error('the stand-in wsl.exe does not refuse');
 }
 
+/** A build that ignores the simulated-hosts file would search the real network: never open the dialog there. */
+export const honoursNearbyFile = (exe) => readFileSync(exe).includes('CORRAL_NEARBY_FIXTURE');
+
+/* ——— Windows itself: clipboard, save dialog, file permissions. No pointer or keys. ——— */
+
+async function powershell(script, data = {}) {
+  const head = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $d=[Console]::In.ReadToEnd()|ConvertFrom-Json\n";
+  const child = spawn(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(head + script, 'utf16le').toString('base64')], { windowsHide: true });
+  let text = '', trouble = '';
+  child.stdout.setEncoding('utf8').on('data', (part) => { text += part; });
+  child.stderr.on('data', (part) => { trouble += part; });
+  child.stdin.end(JSON.stringify(data).replace(/[^\x00-\x7f]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+  const [code] = await once(child, 'close');
+  if (code !== 0) throw new Error('PowerShell failed: ' + trouble.slice(0, 600));
+  return text.trim() ? JSON.parse(text) : null;
+}
+
+const FORMS = 'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $c=[Windows.Forms.Clipboard]\n';
+export const desktop = {
+  /** { files } or { text } or { image }, {} when empty, { other } when it could not be put back. */
+  clipboard: () => powershell(FORMS + `
+$r=@{}
+if($c::ContainsFileDropList()){$r.files=@($c::GetFileDropList()|%{"$_"})}
+elseif($c::ContainsText()){$r.text=$c::GetText()}
+elseif($c::ContainsImage()){$m=New-Object IO.MemoryStream; $c::GetImage().Save($m,[Drawing.Imaging.ImageFormat]::Png); $r.image=[Convert]::ToBase64String($m.ToArray())}
+else{$o=$c::GetDataObject(); if($o -and $o.GetFormats().Count){$r.other=$true}}
+$r|ConvertTo-Json -Compress`),
+  setClipboard: (content) => powershell(FORMS + `
+$o=New-Object Windows.Forms.DataObject; $any=$false
+if($d.files){$l=New-Object Collections.Specialized.StringCollection; $d.files|%{[void]$l.Add($_)}; $o.SetFileDropList($l); $any=$true}
+if($d.text){$o.SetText($d.text); $any=$true}
+if($d.image){$o.SetImage([Drawing.Image]::FromStream((New-Object IO.MemoryStream(,[Convert]::FromBase64String($d.image))))); $any=$true}
+if($any){$c::SetDataObject($o,$true,10,50)}else{$c::Clear()}`, content),
+  /** Answers the app's own save dialog through UI Automation. No path: cancel. Gives the name it proposed. */
+  saveDialog: (app, path = '') => powershell(`
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$A=[Windows.Automation.AutomationElement]; $S=[Windows.Automation.TreeScope]
+function Is($p,$v){New-Object Windows.Automation.PropertyCondition($p,$v)}
+function Both($a,$b){New-Object Windows.Automation.AndCondition($a,$b)}
+function Dialog{foreach($w in $A::RootElement.FindAll($S::Children,(Is ($A::ProcessIdProperty) $d.pid))){$f=$w.FindFirst($S::Subtree,(Is ($A::ClassNameProperty) '#32770')); if($f){return $f}}}
+function Push($w,$id){$b=$w.FindFirst($S::Descendants,(Both (Is ($A::AutomationIdProperty) $id) (Is ($A::ControlTypeProperty) ([Windows.Automation.ControlType]::Button)))); if(-not $b){return $false}; $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $true}
+$end=(Get-Date).AddSeconds(10); do{$w=Dialog; if(-not $w){Start-Sleep -m 100}}while(-not $w -and (Get-Date) -lt $end)
+if(-not $w){throw 'no save dialog'}
+$e=$w.FindFirst($S::Descendants,(Both (Is ($A::AutomationIdProperty) '1001') (Is ($A::ControlTypeProperty) ([Windows.Automation.ControlType]::Edit))))
+$v=$e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern); $r=@{proposed=$v.Current.Value; replaced=$false}
+if($d.path){$v.SetValue($d.path); [void](Push $w '1')}else{[void](Push $w '2')}
+$end=(Get-Date).AddSeconds(10)
+do{Start-Sleep -m 150; $w=Dialog; if($w -and $d.path -and -not $r.replaced){$r.replaced=Push $w 'CommandButton_6'}}while($w -and (Get-Date) -lt $end)
+if($w){[void](Push $w '2'); throw 'the save dialog did not close'}
+$r|ConvertTo-Json -Compress`, { pid: app.child.pid, path }),
+  access: (path) => powershell(`
+$a=Get-Acl -LiteralPath $d.path
+@{me=[Security.Principal.WindowsIdentity]::GetCurrent().Name; closed=$a.AreAccessRulesProtected; rules=@($a.Access|%{@{who=$_.IdentityReference.Value; kind="$($_.AccessControlType)"; rights="$($_.FileSystemRights)"; inherited=$_.IsInherited}})}|ConvertTo-Json -Compress -Depth 4`, { path }),
+  /** Keeps a file open so that it can be read but not replaced; call the result to let go. */
+  async hold(path) {
+    const child = spawn(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', "$f=[IO.File]::Open($env:E2E_PATH,'Open','Read','ReadWrite'); 'held'; [void][Console]::In.ReadToEnd()"], { windowsHide: true, env: { ...process.env, E2E_PATH: path } });
+    await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => { throw new Error('could not hold ' + path); })]);
+    return async () => { const gone = once(child, 'exit'); child.stdin.end(); await gone; };
+  },
+  /** UDP ports and child programs of the app seen while waiting; a very short-lived program can slip through. */
+  network: (app, ms) => powershell(`
+$u=@{}; $k=@{}; $end=(Get-Date).AddMilliseconds($d.ms)
+do{Get-NetUDPEndpoint -OwningProcess $d.pid -EA SilentlyContinue|%{$u["$($_.LocalAddress):$($_.LocalPort)"]=1}; Get-CimInstance Win32_Process -Filter "ParentProcessId=$($d.pid)"|%{$k[$_.Name]=1}}while((Get-Date) -lt $end)
+@{udp=@($u.Keys); programs=@($k.Keys)}|ConvertTo-Json -Compress`, { pid: app.child.pid, ms }),
+};
+
 /** The installed app in its own profile; restart() keeps the profile, dispose() removes it. */
 export class App {
-  constructor({ exe, bundle, debugPort, profile, devices }) {
-    Object.assign(this, { exe, bundle, debugPort, profile, devices, sockets: [], errors: [], bytes: [] });
+  constructor({ exe, bundle, debugPort, profile, devices, env = {} }) {
+    Object.assign(this, { exe, bundle, debugPort, profile, devices, env, sockets: [], errors: [], bytes: [] });
     this.data = [process.env.APPDATA, process.env.LOCALAPPDATA].map((root) => join(root, bundle));
   }
 
@@ -276,6 +407,7 @@ export class App {
       stdio: 'ignore',
       env: {
         ...process.env,
+        ...this.env,
         PATH: dir + ';' + process.env.SystemRoot + '\\System32',
         WEBVIEW2_USER_DATA_FOLDER: this.profile,
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + this.debugPort
@@ -330,6 +462,22 @@ export class App {
     for (const path of this.data) {
       if (basename(path) === this.bundle) rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     }
+  }
+
+  /** The devices as the app has them on disk. */
+  async savedDevices() { return JSON.parse(readFileSync(join(this.data[0], 'devices.json'), 'utf8')).devices; }
+
+  /** Press something that asks for a file and answer with this one; the system dialog never shows. */
+  async pickFile(what, path) {
+    const asked = new Promise((resolve) => this.cdp.listeners.set('Page.fileChooserOpened', resolve));
+    await this.cdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
+    try {
+      await this.click(what);
+      const chooser = await Promise.race([asked, sleep(4000)]);
+      if (!chooser) throw new Error('nothing asked for a file');
+      await this.cdp.send('DOM.setFileInputFiles', { files: [path], backendNodeId: chooser.backendNodeId });
+      return chooser.mode;
+    } finally { await this.cdp.send('Page.setInterceptFileChooserDialog', { enabled: false }); }
   }
 
   async eval(expression) {
@@ -417,8 +565,8 @@ export class App {
   async wheel(p, deltaY) { await this.move(p); await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY }); }
   async release() { await this.mouse('mouseReleased', this.pointer, 'left', 1); await sleep(500); }
 
-  async key(key, { ctrl = false, code = key, vk = 0, text } = {}) {
-    const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: ctrl ? 2 : 0 };
+  async key(key, { ctrl = false, shift = false, code = key, vk = 0, text } = {}) {
+    const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: (ctrl ? 2 : 0) + (shift ? 8 : 0) };
     await this.cdp.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, text });
     await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
     await sleep(150);
