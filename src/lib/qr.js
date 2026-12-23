@@ -15,3 +15,19 @@ export function createQrMatrix(text) {
   ));
   return { size, modules };
 }
+
+/** The same code as black and white RGBA pixels: `scale` pixels a module, a white `margin` around. */
+export function qrRaster(text, { scale = 8, margin = 32 } = {}) {
+  const matrix = createQrMatrix(text);
+  if (!matrix) return null;
+  const width = matrix.size * scale + margin * 2;
+  const data = new Uint8ClampedArray(width * width * 4).fill(255);
+  matrix.modules.forEach((cells, row) => cells.forEach((dark, col) => {
+    if (!dark) return;
+    for (let y = 0; y < scale; y++) {
+      const start = (margin + row * scale + y) * width + margin + col * scale;
+      for (let at = start; at < start + scale; at++) data.fill(0, at * 4, at * 4 + 3);
+    }
+  }));
+  return { width, height: width, data };
+}

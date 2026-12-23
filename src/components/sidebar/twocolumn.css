@@ -26,7 +26,6 @@
   min-width: 0;
   max-width: 100%;
 }
-.spaces-row .spaces-badge,
 .agents-row .agents-badge {
   flex-shrink: 1;
 }

@@ -1,6 +1,7 @@
 /**
  * Pure sidebar / New Agent intents (Stage 1 H3, K1). No clocks, storage or traffic.
  */
+import { directoryOf } from './workspaceRows.js';
 
 const FIXED_SPACES = new Set(['all', 'fav']);
 
@@ -23,8 +24,9 @@ export function resolveSidebarSelection({ spaceKey, agentUid } = {}, spaceKeys, 
 }
 
 /**
- * K1 anchor. A real Space uses its own active session if present, else its first
- * live session; All / Favorites use only the focused visible session.
+ * K1 anchor. A directory uses its active session if present, else its first live
+ * session, whichever device either is on; All / Favorites use only the focused
+ * visible session.
  *
  * @param {string|null} spaceKey
  * @param {string|null} activeUid
@@ -35,8 +37,9 @@ export function resolveNewAgentAnchor(spaceKey, activeUid, sessions) {
   const list = Array.isArray(sessions) ? sessions : [];
   const focused = activeUid ? list.find((s) => s.uid === activeUid) : null;
   if (!spaceKey || FIXED_SPACES.has(spaceKey)) return focused || null;
-  if (focused?.spaceKey === spaceKey) return focused;
-  return list.find((s) => s.spaceKey === spaceKey) || null;
+  const directory = directoryOf(spaceKey);
+  const here = (s) => directoryOf(s.spaceKey) === directory;
+  return focused && here(focused) ? focused : list.find(here) || null;
 }
 
 /**

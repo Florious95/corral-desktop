@@ -2,6 +2,8 @@ import { Client as CoreClient, ClientState as CoreClientState } from '../../deps
 import { decodeBinary } from './binary.js';
 import { isLocalUrl } from './local.js';
 import { encodeControl, decodeControl, isExtension } from './protocol.js';
+import { routeKind } from './hostIdentity.js';
+import { raceRoutes } from './routeRace.js';
 import { bookkeep, unbook, bookOf, geomTrace } from '../term/geomTrace.js';
 export { ClientState } from '../../deps/corral-core/web/js/client.js';
 
@@ -9,6 +11,11 @@ export { ClientState } from '../../deps/corral-core/web/js/client.js';
 const LOCAL_AUTH_PLACEHOLDER = 'corral-local-anonymous';
 
 export class Client extends CoreClient {
+  /**
+   * @param {Object} opts core options, plus for a paired host:
+   * @param {string[]} [opts.routes] every address of the host in dial order; each connection races them
+   * @param {(route:string)=>Promise<any>} [opts.prove] resolves once a non-loopback route proved the host
+   */
   constructor(opts = {}) {
     const local = isLocalUrl(opts.url);
     const hasToken = typeof opts.token === 'string' && opts.token.length > 0;
@@ -37,6 +44,12 @@ export class Client extends CoreClient {
         this.replaySubscriptions();
       };
     }
+    /** Addresses each (re)connection races; null for a device with one plain address. */
+    this.routes = opts.routes && !anonymous ? opts.routes : null;
+    this.prove = opts.prove;
+    /** Address of the current or last socket. */
+    this.liveUrl = opts.url;
+    this.race = null; // AbortController of the race in progress
     this.level2Workspace = null;
     this.presenceByRef = new Map();
     // Core reuses this object across reconnects and installs fresh handlers on
@@ -44,6 +57,10 @@ export class Client extends CoreClient {
     // acks or close handling; a retired socket's late callbacks are dropped.
     const attemptConnect = this.attemptConnect;
     this.attemptConnect = () => {
+      if (this.routes) {
+        this.connectRoutes();
+        return;
+      }
       attemptConnect.call(this);
       const ws = this.ws;
       if (!ws) return;
@@ -72,6 +89,8 @@ export class Client extends CoreClient {
     // or close can no longer repopulate the catalog or settle anything.
     const disconnect = this.disconnect;
     this.disconnect = () => {
+      this.race?.abort();
+      this.race = null;
       disconnect.call(this);
       this.ws = null;
     };
@@ -117,6 +136,89 @@ export class Client extends CoreClient {
       }
       onFrame(type, payload);
     };
+  }
+
+  /** One connection attempt over all routes; only its outcome changes the client's state. */
+  async connectRoutes() {
+    const race = new AbortController();
+    this.race = race;
+    this.setState(CoreClientState.CONNECTING);
+    let won;
+    try {
+      won = await raceRoutes({
+        routes: [...this.routes],
+        attempt: (route, signal) => this.openRoute(route, signal),
+        signal: race.signal,
+      });
+    } catch (err) {
+      if (this.race !== race) return;
+      this.race = null;
+      if (err?.code !== 'auth') {
+        this.handleClose({ reason: '无法连接这台主机，正在重试' });
+        return;
+      }
+      this._permanent = true;
+      this.onFrame('auth_ack', { ok: false });
+      this.handleClose({ reason: 'auth rejected' });
+      return;
+    }
+    const { ws, events } = won.value;
+    if (this.race !== race) {
+      ws.close();
+      return;
+    }
+    this.race = null;
+    this.ws = ws;
+    this.liveUrl = won.route;
+    this.lastSeq = null;
+    this.catalogSeq = null;
+    this.setState(CoreClientState.AUTHENTICATING);
+    const deliver = ([name, ev]) => {
+      if (this.ws !== ws) return;
+      if (name === 'message') this.handleMessage(ev.data);
+      else this.handleClose(ev);
+    };
+    ws.onmessage = (ev) => deliver(['message', ev]);
+    ws.onclose = (ev) => deliver(['close', ev]);
+    events.forEach(deliver); // the auth_ack, and anything that followed it
+  }
+
+  /** Proves, opens and authenticates one route. Resolves with its socket and the frames since auth_ack. */
+  async openRoute(route, signal) {
+    if (routeKind(route) !== 'loopback') await this.prove(route);
+    signal.throwIfAborted();
+    const failure = (code) => Object.assign(new Error(code), { code });
+    return new Promise((resolve, reject) => {
+      const events = [];
+      const ws = this.wsFactory(route);
+      const giveUp = (code) => {
+        ws.onopen = ws.onmessage = ws.onclose = () => {};
+        reject(failure(code));
+        try { ws.close(); } catch { /* already closed */ }
+      };
+      // Never fires for the winner; a route that authenticated too late is closed by it.
+      signal.addEventListener('abort', () => giveUp('aborted'));
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => ws.send(encodeControl('auth', { token: this.token }));
+      ws.onerror = () => {}; // the close event follows
+      ws.onclose = (ev) => {
+        if (events.length > 0) events.push(['close', ev]);
+        else giveUp('unreachable');
+      };
+      ws.onmessage = (ev) => {
+        if (events.length === 0) {
+          let ack;
+          try { ack = JSON.parse(ev.data); } catch { return; }
+          if (ack?.type !== 'auth_ack') return;
+          if (ack.payload?.ok !== true) {
+            giveUp('auth');
+            return;
+          }
+          resolve({ ws, events });
+        }
+        events.push(['message', ev]);
+      };
+    });
   }
 
   subscribe(ref, rows, cols, reason = 'user', opts) {

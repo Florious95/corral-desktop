@@ -14,6 +14,7 @@ import WindowsWindowControls from './components/chrome/WindowsWindowControls.jsx
 import WslBootstrapCard from './components/chrome/WslBootstrapCard.jsx';
 import DevicesPopover from './components/chrome/DevicesPopover.jsx';
 import AddDeviceDialog from './components/chrome/AddDeviceDialog.jsx';
+import NearbyHostsDialog from './components/chrome/NearbyHostsDialog.jsx';
 import PairingDialog from './components/chrome/PairingDialog.jsx';
 import NewAgentDialog from './components/chrome/NewAgentDialog.jsx';
 import CloseAgentDialog from './components/chrome/CloseAgentDialog.jsx';
@@ -72,6 +73,7 @@ import { resolveSidebarSelection, resolveNewAgentAnchor, isNewAgentShortcut } fr
 import { projectLayoutAgents, focusedAgent } from './lib/layoutAgents.js';
 import { getAgentFavKey, isAgentFav, toggleAgentFav } from './lib/favorites.js';
 import { isSameSpaceKey } from './lib/wslPath.js';
+import { directoryOf, mergeWorkspaceRows } from './lib/workspaceRows.js';
 import { nativeCapabilities } from './core/nativeCapabilities.js';
 import {
   readCtrlV,
@@ -136,7 +138,9 @@ export default function App({ seedDevices } = {}) {
   const [reported, setReported] = useState(() => new Map());
   const publishReported = () => setReported(new Map([...reportedRef.current].map(([uid, r]) => [uid, r.cwd])));
   const workspaces = useMemo(() => applyReportedDirectories(hostWorkspaces, reported), [hostWorkspaces, reported]);
-  const [toastMsg, setToastMsg] = useState(null);
+  // Every call is a new notice, also with the same text: its 2.5 s start again.
+  const [toast, setToast] = useState(null);
+  const setToastMsg = useCallback((text) => setToast(text ? { text } : null), []);
   const [lifecycleEvent, setLifecycleEvent] = useState(null);
   const [createPending, setCreatePending] = useState(null);
   const [closePending, setClosePending] = useState(null);
@@ -216,17 +220,8 @@ export default function App({ seedDevices } = {}) {
   const liveAgentKeysRef = useRef(new Set());
   const pendingPasteRef = useRef(new Map());
 
-  // Issue #191: 切换活跃会话/窗格/Tab时立即重置/清空状态栏提示，2500ms 自动消失
-  // A notice raised together with the switch (a close or create that itself moves the focus) stays.
-  const shownToastRef = useRef(null);
-  useEffect(() => {
-    if (toastMsg === shownToastRef.current && (activeKey || workspace.activeTabId)) {
-      setToastMsg(null);
-    }
-  }, [activeKey, workspace.activeTabId]);
-  useEffect(() => { shownToastRef.current = toastMsg; }, [toastMsg]);
-
-  const [selected, setSelected] = useState(() => LS.read('corral.selected', 'all'));
+  // 'all' | 'fav' | a directory. A saved per-device key ("device::directory") is read as its directory.
+  const [selected, setSelected] = useState(() => directoryOf(LS.read('corral.selected', 'all')));
   const [collapsed, setCollapsed] = useState(() => LS.read('corral.collapsed', false));
   const [sidebarLayout, setSidebarLayout] = useState(() => normalizeLayout(LS.read('corral.sidebarLayout')));
   const [sidebarOrder, setSidebarOrder] = useState(() => normalizeOrder(LS.read('corral.sidebarOrder')));
@@ -276,6 +271,7 @@ export default function App({ seedDevices } = {}) {
 
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [addDeviceOpen, setAddDeviceOpen] = useState(false);
+  const [nearbyOpen, setNearbyOpen] = useState(false);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [pairingPayload, setPairingPayload] = useState(null);
   const [newAgentSpace, setNewAgentSpace] = useState(null);
@@ -467,48 +463,18 @@ export default function App({ seedDevices } = {}) {
   };
 
   /* ——— 派生模型：AggregatedWorkspace[] → Space[] / Agent[] ——— */
-  const localById = useMemo(() => {
-    const m = new Map();
-    for (const d of devices) m.set(d.id, isLocalUrl(d.url));
-    return m;
-  }, [devices]);
-
   const urlById = useMemo(() => {
     const m = new Map();
     for (const d of devices) m.set(d.id, d.url);
     return m;
   }, [devices]);
 
-  // 检查已连接/已配置的主机设备列表（Issue #312）：
-  // 当客户端只有 1 台活跃/配置设备时，侧边栏行内完全隐去右侧主机名称胶囊。
-  // 仅当配置设备 > 1、勾选设备 > 1，且活跃/就绪设备 > 1（或工作区包含不同设备）时，才激活 multiDevice。
   const checkedDevices = useMemo(() => devices.filter((d) => d.checked), [devices]);
-  const activeDevices = useMemo(() => checkedDevices.filter((d) => d.state === 'ready'), [checkedDevices]);
-  const distinctWorkspaceDevices = useMemo(() => new Set(workspaces.map((w) => w.deviceId)).size, [workspaces]);
-  const isMultiDeviceEnv = devices.length > 1 && checkedDevices.length > 1;
-  const multiDevice = isMultiDeviceEnv && (activeDevices.length > 1 || distinctWorkspaceDevices > 1);
+  // 勾选多于一台时会话行标出来源；是否就绪不影响。
+  const multiDevice = checkedDevices.length > 1;
 
-  const spaces = useMemo(() => orderSpaces(workspaces.map((w) => {
-    const sessions = w.sessions || [];
-    const workingCount = sessions.filter((s) => s.state === 'working' || s.status === 'working').length;
-    const hasWorking = workingCount > 0;
-    const hasIdle = sessions.some((s) => s.state === 'idle' || s.status === 'idle');
-    const state = hasWorking ? 'working' : (hasIdle ? 'idle' : (w.aggregateState || 'unknown'));
-
-    return {
-      key: w.spaceKey,
-      deviceId: w.deviceId,
-      deviceName: w.deviceName,
-      deviceUrl: w.deviceUrl || urlById.get(w.deviceId) || '',
-      deviceLocal: !!localById.get(w.deviceId),
-      cwd: w.cwd,
-      name: w.label,
-      count: sessions.length,
-      workingCount,
-      state,
-      sessions,
-    };
-  }), pins), [workspaces, localById, urlById, pins]);
+  // One row per directory; its sessions keep their own device's space key.
+  const spaces = useMemo(() => orderSpaces(mergeWorkspaceRows(workspaces), pins), [workspaces, pins]);
 
   const newAgentTarget = useMemo(
     () => hostWorkspaces.find((w) => isSameSpaceKey(w.spaceKey, newAgentSpace)) || null,
@@ -537,11 +503,13 @@ export default function App({ seedDevices } = {}) {
           deviceId: w.deviceId,
           deviceName: w.deviceName,
           deviceUrl: w.deviceUrl || urlById.get(w.deviceId) || '',
-          deviceLocal: !!localById.get(w.deviceId),
           spaceKey: w.spaceKey,
           favSpaceKey,
           spaceName: w.label,
           title: sessionName,
+          // A Tab title never falls back to the terminal window title, so it needs the bare name.
+          name: s.name || '',
+          cwd: s.cwd || w.cwd,
           // DeviceManager already projects the authoritative DTO provider;
           // do not let the display title override it in the UI layer.
           provider: s.provider,
@@ -552,7 +520,7 @@ export default function App({ seedDevices } = {}) {
       }
     }
     return out;
-  }, [workspaces, localById, urlById, favSet]);
+  }, [workspaces, urlById, favSet]);
 
   const agentByKey = useMemo(() => new Map(allAgents.map((a) => [a.key, a])), [allAgents]);
   const favCount = useMemo(() => allAgents.reduce((count, agent) => count + (agent.fav ? 1 : 0), 0), [allAgents]);
@@ -572,7 +540,8 @@ export default function App({ seedDevices } = {}) {
     [allAgents, readyDeviceIds],
   );
 
-  const activeSpaceKey = (activeKey && agentByKey.get(activeKey)?.spaceKey) || null;
+  const activeAgentSpace = activeKey && agentByKey.get(activeKey)?.spaceKey;
+  const activeDirectory = activeAgentSpace ? directoryOf(activeAgentSpace) : null;
 
   // 行从列表消失 → 标记 closing → CLOSE_MS 后卸载侧栏行。消失不是关闭：
   // 列表抖动、筛选、重连都会让行消失，工作台布局只由确认的远端关闭修改。
@@ -599,7 +568,7 @@ export default function App({ seedDevices } = {}) {
   }, [allAgents]);
 
   const matchSelected = useCallback(
-    (a) => (selected === 'all' ? true : selected === 'fav' ? a.fav : isSameSpaceKey(a.spaceKey, selected)),
+    (a) => (selected === 'all' ? true : selected === 'fav' ? a.fav : directoryOf(a.spaceKey) === selected),
     [selected],
   );
 
@@ -628,23 +597,25 @@ export default function App({ seedDevices } = {}) {
 
   /* ——— H3：侧栏选择。Space 真正离开投影才回落 All；Agent 行仅在可见时保留，不自动重选 ——— */
   const [sidebarAgentUid, setSidebarAgentUid] = useState(null);
+  const holdersRef = useRef(null); // { key, ids }: devices that last listed the selected directory
   // Navigation (focus change) selects its row; refreshes and reappearance never do.
   useEffect(() => { setSidebarAgentUid(activeKey || null); }, [activeKey]);
   useEffect(() => {
     // A checked host whose fresh catalog has not arrived yet has not removed anything.
-    const pending = (key) => {
-      const id = deviceOfUid(key);
-      return checkedDevices.some((d) => d.id === id) && !(readyDeviceIds.has(id) && catalogsRef.current.has(id));
-    };
+    const pending = (id) => !(readyDeviceIds.has(id) && catalogsRef.current.has(id));
+    const pendingAgent = (uid) => checkedDevices.some((d) => d.id === deviceOfUid(uid) && pending(d.id));
     const spaceKeys = new Set(spaces.map((sp) => sp.key));
-    if (spaces.some((sp) => isSameSpaceKey(sp.key, selected)) || (typeof selected === 'string' && pending(selected))) {
-      spaceKeys.add(selected);
-    }
+    // Only the hosts that last listed the directory can report it gone; before it was ever seen
+    // (a cold start), any checked host may still bring it.
+    const row = spaces.find((sp) => sp.key === selected);
+    if (row) holdersRef.current = { key: selected, ids: row.members.map((m) => m.deviceId) };
+    const holders = holdersRef.current?.key === selected ? holdersRef.current.ids : null;
+    if (checkedDevices.some((d) => pending(d.id) && (!holders || holders.includes(d.id)))) spaceKeys.add(selected);
     const { spaceKey } = resolveSidebarSelection({ spaceKey: selected, agentUid: null }, spaceKeys, new Set());
     const visible = new Set(allAgents
-      .filter((a) => (spaceKey === 'all' ? true : spaceKey === 'fav' ? a.fav : isSameSpaceKey(a.spaceKey, spaceKey)))
+      .filter((a) => (spaceKey === 'all' ? true : spaceKey === 'fav' ? a.fav : directoryOf(a.spaceKey) === spaceKey))
       .map((a) => a.key));
-    if (sidebarAgentUid && pending(sidebarAgentUid)) visible.add(sidebarAgentUid);
+    if (sidebarAgentUid && pendingAgent(sidebarAgentUid)) visible.add(sidebarAgentUid);
     const next = resolveSidebarSelection({ spaceKey: selected, agentUid: sidebarAgentUid }, spaceKeys, visible);
     if (next.spaceKey !== selected) setSelected(next.spaceKey);
     if (next.agentUid !== sidebarAgentUid) setSidebarAgentUid(next.agentUid);
@@ -657,14 +628,14 @@ export default function App({ seedDevices } = {}) {
   const [reveal, setReveal] = useState(null);
   const followedRef = useRef(null);
   useEffect(() => {
-    if (!activeKey || !activeSpaceKey) return;
-    const target = [workspace.activeTabId, activeKey, activeSpaceKey].join('\n');
+    if (!activeKey || !activeDirectory) return;
+    const target = [workspace.activeTabId, activeKey, activeDirectory].join('\n');
     if (followedRef.current === target) return;
     followedRef.current = target;
-    setSelected(activeSpaceKey);
+    setSelected(activeDirectory);
     setSidebarAgentUid(activeKey);
-    setReveal({ uid: activeKey, spaceKey: activeSpaceKey });
-  }, [workspace.activeTabId, activeKey, activeSpaceKey]);
+    setReveal({ uid: activeKey, spaceKey: activeDirectory });
+  }, [workspace.activeTabId, activeKey, activeDirectory]);
 
   // "目录跟踪" decides only whether terminal-reported directories are taken up.
   const trackingRef = useRef(false);
@@ -857,22 +828,28 @@ export default function App({ seedDevices } = {}) {
     else setWslState('idle');
   }, [localWslChecked, checkAndHealWsl]);
 
-  /* ——— level2：选中某个 Space 才订二级状态流（一台设备同时只能订一个 cwd） ——— */
+  /* ——— level2：选中某个目录才订二级状态流，有这个目录的每台设备各订一个 ——— */
+  const level2Ref = useRef(new Map()); // deviceId → spaceKey
+  const level2Members = (spaces.find((sp) => sp.key === selected)?.members || []).map((m) => m.spaceKey).join('\n');
   useEffect(() => {
+    const tracked = level2Ref.current;
     if (selected === 'all' || selected === 'fav') {
+      tracked.clear();
       dm.unsubscribeLevel2();
       return;
     }
-    dm.subscribeLevel2(selected);
-    return () => {
-      const sep = String(selected).indexOf('::');
-      if (sep >= 0) {
-        dm.unsubscribeLevel2(selected.slice(0, sep));
-      } else {
-        dm.unsubscribeLevel2();
-      }
-    };
-  }, [dm, selected]);
+    const wanted = new Map(level2Members.split('\n').filter(Boolean).map((key) => [deviceOfUid(key), key]));
+    for (const [id, key] of tracked) {
+      if (wanted.get(id) === key) continue;
+      tracked.delete(id);
+      dm.unsubscribeLevel2(id);
+    }
+    for (const [id, key] of wanted) {
+      if (tracked.has(id)) continue;
+      tracked.set(id, key);
+      dm.subscribeLevel2(key);
+    }
+  }, [dm, selected, level2Members]);
 
   /* ——— 会话动作 ——— */
   const pickClickRef = useRef(false);
@@ -907,10 +884,7 @@ export default function App({ seedDevices } = {}) {
     const sessions = hostWorkspaces.flatMap((w) => (readyDeviceIds.has(w.deviceId)
       ? (w.sessions || []).map((s) => ({ uid: s.uid, deviceId: w.deviceId, ref: s.ref, cwd: s.cwd, name: s.name, spaceKey: w.spaceKey }))
       : []));
-    const key = spaceKey === 'all' || spaceKey === 'fav' || !spaceKey
-      ? spaceKey
-      : (hostWorkspaces.find((w) => isSameSpaceKey(w.spaceKey, spaceKey))?.spaceKey || spaceKey);
-    const anchor = resolveNewAgentAnchor(key, activeKey, sessions);
+    const anchor = resolveNewAgentAnchor(spaceKey, activeKey, sessions);
     if (!anchor?.ref) {
       setToastMsg('该目录没有可用的 Agent 锚点');
       return;
@@ -1401,17 +1375,25 @@ export default function App({ seedDevices } = {}) {
   ), [historyUid, historyDock, showHistory, hideHistory, clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
 
   /* ——— 设备 ——— */
-  const handleAddDevice = useCallback(({ name, url, token }) => {
+  const handleAddDevice = useCallback(({ name, url, token, hostId, routes }) => {
     const label = name || deviceSub(url).split(' · ')[0];
     // 本期只有 Local：再走一遍 Add Device 覆盖已有的那台本机，不必做编辑对话框（C-007 / R-05）。
     const locals = dm.devices.filter((d) => isLocalUrl(d.url));
     if (isLocalUrl(url) && locals.length === 1) {
       dm.updateDevice(locals[0].id, { name: label, url, token });
     } else {
-      dm.addDevice({ name: label, url, token });
+      dm.addDevice({ name: label, url, token, hostId, routes });
     }
     dm.connectAll();
     setAddDeviceOpen(false);
+    setNearbyOpen(false);
+    setDevices(dm.devices);
+  }, [dm]);
+
+  const connectPairedHost = useCallback((id) => {
+    dm.setChecked(id, true);
+    dm.connect(id);
+    setNearbyOpen(false);
     setDevices(dm.devices);
   }, [dm]);
 
@@ -1570,7 +1552,7 @@ export default function App({ seedDevices } = {}) {
         },
         {
           key: 'close',
-          label: '关闭',
+          label: '关闭 agent-cli',
           icon: icon(XIcon, { strokeWidth: 2 }),
           color: 'var(--danger)',
           separator: true,
@@ -1742,7 +1724,7 @@ export default function App({ seedDevices } = {}) {
   const pointerRef = useRef(null); // last { x, y } inside the window, else null
   const pressedRef = useRef(false);
   const overlayOpenRef = useRef(false);
-  overlayOpenRef.current = menu !== null || devicesOpen || settingsOpen || addDeviceOpen || pairingOpen
+  overlayOpenRef.current = menu !== null || devicesOpen || settingsOpen || addDeviceOpen || nearbyOpen || pairingOpen
     || newAgentSpace !== null || closeConfirmAgent !== null;
 
   useEffect(() => {
@@ -1916,6 +1898,7 @@ export default function App({ seedDevices } = {}) {
               visibleUids={visibleLeaves}
               draggingUid={draggingUid}
               agentsByUid={layoutAgentByKey}
+              sessionBindings={workspace.sessionBindings}
               onSelectTab={handleSelectTab}
               onCloseTab={handleCloseTab}
               onCreateTab={handleCreateTab}
@@ -1990,8 +1973,19 @@ export default function App({ seedDevices } = {}) {
       <AddDeviceDialog
         open={addDeviceOpen}
         onSubmit={handleAddDevice}
+        onNearby={() => { setAddDeviceOpen(false); setNearbyOpen(true); }}
         onCancel={() => setAddDeviceOpen(false)}
       />
+
+      {nearbyOpen && (
+        <NearbyHostsDialog
+          devices={devices}
+          onConnectPaired={connectPairedHost}
+          onRegister={handleAddDevice}
+          onManual={() => { setNearbyOpen(false); setAddDeviceOpen(true); }}
+          onCancel={() => setNearbyOpen(false)}
+        />
+      )}
 
       <PairingDialog
         open={pairingOpen}
@@ -2003,7 +1997,7 @@ export default function App({ seedDevices } = {}) {
 
       <NewAgentDialog
         open={newAgentSpace !== null}
-        spaceName={newAgentTarget?.label || newAgentTarget?.cwd || ''}
+        spaceName={spaces.find((sp) => sp.key === newAgentTarget?.cwd)?.name || newAgentTarget?.cwd || ''}
         launchers={newAgentLaunchers}
         loading={!!createPending}
         onCreate={handleCreateAgent}
@@ -2030,7 +2024,7 @@ export default function App({ seedDevices } = {}) {
       <div ref={overlayRef} className="dropzone-overlay" aria-hidden="true" />
       <div ref={ghostRef} className="tab-drag-ghost" aria-hidden="true" />
 
-      <Toast message={toastMsg} onDone={() => setToastMsg(null)} />
+      <Toast message={toast?.text} stamp={toast} onDone={() => setToastMsg(null)} />
     </div>
   );
 }

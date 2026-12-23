@@ -437,7 +437,7 @@ export class TerminalView {
     this._hasFit = false;
     this._pendingCols = null;
     this._pendingRows = null;
-    this._lastWheelAt = 0;
+    this._lastWheelAt = -Infinity;
     this._disposed = false;
     this._hasPainted = false;
     this._fixedGrid = null;
@@ -546,17 +546,6 @@ export class TerminalView {
       if (line <= 0 && this._lastScrollLine > 0) this.onHistoryBoundary();
       this._lastScrollLine = line;
     });
-    // scrollback=0 时视口永远不可滚，onScroll 不会触发；上滚手势是唯一的「要更早历史」信号。
-    this._onWheel = (ev) => {
-      if (ev.deltaY >= 0) return;
-      const buf = this.term.buffer && this.term.buffer.active;
-      if (buf && buf.viewportY > 0) return; // 还能本地往上滚，先滚本地
-      const now = Date.now();
-      if (now - this._lastWheelAt < WHEEL_THROTTLE_MS) return;
-      this._lastWheelAt = now;
-      this.onHistoryBoundary();
-    };
-    this.container.addEventListener('wheel', this._onWheel, { passive: true });
     if (typeof window !== 'undefined' && window.matchMedia && !this._customTheme) {
       this._themeMql = window.matchMedia('(prefers-color-scheme: dark)');
       // The app's data-theme wins over the OS: a forced light or dark theme must survive an OS change.
@@ -1378,6 +1367,23 @@ export class TerminalView {
     return true;
   }
 
+  /**
+   * 宿主捕获阶段拦下的滚轮，每个事件调用一次：普通屏、未开鼠标报告、本地回滚已到顶时继续上滚
+   * 就是「要更早历史」。只发这个信号，远端滚动由调用方照旧处理。
+   * @returns {boolean} 本次是否发出了信号
+   */
+  handleHistoryWheel(deltaY) {
+    if (this._disposed || !(deltaY < 0)) return false;
+    const buf = this.term.buffer?.active;
+    if (buf?.type === 'alternate' || buf?.viewportY > 0) return false;
+    if ((this.term.modes?.mouseTrackingMode ?? 'none') !== 'none') return false;
+    const now = Date.now();
+    if (now - this._lastWheelAt < WHEEL_THROTTLE_MS) return false;
+    this._lastWheelAt = now;
+    this.onHistoryBoundary();
+    return true;
+  }
+
   clear() {
     this._cancelWriteSchedule();
     this._writeQueue.length = 0;
@@ -1529,7 +1535,6 @@ export class TerminalView {
       this._themeMql = null;
       this._themeListener = null;
     }
-    if (this._onWheel && this.container) this.container.removeEventListener('wheel', this._onWheel);
     if (this._dataDisposable) this._dataDisposable.dispose();
     if (this._binaryDisposable) this._binaryDisposable.dispose();
     if (this._scrollDisposable) this._scrollDisposable.dispose();

@@ -3,7 +3,6 @@ import { useLayoutEffect, useRef } from 'react';
 import { FolderIcon, GitBranchIcon, GridIcon, StarIcon, PlusIcon, PinIcon } from '../../lib/icons.jsx';
 import { isBranchWorkspace } from '../../lib/branchWorkspace.js';
 import { isSameSpaceKey } from '../../lib/wslPath.js';
-import { formatDeviceBadge, getDeviceBadgeTitle } from '../../lib/deviceBadge.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 
 const SLIDE = { duration: 380, easing: 'cubic-bezier(.2, .8, .2, 1)' }; // --d-reorder / --ease
@@ -22,9 +21,6 @@ function SpaceRow({
   workingCount = 0,
   selected,
   pinned = false,
-  badge,
-  badgeTitle,
-  badgeLocal,
   spaceKey,
   onClick,
   onContextMenu,
@@ -55,14 +51,6 @@ function SpaceRow({
           <PlusIcon size={13} strokeWidth={2} />
         </button>
       ) : null}
-      {badge ? (
-        <span
-          className={`spaces-badge${badgeLocal ? ' is-local' : ''}`}
-          title={badgeTitle || badge}
-        >
-          {badge}
-        </span>
-      ) : null}
       <div className="spaces-row-counts">
         <span
           className={`spaces-count-working${isWorking ? ' is-working is-active' : ' is-idle is-zero'}`}
@@ -92,7 +80,6 @@ function SpaceRow({
  * @param {(key:string) => void} props.onSelect
  * @param {(e:MouseEvent, key:string) => void} props.onContextMenu
  * @param {(spaceKey:string) => void} [props.onNewAgent]
- * @param {boolean} props.multiDevice
  */
 export default function SpacesList({
   spaces,
@@ -107,7 +94,6 @@ export default function SpacesList({
   onSelect,
   onContextMenu,
   onNewAgent,
-  multiDevice,
 }) {
   // 反向弹性列以底边为滚动原点，增删行或调整窗口时原生保持底距。
   const listRef = useRef(null);
@@ -169,12 +155,6 @@ export default function SpacesList({
       />
       {spaces.map((sp) => {
         const workingCount = sp.workingCount ?? (sp.sessions?.filter((s) => s.state === 'working' || s.status === 'working').length || 0);
-        const badgeLabel = multiDevice
-          ? formatDeviceBadge(sp.deviceName, { deviceLocal: sp.deviceLocal, deviceUrl: sp.deviceUrl })
-          : null;
-        const badgeTitle = multiDevice
-          ? getDeviceBadgeTitle(sp.deviceName, { deviceUrl: sp.deviceUrl })
-          : null;
 
         return (
           <SpaceRow
@@ -185,9 +165,6 @@ export default function SpacesList({
             count={sp.count}
             workingCount={workingCount}
             selected={isSameSpaceKey(selected, sp.key)}
-            badge={badgeLabel}
-            badgeTitle={badgeTitle}
-            badgeLocal={sp.deviceLocal}
             spaceKey={sp.key}
             onClick={() => onSelect(sp.key)}
             onContextMenu={(e) => onContextMenu(e, sp.key)}

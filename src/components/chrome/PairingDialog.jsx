@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { buildPairingPayload, reachableWsUrls, serializePairingPayload } from '../../core/pairing.js';
 import { isLocalUrl } from '../../core/local.js';
-import { createQrMatrix } from '../../lib/qr.js';
+import { createQrMatrix, qrRaster } from '../../lib/qr.js';
+import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 import { XIcon } from '../../lib/icons.jsx';
 import './chrome.css';
 
@@ -26,6 +27,16 @@ function browserReachableHost() {
 
 function hostValues(value) {
   return String(value || '').split(/[\s,]+/).map((host) => host.trim()).filter(Boolean);
+}
+
+async function qrPng(value) {
+  const { width, height, data } = qrRaster(value);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 function PairingQr({ value }) {
@@ -60,13 +71,14 @@ function PairingQr({ value }) {
  * @param {boolean} props.open
  * @param {{v:number,url:string,token:string,ts_authkey:string,candidates:string[]}|null} props.payload
  * @param {() => void} props.onCancel
- * @param {(message:string) => void} [props.onCopied]
+ * @param {(message:string) => void} [props.onCopied]  复制或保存图片的结果提示
  * @param {(token:string) => void} [props.onSaveToken]
  */
 export default function PairingDialog({ open, payload, onCancel, onCopied, onSaveToken }) {
   const [token, setToken] = useState('');
   const [hosts, setHosts] = useState('');
   const [copyState, setCopyState] = useState('');
+  const [saving, setSaving] = useState(false);
   const configuredToken = typeof payload?.token === 'string' ? payload.token : '';
   const hasHostId = Boolean(payload?.host_id);
   const loopback = isLocalUrl(payload?.url);
@@ -127,6 +139,20 @@ export default function PairingDialog({ open, payload, onCancel, onCopied, onSav
     } catch {
       setCopyState(editableToken ? '已保存，复制失败' : '复制失败');
       onCopied?.(editableToken ? 'Token 已保存，复制失败，请重试' : '复制失败，请重试');
+    }
+  };
+
+  const saveImage = async () => {
+    setSaving(true);
+    try {
+      if (await nativeCapabilities.pairingImage.save(await qrPng(value))) {
+        onCopied?.('二维码已保存');
+        if (editableToken) onSaveToken?.(token.trim());
+      }
+    } catch {
+      onCopied?.('保存二维码失败');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -196,6 +222,11 @@ export default function PairingDialog({ open, payload, onCancel, onCopied, onSav
                 <button type="button" className="chr-btn-reset chr-btn" onClick={copy}>
                   {copyState || (editableToken ? '保存并复制配对信息' : '复制配对链接 / Token')}
                 </button>
+                {nativeCapabilities.environment === 'tauri' && (
+                  <button type="button" className="chr-btn-reset chr-btn" disabled={saving} onClick={saveImage}>
+                    保存二维码
+                  </button>
+                )}
                 <button type="button" className="chr-btn-reset chr-btn chr-btn-primary" onClick={onCancel}>
                   完成
                 </button>

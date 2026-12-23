@@ -2,6 +2,7 @@ import React, { useMemo, useState, useRef, useEffect, useLayoutEffect, useCallba
 import ProviderIcon from '../sidebar/ProviderIcon.jsx';
 import { XIcon, PlusIcon, TerminalIcon } from '../../lib/icons.jsx';
 import { getLeaves, isBlankTab } from '../../lib/workspaceLayout.js';
+import { automaticTabTitle } from '../../lib/tabTitle.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 
 const useIsomorphicLayoutEffect =
@@ -64,6 +65,20 @@ function TabIcon({ agent, status }) {
 }
 
 /**
+ * 标签标题：自定义标题 → 空白页 "Terminal" → 焦点会话的自动标题。不附窗格数，不用终端窗口标题。
+ */
+function tabTitle(tab, uid, agent, bindings) {
+  if (tab.name) return tab.name;
+  if (isBlankTab(tab)) return 'Terminal';
+  const saved = bindings?.find((b) => b.uid === uid);
+  return automaticTabTitle({
+    name: agent?.name ?? agent?.title,
+    savedName: saved?.name,
+    cwd: agent?.cwd || saved?.cwd,
+  });
+}
+
+/**
  * 全局会话选项卡栏（TabBar）
  *
  * @param {Object} props
@@ -71,6 +86,7 @@ function TabIcon({ agent, status }) {
  * @param {string|null} props.activeUid
  * @param {string[]} [props.visibleUids]
  * @param {Map<string, Object>} props.agentsByUid
+ * @param {Array<{uid:string,name:string,cwd:string}>} [props.sessionBindings] 工作台快照里保存的会话名与目录
  * @param {(uid: string) => void} props.onSelectTab
  * @param {(uid: string) => void} props.onCloseTab
  * @param {(e: React.MouseEvent, tab: { uid: string, pinned: boolean }) => void} props.onContextMenu
@@ -82,6 +98,7 @@ export default function TabBar({
   visibleUids = [],
   draggingUid = null,
   agentsByUid = new Map(),
+  sessionBindings,
   onSelectTab,
   onCloseTab,
   onCreateTab,
@@ -252,8 +269,7 @@ export default function TabBar({
               ? tab.activeUid
               : (leaves[0] || tab.activeUid || tab.uid);
             const agent = effectiveActiveUid ? agentsByUid.get(effectiveActiveUid) : agentsByUid.get(tab.uid);
-            const activeTitle = isBlankTab(tab) ? 'Terminal' : agent ? agent.title : (effectiveActiveUid || tab.uid);
-            const title = tab.name || (leaves.length > 1 ? `${activeTitle} (${leaves.length})` : activeTitle);
+            const title = tabTitle(tab, effectiveActiveUid, agent, sessionBindings);
             const subtitle = agent ? `${title} (${agent.deviceName})` : title;
             const isVisible = visibleUids.includes(tabKey) || (tab.activeUid && visibleUids.includes(tab.activeUid));
             const isDragging = tabKey === draggingUid || tab.uid === draggingUid;
@@ -301,7 +317,7 @@ export default function TabBar({
           }}
         />
 
-        {regularTabs.map((tab, idx) => {
+        {regularTabs.map((tab) => {
           const tabKey = tab.id || tab.uid;
           const isActive = activeTabId ? tabKey === activeTabId : (tabKey === activeUid || tab.uid === activeUid);
           const leaves = (tab.root && typeof tab.root === 'object') ? getLeaves(tab.root) : (tab.activeUid ? [tab.activeUid] : (tab.uid ? [tab.uid] : []));
@@ -309,21 +325,9 @@ export default function TabBar({
             ? tab.activeUid
             : (leaves[0] || tab.activeUid || tab.uid);
           const agent = effectiveActiveUid ? agentsByUid.get(effectiveActiveUid) : agentsByUid.get(tab.uid);
-          const activeTitle = agent ? agent.title : (effectiveActiveUid || tab.uid);
 
           const isBlank = isBlankTab(tab);
-          let title;
-          if (tab.name) {
-            title = tab.name;
-          } else if (isBlank) {
-            title = 'Terminal';
-          } else if (tab.activeUid || agent) {
-            title = leaves.length > 1 ? `${activeTitle} (${leaves.length})` : activeTitle;
-          } else if (tab.uid && !tab.uid.startsWith('tab-')) {
-            title = tab.uid;
-          } else {
-            title = `工作区 ${idx + 1}`;
-          }
+          const title = tabTitle(tab, effectiveActiveUid, agent, sessionBindings);
 
           const subtitle = agent ? `${title} (${agent.deviceName})` : title;
           const isVisible = visibleUids.includes(tabKey) || (tab.activeUid && visibleUids.includes(tab.activeUid));

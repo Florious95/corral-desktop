@@ -16,9 +16,12 @@ import { Client, ClientState } from './client.js';
 import { inferCanonicalProvider, normalizeProvider, DEFAULT_LAUNCHERS } from './providers.js';
 import { uploadImage } from './upload.js';
 import { DEFAULT_LOCAL_DEVICE, isLocalUrl } from './local.js';
+import { askWhoami, dialOrder, isHostId, probeTarget, proveRoute } from './hostIdentity.js';
+import { nativeCapabilities } from './nativeCapabilities.js';
 import { buildPairingPayload } from './pairing.js';
 import { normalizeCwd, isSameSpaceKey, windowsToWsl } from '../lib/wslPath.js';
 import { safeRandomUUID } from '../lib/uuid.js';
+import { directoryLabels } from '../lib/workspaceRows.js';
 import * as store from './store.js';
 
 const MODEL_DEBOUNCE_MS = 100;
@@ -85,40 +88,16 @@ export function providerOf(name, serverProvider) {
   return norm;
 }
 
-function segmentsOf(cwd) {
-  return String(cwd || '').split('/').filter(Boolean);
-}
-
-function tail(segments, depth) {
-  return segments.length === 0 ? '/' : segments.slice(-depth).join('/');
-}
-
-/**
- * basename labels, extended leftwards one path segment at a time until each
- * colliding group is unique (§2.3). Same cwd on two devices can never separate —
- * the device badge disambiguates those, so the loop stops when nothing grows.
- */
 function labelSpaces(spaces) {
-  const segs = spaces.map((s) => segmentsOf(s.cwd));
-  const labels = segs.map((s) => tail(s, 1));
-  for (let depth = 1; depth < 32; depth++) {
-    const groups = new Map();
-    labels.forEach((l, i) => {
-      const g = groups.get(l);
-      if (g) g.push(i); else groups.set(l, [i]);
-    });
-    let grew = false;
-    for (const idxs of groups.values()) {
-      if (idxs.length < 2) continue;
-      for (const i of idxs) {
-        const next = tail(segs[i], depth + 1);
-        if (next !== labels[i]) { labels[i] = next; grew = true; }
-      }
-    }
-    if (!grew) break;
-  }
+  const labels = directoryLabels(spaces.map((s) => s.cwd));
   spaces.forEach((s, i) => { s.label = labels[i]; });
   return spaces;
+}
+
+/** Every address a device may be dialled at, in dial order; a paired host uses private routes or loopback only. */
+function dialList(d) {
+  const routes = dialOrder([d.url, ...(d.routes || [])]);
+  return isLocalUrl(d.url) ? [d.url, ...routes] : routes;
 }
 
 /**
@@ -136,6 +115,7 @@ export class DeviceManager {
    * @param {Object} [opts]
    * @param {Storage} [opts.storage]
    * @param {(url:string)=>WebSocket} [opts.wsFactory]
+   * @param {{whoami:Function,identify:Function}} [opts.hostProbe] identity requests; default: the native commands
    * @param {boolean} [opts.autoLocal] add the default loopback Local device
    * @param {{baseMs:number,maxMs:number,factor:number,jitter:number}} [opts.backoff]
    * @param {number} [opts.modelDebounceMs]
@@ -160,6 +140,7 @@ export class DeviceManager {
     this.nativeInvoke = opts.nativeInvoke;
     this.fetchImpl = opts.fetchImpl;
     this.cryptoImpl = opts.cryptoImpl;
+    this.hostProbe = opts.hostProbe || nativeCapabilities.hostIdentity;
     this.modelDebounceMs = opts.modelDebounceMs ?? MODEL_DEBOUNCE_MS;
 
     this.onModelChange = opts.onModelChange || (() => {});
@@ -211,7 +192,7 @@ export class DeviceManager {
 
   // ---- devices ----
 
-  /** @returns {{id,name,url,checked,state,lastError}[]} ⛔ never carries token. */
+  /** @returns {{id,name,url,hostId,checked,state,lastError}[]} ⛔ never carries token. */
   get devices() {
     return this._devices.map((d) => {
       const st = this._status.get(d.id);
@@ -219,6 +200,7 @@ export class DeviceManager {
         id: d.id,
         name: d.name,
         url: d.url,
+        hostId: d.hostId ?? null,
         checked: d.checked,
         state: st?.state ?? ClientState.STOPPED,
         lastError: st?.lastError ?? null,
@@ -226,10 +208,26 @@ export class DeviceManager {
     });
   }
 
-  /** @returns {string} the new deviceId */
-  addDevice({ name, url, token }) {
+  /**
+   * A known `hostId` updates that host's record, checks it and reconnects it; anything else is a
+   * new record. A loopback address is always a plain local record.
+   * @returns {string} the deviceId
+   */
+  addDevice({ name, url, token, hostId, routes }) {
+    const host = isHostId(hostId) && !isLocalUrl(url)
+      ? { hostId, routes: dialOrder(routes).filter((route) => route !== url) }
+      : null;
+    const known = host && this._devices.find((d) => d.hostId === hostId);
+    if (known) {
+      known.checked = true;
+      this.updateDevice(known.id, { name, url, token, routes: host.routes });
+      this._persistDevices();
+      if (this._connected) this.reconnect(known.id);
+      this._emitDevices();
+      return known.id;
+    }
     const id = safeRandomUUID(this.cryptoImpl);
-    this._devices.push({ id, name, url, token, checked: true });
+    this._devices.push({ id, name, url, token, ...host, checked: true });
     this._persistDevices();
     if (this._connected) this._spawn(id);
     this._emitDevices();
@@ -237,19 +235,18 @@ export class DeviceManager {
     return id;
   }
 
-  /** Name-only edits keep the socket; url/token edits rebuild the connection. */
+  /** Name-only edits keep the socket; url/token/routes edits rebuild the connection. */
   updateDevice(id, patch = {}) {
     const d = this._devices.find((x) => x.id === id);
     if (!d) return false;
-    const changed = (patch.name !== undefined && patch.name !== d.name)
-      || (patch.url !== undefined && patch.url !== d.url)
-      || (patch.token !== undefined && patch.token !== d.token);
-    if (!changed) return true;
     const reconnect = (patch.url !== undefined && patch.url !== d.url)
-      || (patch.token !== undefined && patch.token !== d.token);
+      || (patch.token !== undefined && patch.token !== d.token)
+      || (patch.routes !== undefined && patch.routes.join() !== (d.routes || []).join());
+    if (!reconnect && (patch.name === undefined || patch.name === d.name)) return true;
     if (patch.name !== undefined) d.name = patch.name;
     if (patch.url !== undefined) d.url = patch.url;
     if (patch.token !== undefined) d.token = patch.token;
+    if (patch.routes !== undefined) d.routes = patch.routes;
     this._persistDevices();
     if (reconnect) {
       // The replacement connection keeps mirroring what the open panes show.
@@ -402,7 +399,8 @@ export class DeviceManager {
   /**
    * Explicitly hand pairing material to the QR modal. Prefer a reachable
    * non-loopback device, then fall back to a configured loopback entry.
-   * If local host identity is known, binds host_id and metadata (Issue #207).
+   * If local host identity is known, binds host_id and metadata (Issue #207); a paired
+   * remote host carries its own identity and every route.
    * @returns {{v:number,url:string,token:string,ts_authkey:string,candidates:string[],host_id?:string,port?:number,name?:string}|null}
    */
   createPairingPayload() {
@@ -410,7 +408,18 @@ export class DeviceManager {
     const source = withToken.find((d) => !isLocalUrl(d.url)) || withToken[0];
     if (!source) return null;
     const identity = isLocalUrl(source.url) ? this._localHostIdentity : null;
+    const routes = source.hostId ? dialList(source) : [];
     try {
+      if (routes.length > 0) {
+        return buildPairingPayload({
+          url: routes[0],
+          token: source.token,
+          candidates: routes,
+          host_id: source.hostId,
+          name: source.name,
+          port: probeTarget(routes[0]).port,
+        });
+      }
       return buildPairingPayload({
         url: source.url,
         token: source.token,
@@ -706,7 +715,8 @@ export class DeviceManager {
     if (!t || !d) throw new Error('未找到设备');
     if (epoch === null || this.liveEpoch(uid) !== epoch) throw new Error('未连接，图片未发送');
     const path = await uploadImage({
-      url: d.url,
+      // The address in use, not the saved one: only it has proved it may see the token.
+      url: t.client.liveUrl || d.url,
       token: d.token,
       name: attachment?.name,
       mime: attachment?.mime,
@@ -816,6 +826,10 @@ export class DeviceManager {
     const client = new Client({
       url: d.url,
       token,
+      ...(d.hostId ? {
+        routes: dialList(d),
+        prove: (url) => proveRoute({ url, hostId: d.hostId, token, probe: this.hostProbe, cryptoImpl: this.cryptoImpl }),
+      } : {}),
       wsFactory: this.wsFactory,
       backoff: this.backoff,
       // Client drops events of its own retired sockets; this drops every event of a
@@ -875,6 +889,34 @@ export class DeviceManager {
     this._launchers.delete(deviceId);
   }
 
+  /**
+   * Ask a connected paired host for its other addresses. Each one is saved only after it proved
+   * itself, for the next race; the current connection stays. Failures are silent.
+   */
+  async _learnRoutes(deviceId) {
+    const client = this._clients.get(deviceId);
+    const find = () => this._devices.find((x) => x.id === deviceId);
+    const { hostId, token } = find();
+    try {
+      const reply = await askWhoami(this.hostProbe, probeTarget(client.liveUrl));
+      if (reply.host_id !== hostId || !Array.isArray(reply.addresses)) return;
+      const scheme = new URL(client.liveUrl).protocol;
+      const known = dialList(find());
+      const fresh = dialOrder(reply.addresses.map((ip) => `${scheme}//${ip}:${reply.port}/ws`))
+        .filter((url) => !known.includes(url));
+      const proven = (await Promise.all(fresh.map((url) => (
+        proveRoute({ url, hostId, token, probe: this.hostProbe, cryptoImpl: this.cryptoImpl }).then(() => url, () => null)
+      )))).filter(Boolean);
+      const d = find();
+      // Paired again meanwhile: these proofs belong to the previous identity or token.
+      if (proven.length === 0 || d?.hostId !== hostId || d.token !== token) return;
+      d.routes = dialOrder([...(d.routes || []), ...proven]).filter((url) => url !== d.url);
+      const current = this._clients.get(deviceId);
+      if (current?.routes) current.routes = dialList(d);
+      this._persistDevices(false);
+    } catch { /* the known routes stay as they are */ }
+  }
+
   _onState(deviceId, state) {
     // Reconnect replays level2_subscribe, and the server restarts its seq with
     // it — forget the old one so the first frame back isn't read as a gap.
@@ -914,6 +956,7 @@ export class DeviceManager {
     }
     this._setStatus(deviceId, { state, lastError: ok ? null : undefined, authRejected: ok ? false : undefined });
     this._scheduleModel();
+    if (ok && this._devices.find((d) => d.id === deviceId)?.hostId) this._learnRoutes(deviceId);
   }
 
   _recordListingSessions(deviceId, payload) {

@@ -6,7 +6,7 @@ import { AGENT_ROW_HEIGHT as ROW, sortAgents, visibleWindow } from './agentWindo
 import { keepBottomDistance, orderRows } from '../../lib/sidebarOrder.js';
 import { sweepPicks } from './sweep.js';
 import './pick.css';
-import { formatDeviceBadge, getDeviceBadgeTitle } from '../../lib/deviceBadge.js';
+import { deviceBadgeText } from '../../lib/deviceBadge.js';
 
 const MIN_H = ROW * 2;
 
@@ -38,19 +38,13 @@ const sameAgentRow = (prev, next) => {
     && a.fav === b.fav
     && a.spaceName === b.spaceName
     && a.deviceName === b.deviceName
-    && a.deviceLocal === b.deviceLocal
     && a.deviceUrl === b.deviceUrl;
 };
 
 const AgentRow = memo(function AgentRow({
   agent: ag, top, isActive = false, isPicked, isClosing, onOpen, onContextMenu, multiDevice, onPointerDown,
 }) {
-  const badgeLabel = multiDevice
-    ? formatDeviceBadge(ag.deviceName, { deviceLocal: ag.deviceLocal, deviceUrl: ag.deviceUrl })
-    : null;
-  const badgeTitle = multiDevice
-    ? getDeviceBadgeTitle(ag.deviceName, { deviceUrl: ag.deviceUrl })
-    : null;
+  const badge = multiDevice ? deviceBadgeText(ag.deviceName, ag.deviceUrl) : null;
   return (
     <div
       className={`agents-row agents-item${isActive ? ' is-active' : ''}${isPicked ? ' is-picked' : ''}`}
@@ -87,14 +81,7 @@ const AgentRow = memo(function AgentRow({
           ) : null}
           {ag.fav ? <StarIcon size={12} fill="var(--amber-deep)" /> : null}
         </span>
-        {multiDevice && badgeLabel ? (
-          <span
-            className={`agents-badge${ag.deviceLocal ? ' is-local' : ''}`}
-            title={badgeTitle || badgeLabel}
-          >
-            {badgeLabel}
-          </span>
-        ) : null}
+        {badge ? <span className="agents-badge" title={badge}>{badge}</span> : null}
       </div>
     </div>
   );

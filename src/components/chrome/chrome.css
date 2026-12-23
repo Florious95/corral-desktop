@@ -1007,6 +1007,97 @@
 .add-select {
   cursor: default;
 }
+.add-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.add-source {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-input);
+  border-radius: var(--r-8);
+  font-size: var(--fs-13);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--d-hover);
+}
+.add-source > svg {
+  flex: none;
+}
+.add-source:hover:not(:disabled) {
+  background-color: var(--hover-2);
+}
+.add-source:active:not(:disabled) {
+  background-color: var(--active-1);
+}
+.add-source:disabled {
+  opacity: 0.5;
+}
+.add-source-detail {
+  display: block;
+  font-size: var(--fs-11);
+  color: var(--text-muted);
+}
+
+/* ---------- 附近主机 ---------- */
+.nearby-hint {
+  margin: 0 0 14px;
+  font-size: var(--fs-12);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.nearby-list {
+  max-height: 216px;
+  overflow-y: auto;
+  margin-bottom: 14px;
+}
+.nearby-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-8);
+  font-size: var(--fs-13);
+  color: var(--text);
+}
+.nearby-row:hover {
+  background-color: var(--hover-2);
+}
+.nearby-row.is-selected {
+  background-color: var(--hover-4);
+}
+.nearby-row > input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--action-primary-bg, var(--ink-800));
+}
+.nearby-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nearby-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-10);
+  font-weight: 500;
+  background: var(--badge-remote-bg);
+  color: var(--badge-remote-fg);
+}
+.nearby-tag.is-paired {
+  background: var(--badge-local-bg);
+  color: var(--badge-local-fg);
+}
+.nearby-manual {
+  margin-right: auto;
+}
 
 /* ---------- §4.6 Toast ---------- */
 .toast-pos {

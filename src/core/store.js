@@ -1,4 +1,5 @@
 import { isLocalUrl } from './local.js';
+import { dialOrder, isHostId } from './hostIdentity.js';
 import { nativeCapabilities } from './nativeCapabilities.js';
 
 /*
@@ -77,6 +78,11 @@ export function favKey(deviceId, cwd, sessionName) {
   return `${deviceId}::${cwd}::${sessionName}`;
 }
 
+/** The stored shape; hostId and routes exist only for a paired host. */
+function deviceRecord({ id, name, url, token, hostId, routes }) {
+  return { id, name, url, token, ...(hostId ? { hostId } : {}), ...(hostId && routes?.length ? { routes } : {}) };
+}
+
 function normalizeDevices(raw) {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -84,10 +90,14 @@ function normalizeDevices(raw) {
       && ['id', 'name', 'url', 'token'].every((k) => typeof d[k] === 'string')
       && d.id.length > 0 && d.name.length > 0 && d.url.length > 0
       && (d.token.length > 0 || isLocalUrl(d.url)))
-    .map((d) => ({ id: d.id, name: d.name, url: d.url, token: d.token }));
+    .map((d) => deviceRecord({
+      ...d,
+      hostId: isHostId(d.hostId) ? d.hostId : null,
+      routes: dialOrder(d.routes).filter((route) => route !== d.url),
+    }));
 }
 
-/** @returns {{id:string,name:string,url:string,token:string}[]} tokens included — internal use only. */
+/** @returns {{id:string,name:string,url:string,token:string,hostId?:string,routes?:string[]}[]} tokens included — internal use only. */
 export function loadDevices(storage) {
   // Desktop shell: never read pairing material from localStorage (UI-SPEC §7.4).
   if (isNativeDesktop()) return [];
@@ -95,7 +105,7 @@ export function loadDevices(storage) {
 }
 
 export function saveDevices(devices, storage) {
-  const payload = devices.map((d) => ({ id: d.id, name: d.name, url: d.url, token: d.token }));
+  const payload = devices.map(deviceRecord);
   if (isNativeDesktop()) {
     queueSecureSave(payload);
     return true;

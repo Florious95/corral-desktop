@@ -1,6 +1,7 @@
 /* Desktop/mobile onboarding payload (corral-core protocol.md §2.1). */
 
 import { isLocalUrl } from './local.js';
+import { dialOrder, isHostId } from './hostIdentity.js';
 
 export const PAIRING_VERSION = 1;
 const WS_RE = /^wss?:\/\/[^\s]+$/i;
@@ -133,6 +134,24 @@ export function parsePairingPayload(value) {
   } catch {
     return null;
   }
+}
+
+/**
+ * A pairing payload as the add-device form takes it, or null when it cannot be used here.
+ * With a host id: every private address is a route of that host, or a loopback primary is the
+ * plain local record. Without one: its candidates are offered as they are.
+ * @returns {{url:string,token:string,name:string,candidates:string[],hostId:string|null,routes:string[],identified:boolean}|null}
+ */
+export function parseDevicePairing(value) {
+  const hit = parsePairingPayload(value);
+  if (!hit) return null;
+  const { url, token, name = '', candidates, host_id: hostId } = hit;
+  if (!hostId) return { url, token, name, candidates, hostId: null, routes: [], identified: false };
+  const routes = dialOrder([url, ...candidates]);
+  if (!isHostId(hostId) || (routes.length === 0 && !isLocalUrl(url))) return null;
+  return routes.length > 0
+    ? { url: routes[0], token, name, candidates: [], hostId, routes, identified: true }
+    : { url, token, name, candidates: [], hostId: null, routes: [], identified: true };
 }
 
 export { validWsUrl };

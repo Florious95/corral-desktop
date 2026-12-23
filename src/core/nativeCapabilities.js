@@ -70,14 +70,21 @@ async function getTauriInvoke() {
   return cachedTauriInvoke;
 }
 
-/** Tauri commands reject with the plain Err(String) code; WSL callers read err.message. */
-async function invokeWsl(cmd, args) {
+/** Tauri commands reject with the plain Err(String) code; callers read err.message. */
+async function invokeNative(cmd, args) {
   const { invoke } = await import('@tauri-apps/api/core');
   try {
     return await invoke(cmd, args);
   } catch (err) {
     throw typeof err === 'string' ? new Error(err) : err;
   }
+}
+
+/** Commands only the desktop shell has: a test override, the shell, or a refusal. */
+function invokeShell(override, cmd, args) {
+  if (override) return override(args);
+  if (detectNativeEnvironment() !== 'tauri') return Promise.reject(new Error('unsupported_platform'));
+  return invokeNative(cmd, args);
 }
 
 export const nativeCapabilities = {
@@ -425,7 +432,7 @@ export const nativeCapabilities = {
       const platform = detectPlatform();
       const env = detectNativeEnvironment();
       if (platform === 'windows' && env === 'tauri') {
-        const status = await invokeWsl('check_wsl_environment');
+        const status = await invokeNative('check_wsl_environment');
         if (status && typeof status === 'object') {
           return {
             wsl_installed: Boolean(status.wsl_installed),
@@ -456,7 +463,7 @@ export const nativeCapabilities = {
       const platform = detectPlatform();
       const env = detectNativeEnvironment();
       if (platform === 'windows' && env === 'tauri') {
-        return invokeWsl('start_wsl_service', {
+        return invokeNative('start_wsl_service', {
           service_cmd: serviceName,
           serviceCmd: serviceName,
           service: serviceName,
@@ -474,7 +481,7 @@ export const nativeCapabilities = {
       const platform = detectPlatform();
       const env = detectNativeEnvironment();
       if (platform === 'windows' && env === 'tauri') {
-        const token = await invokeWsl('get_wsl_pairing_token');
+        const token = await invokeNative('get_wsl_pairing_token');
         return typeof token === 'string' && token.trim().length > 0 ? token.trim() : null;
       }
       return null;
@@ -487,11 +494,47 @@ export const nativeCapabilities = {
       const platform = detectPlatform();
       const env = detectNativeEnvironment();
       if (platform === 'windows' && env === 'tauri') {
-        return invokeWsl('install_wsl_service');
+        return invokeNative('install_wsl_service');
       }
       const err = new Error('unsupported_platform: WSL2 is available on Windows only');
       err.code = 'unsupported_platform';
       throw err;
+    },
+  },
+
+  // Image bytes travel as the raw request body, never as a JSON array.
+  pairingImage: {
+    /** @returns {Promise<string[]>} text of each distinct QR code in the image */
+    async decode(bytes) {
+      return invokeShell(testEngineOverride?.pairingImage?.decode, 'decode_pairing_qr', bytes);
+    },
+    /** @returns {Promise<boolean>} false: the user cancelled the save panel */
+    async save(bytes) {
+      return invokeShell(testEngineOverride?.pairingImage?.save, 'save_pairing_qr', bytes);
+    },
+  },
+
+  nearby: {
+    /** @returns {Promise<() => Promise<void>>} stops this scan */
+    async start(onSighting) {
+      if (testEngineOverride?.nearby?.start) return testEngineOverride.nearby.start(onSighting);
+      if (detectNativeEnvironment() !== 'tauri') throw new Error('unsupported_platform');
+      const { Channel } = await import('@tauri-apps/api/core');
+      const channel = new Channel();
+      channel.onmessage = onSighting;
+      const scanId = await invokeNative('start_nearby_scan', { onSighting: channel });
+      return () => invokeNative('stop_nearby_scan', { scanId });
+    },
+  },
+
+  // Neither request ever carries a token.
+  hostIdentity: {
+    /** @returns {Promise<{status:number,body:string}>} */
+    async whoami({ host, port, secure, timeoutMs }) {
+      return invokeShell(testEngineOverride?.hostIdentity?.whoami, 'host_whoami', { host, port, secure, timeoutMs });
+    },
+    async identify({ host, port, secure, timeoutMs, body }) {
+      return invokeShell(testEngineOverride?.hostIdentity?.identify, 'host_identify', { host, port, secure, timeoutMs, body });
     },
   },
 };

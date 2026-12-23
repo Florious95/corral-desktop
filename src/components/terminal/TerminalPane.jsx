@@ -395,6 +395,7 @@ export default function TerminalPane({
       ev.preventDefault();
       ev.stopPropagation();
       wheel.onWheel(ev);
+      view.handleHistoryWheel(ev.deltaY);
     };
     host.addEventListener('wheel', onWheel, { capture: true, passive: false });
     // H2: xterm's own target mousedown focuses its textarea before any React handler runs.

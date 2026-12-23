@@ -261,27 +261,6 @@
 .spaces-row:is(.is-selected, :active) :is(.spaces-count-total, .is-idle) {
   color: var(--text-secondary);
 }
-.spaces-badge {
-  flex: 0 0 auto;
-  flex-shrink: 0;
-  max-width: 64px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  box-sizing: border-box;
-  margin-right: 6px;
-  padding: 1px 6px;
-  border-radius: var(--r-pill);
-  font-size: var(--fs-10);
-  font-weight: 500;
-  box-shadow: var(--ring-hairline);
-  background: var(--badge-remote-bg);
-  color: var(--badge-remote-fg);
-}
-.spaces-badge.is-local {
-  background: var(--badge-local-bg);
-  color: var(--badge-local-fg);
-}
 
 /* —— Agents 列表：34px 绝对定位行（收紧上下留白，Issue #280） —— */
 .agents-host {
@@ -411,10 +390,6 @@
   box-shadow: var(--ring-hairline);
   background: var(--badge-remote-bg);
   color: var(--badge-remote-fg);
-}
-.agents-badge.is-local {
-  background: var(--badge-local-bg);
-  color: var(--badge-local-fg);
 }
 .agents-empty {
   padding: 18px 10px;
