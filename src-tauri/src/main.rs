@@ -5,6 +5,9 @@ use std::fs;
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
+mod host_identity;
+mod nearby;
+mod pairing_image;
 mod upload;
 mod wsl;
 
@@ -54,6 +57,17 @@ fn lock_devices_file(app: tauri::AppHandle) -> Result<(), String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
+        .manage(nearby::Scans::new())
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                webview.state::<nearby::Scans>().interrupt();
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<nearby::Scans>().interrupt();
+            }
+        })
         .setup(|app| {
             ensure_devices_store(app.handle())?;
             Ok(())
@@ -67,7 +81,19 @@ fn main() {
             upload::upload_http,
             upload::read_clipboard_image,
             upload::read_clipboard_files,
+            pairing_image::decode_pairing_qr,
+            pairing_image::save_pairing_qr,
+            nearby::start_nearby_scan,
+            nearby::stop_nearby_scan,
+            host_identity::host_whoami,
+            host_identity::host_identify,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Corral desktop");
+        .build(tauri::generate_context!())
+        .expect("error while running Corral desktop")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                // The event loop exits the process directly. Finish reaping the child first.
+                tauri::async_runtime::block_on(app.state::<nearby::Scans>().stop(None));
+            }
+        });
 }
