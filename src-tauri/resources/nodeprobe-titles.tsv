@@ -5,7 +5,10 @@ something - Thinking - draft	working	grok	title
 对照席定点变异验红绿判据 - grok	idle	grok	title
 ◐ 保留V5代码保证审查参考	working	claude_code	title
 ◓ still-working-sample	working	claude_code	title
-✳ librarian	idle	claude_code	title
+✳ librarian	unknown	claude_code	title
+Claude Code	unknown	claude_code	title
+Copilot	unknown	copilot	title
+Cursor Agent	unknown	cursor	title
 ※probe-unknown-full-title	unknown	unknown	title
 修滚动的 bug	idle	unknown	title
 hello	idle	unknown	title

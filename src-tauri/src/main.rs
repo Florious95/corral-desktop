@@ -5,6 +5,7 @@ use std::fs;
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
+mod conversation;
 mod host_identity;
 mod nearby;
 mod pairing_image;
@@ -58,6 +59,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
         .manage(nearby::Scans::new())
+        .manage(conversation::Exports::default())
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 webview.state::<nearby::Scans>().interrupt();
@@ -87,6 +89,12 @@ fn main() {
             nearby::stop_nearby_scan,
             host_identity::host_whoami,
             host_identity::host_identify,
+            conversation::conversation_history,
+            conversation::conversation_upload,
+            conversation::conversation_export_choose,
+            conversation::conversation_export_download,
+            conversation::conversation_export_finish,
+            conversation::open_external_link,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Corral desktop")

@@ -1,9 +1,9 @@
 diff --git a/tools/nodeprobe/src/providers.rs b/tools/nodeprobe/src/providers.rs
-index 950630efb..0f178adfa 100644
+index 36eaac035..b1e8512ed 100644
 --- a/tools/nodeprobe/src/providers.rs
 +++ b/tools/nodeprobe/src/providers.rs
 @@ -112,6 +112,10 @@ pub fn basename(comm: &str) -> &str {
- 
+
  pub fn lookup(comm: &str) -> Option<&'static Entry> {
      let base = basename(comm);
 +    // The official Linux installer copies the executable to ~/.local/bin/agy.
