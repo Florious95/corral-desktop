@@ -71,20 +71,20 @@ async function getTauriInvoke() {
 }
 
 /** Tauri commands reject with the plain Err(String) code; callers read err.message. */
-async function invokeNative(cmd, args) {
+async function invokeNative(cmd, args, options) {
   const { invoke } = await import('@tauri-apps/api/core');
   try {
-    return await invoke(cmd, args);
+    return await invoke(cmd, args, options);
   } catch (err) {
     throw typeof err === 'string' ? new Error(err) : err;
   }
 }
 
 /** Commands only the desktop shell has: a test override, the shell, or a refusal. */
-function invokeShell(override, cmd, args) {
+function invokeShell(override, cmd, args, body = args, options = undefined) {
   if (override) return override(args);
   if (detectNativeEnvironment() !== 'tauri') return Promise.reject(new Error('unsupported_platform'));
-  return invokeNative(cmd, args);
+  return invokeNative(cmd, body, options);
 }
 
 export const nativeCapabilities = {
@@ -524,6 +524,45 @@ export const nativeCapabilities = {
       channel.onmessage = onSighting;
       const scanId = await invokeNative('start_nearby_scan', { onSighting: channel });
       return () => invokeNative('stop_nearby_scan', { scanId });
+    },
+  },
+
+  // Every failure is one error code in Error.message. `route` is the ws(s) address in use.
+  conversation: {
+    /** @returns {Promise<string>} the response text of POST /conversation/history */
+    async history({ route, token, body }) {
+      return invokeShell(testEngineOverride?.conversation?.history, 'conversation_history', { route, token, body });
+    },
+    /** @returns {Promise<string>} absolute path on the host */
+    async upload({ route, token, name, mime, bytes }) {
+      return invokeShell(testEngineOverride?.conversation?.upload, 'conversation_upload', { route, token, name, mime, bytes }, bytes, {
+        headers: {
+          'x-corral-route': encodeURIComponent(route),
+          'x-corral-token': encodeURIComponent(token),
+          'x-corral-name': encodeURIComponent(name),
+          'x-corral-mime': encodeURIComponent(mime || ''),
+        },
+      });
+    },
+    /** @returns {Promise<{ticket:string,name:string}|null>} null: the user cancelled the save panel */
+    async exportChoose() {
+      return invokeShell(testEngineOverride?.conversation?.exportChoose, 'conversation_export_choose');
+    },
+    /** @returns {Promise<number>} bytes downloaded */
+    async exportDownload({ ticket, route, token, sessionId, sessionRef }) {
+      return invokeShell(testEngineOverride?.conversation?.exportDownload, 'conversation_export_download', { ticket, route, token, sessionId, sessionRef });
+    },
+    /** @returns {Promise<boolean>} true: the chosen file now holds the download */
+    async exportFinish({ ticket, keep }) {
+      return invokeShell(testEngineOverride?.conversation?.exportFinish, 'conversation_export_finish', { ticket, keep });
+    },
+  },
+
+  shell: {
+    /** Opens a web or mail link in the system's default program. */
+    async openExternal(url) {
+      if (testEngineOverride?.shell?.openExternal) return testEngineOverride.shell.openExternal(url);
+      return invokeShell(null, 'open_external_link', { url });
     },
   },
 

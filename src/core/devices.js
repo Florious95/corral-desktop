@@ -22,6 +22,7 @@ import { buildPairingPayload } from './pairing.js';
 import { normalizeCwd, isSameSpaceKey, windowsToWsl } from '../lib/wslPath.js';
 import { safeRandomUUID } from '../lib/uuid.js';
 import { directoryLabels } from '../lib/workspaceRows.js';
+import { isConversationFrame } from './protocol.js';
 import * as store from './store.js';
 
 const MODEL_DEBOUNCE_MS = 100;
@@ -127,6 +128,7 @@ export class DeviceManager {
    * @param {(e:{deviceId:string,reqId:number,uid:string,outcome:'closed'|'failed'|'unsupported'|'timeout'|'disconnected',reason:string|null})=>void} [opts.onCloseOutcome]
    *        one call per closeSession(); 'closed' only after this close's ok result AND this host's catalog lost the ref
    * @param {number} [opts.lifecycleTimeoutMs] deadline for a close/create answer (default 10 s)
+   * @param {(e:{uid:string,type:string,payload:Object})=>void} [opts.onConversation] every conversation frame, by session
    * @param {(deviceId:string)=>void} [opts.onCapabilityChange]
    * @param {(e:{deviceId:string,code:string,message:string})=>void} [opts.onError]
    * @param {(e:{deviceId:string,sessions:{uid:string,deviceId:string,ref:string,cwd:string,name:string}[],pendingCloseUids:Set<string>})=>void} [opts.onWorkspaceCatalog]
@@ -154,6 +156,7 @@ export class DeviceManager {
     this.onError = opts.onError || (() => {});
     this.onPresenceUpdate = opts.onPresenceUpdate || (() => {});
     this.onWorkspaceCatalog = opts.onWorkspaceCatalog || (() => {});
+    this.onConversation = opts.onConversation || (() => {});
 
     // No checkedDevices key yet (first run / older data) → everything is checked.
     const explicit = store.hasCheckedDevices(this.storage);
@@ -569,6 +572,8 @@ export class DeviceManager {
             // level2 is newer than listing when it supplies a provider; if its
             // field is absent, retain the reliable listing DTO value.
             provider: providerOf(name, provider),
+            ...(s.conversation !== undefined ? { conversation: s.conversation } : {}),
+            ...(s.conversation_mode !== undefined ? { conversation_mode: s.conversation_mode } : {}),
           });
         }
         if (w.session_count !== undefined) {
@@ -727,6 +732,24 @@ export class DeviceManager {
     if (this.liveEpoch(uid) !== epoch) throw new Error('连接已变化，图片未发送');
     if (!this.attachPreview(uid, path)) throw new Error('未发送图片预览');
     return { path };
+  }
+
+  /** Whether the device's current link has delivered its session list. */
+  hasCatalog(deviceId) {
+    return this.isReady(deviceId) && this._listingFresh.get(deviceId) === true;
+  }
+
+  /** What a conversation needs of its live link, or null; the route is the address in use. */
+  conversationLink(uid) {
+    const epoch = this.liveEpoch(uid);
+    if (epoch === null) return null;
+    const { deviceId, client } = this._route(uid);
+    return { route: client.liveUrl, token: this.getDeviceToken(deviceId), capabilities: client.capabilities, epoch };
+  }
+
+  /** @returns {boolean} whether the conversation frame was written; false on a host without conversations. */
+  sendConversation(uid, type, payload) {
+    return this._route(uid)?.client.sendControl(type, payload) ?? false;
   }
 
   /** @returns {{deviceId:string,reqId:number}|null} one named key, no Enter appended. */
@@ -1008,6 +1031,10 @@ export class DeviceManager {
   }
 
   _onFrame(deviceId, type, payload) {
+    if (isConversationFrame(type)) {
+      this.onConversation({ uid: `${deviceId}::${payload.ref}`, type, payload });
+      return;
+    }
     switch (type) {
       case 'auth_ack':
         this._launchers.set(deviceId, payload.ok === true && Array.isArray(payload.agent_launchers)

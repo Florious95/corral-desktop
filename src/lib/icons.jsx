@@ -259,5 +259,26 @@ export function TrashIcon(p) {
   );
 }
 
+export function MoreIcon(p) {
+  return (
+    <Ico strokeWidth={2.6} {...p}>
+      <path d="M5 12h.01M12 12h.01M19 12h.01" />
+    </Ico>
+  );
+}
 
+export function PaperclipIcon(p) {
+  return (
+    <Ico {...p}>
+      <path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8" />
+    </Ico>
+  );
+}
 
+export function StopIcon(p) {
+  return (
+    <Ico stroke="none" fill="currentColor" {...p}>
+      <rect x="6" y="6" width="12" height="12" rx="2.5" />
+    </Ico>
+  );
+}

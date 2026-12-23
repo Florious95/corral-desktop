@@ -204,6 +204,17 @@
 
   --shadow-knob: 0 1px 3px rgba(0, 0, 0, .25);
 
+  /* 对话窗格 */
+  --conversation-bubble: #EEEAE3;
+  --conversation-code-bg: #F3F0EB;
+  --conversation-inline-code: #9A4B28;
+  --conversation-tok-plain: #3A3835;
+  --conversation-tok-keyword: #7A3E9D;
+  --conversation-tok-string: #2F7D4F;
+  --conversation-tok-number: #A4542E;
+  --conversation-tok-comment: #9A968E;
+  --conversation-tok-type: #2E5898;
+
   /* ——— 1.6 圆角 ——— */
   --r-4: 4px;
   --r-5: 5px;
@@ -434,6 +445,17 @@
   --ring-tile: 0 0 0 0.5px rgba(255, 255, 255, .10);
   --ring-tile-sel: 0 0 0 1.5px #8FAADC;
   --ring-chip: inset 0 0 0 1px rgba(255, 255, 255, .14);
+
+  /* 对话窗格 */
+  --conversation-bubble: #232C39;
+  --conversation-code-bg: #0A0C10;
+  --conversation-inline-code: #E7CFA6;
+  --conversation-tok-plain: #D5DCE6;
+  --conversation-tok-keyword: #C6A8F0;
+  --conversation-tok-string: #A3D3A6;
+  --conversation-tok-number: #E6B98A;
+  --conversation-tok-comment: #6E7A8B;
+  --conversation-tok-type: #8EBBEA;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -571,6 +593,17 @@
     --ring-tile: 0 0 0 0.5px rgba(255, 255, 255, .10);
     --ring-tile-sel: 0 0 0 1.5px #8FAADC;
     --ring-chip: inset 0 0 0 1px rgba(255, 255, 255, .14);
+
+    /* 对话窗格 */
+    --conversation-bubble: #232C39;
+    --conversation-code-bg: #0A0C10;
+    --conversation-inline-code: #E7CFA6;
+    --conversation-tok-plain: #D5DCE6;
+    --conversation-tok-keyword: #C6A8F0;
+    --conversation-tok-string: #A3D3A6;
+    --conversation-tok-number: #E6B98A;
+    --conversation-tok-comment: #6E7A8B;
+    --conversation-tok-type: #8EBBEA;
   }
 }
 

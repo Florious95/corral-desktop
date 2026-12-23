@@ -1,7 +1,7 @@
 import { Client as CoreClient, ClientState as CoreClientState } from '../../deps/corral-core/web/js/client.js';
 import { decodeBinary } from './binary.js';
 import { isLocalUrl } from './local.js';
-import { encodeControl, decodeControl, isExtension } from './protocol.js';
+import { CONVERSATION_CAPABILITIES, encodeControl, decodeControl, isConversationFrame, isExtension } from './protocol.js';
 import { routeKind } from './hostIdentity.js';
 import { raceRoutes } from './routeRace.js';
 import { bookkeep, unbook, bookOf, geomTrace } from '../term/geomTrace.js';
@@ -43,7 +43,23 @@ export class Client extends CoreClient {
         this.list();
         this.replaySubscriptions();
       };
+    } else {
+      // Core's own open handler, with the conversation features offered in auth.
+      this.handleOpen = () => {
+        if (this.state === CoreClientState.STOPPED) {
+          this.closeWs();
+          return;
+        }
+        this.setState(CoreClientState.AUTHENTICATING);
+        try { this.sendRaw(this.authFrame()); }
+        catch (e) {
+          this.onLocalError(e.code, e.message);
+          this.scheduleReconnect();
+        }
+      };
     }
+    /** Features the host echoed in this connection's auth_ack; empty while there is none. */
+    this.capabilities = [];
     /** Addresses each (re)connection races; null for a device with one plain address. */
     this.routes = opts.routes && !anonymous ? opts.routes : null;
     this.prove = opts.prove;
@@ -81,6 +97,10 @@ export class Client extends CoreClient {
     this.catalogSeq = null;
     const handleFrame = this.handleFrame;
     this.handleFrame = (type, payload) => {
+      if (type === 'auth_ack') {
+        this.capabilities = payload.ok === true && !this.anonymous && Array.isArray(payload.capabilities)
+          ? payload.capabilities.filter((c) => typeof c === 'string') : [];
+      }
       if (type === 'listing' && this.catalogSeq !== null && Number.isInteger(payload?.seq) && payload.seq < this.catalogSeq) return;
       handleFrame.call(this, type, payload);
       if (type === 'listing' || type === 'list_delta') this.catalogSeq = this.lastSeq;
@@ -91,11 +111,13 @@ export class Client extends CoreClient {
     this.disconnect = () => {
       this.race?.abort();
       this.race = null;
+      this.capabilities = [];
       disconnect.call(this);
       this.ws = null;
     };
     const handleClose = this.handleClose;
     this.handleClose = (event) => {
+      this.capabilities = [];
       const activeRefs = new Set([...this.activeSubscriptions.keys(), ...this.presenceByRef.keys()]);
       this.presenceByRef.clear();
       for (const ref of activeRefs) {
@@ -199,7 +221,7 @@ export class Client extends CoreClient {
       // Never fires for the winner; a route that authenticated too late is closed by it.
       signal.addEventListener('abort', () => giveUp('aborted'));
       ws.binaryType = 'arraybuffer';
-      ws.onopen = () => ws.send(encodeControl('auth', { token: this.token }));
+      ws.onopen = () => ws.send(this.authFrame());
       ws.onerror = () => {}; // the close event follows
       ws.onclose = (ev) => {
         if (events.length > 0) events.push(['close', ev]);
@@ -219,6 +241,10 @@ export class Client extends CoreClient {
         events.push(['message', ev]);
       };
     });
+  }
+
+  authFrame() {
+    return encodeControl('auth', { token: this.token, capabilities: CONVERSATION_CAPABILITIES });
   }
 
   subscribe(ref, rows, cols, reason = 'user', opts) {
@@ -345,6 +371,7 @@ export class Client extends CoreClient {
   }
 
   sendControl(type, payload) {
+    if (isConversationFrame(type) && !this.capabilities.includes('conversation_v1')) return false;
     let ok;
     if (!isExtension(type, payload)) ok = super.sendControl(type, payload);
     else {
@@ -365,10 +392,10 @@ export class Client extends CoreClient {
     }
     let root;
     try { root = JSON.parse(data); } catch { return super.handleMessage(data); }
-    if (!isExtension(root?.type, root?.payload)) return super.handleMessage(data);
+    if (!isExtension(root?.type, root?.payload) && !isConversationFrame(root?.type)) return super.handleMessage(data);
     let frame;
     try { frame = decodeControl(data); }
     catch (e) { this.onLocalError(e.code, e.message); return; }
-    this.handleFrame(frame.type, frame.payload);
+    if (frame) this.handleFrame(frame.type, frame.payload);
   }
 }

@@ -2,8 +2,14 @@
 import * as core from '../../deps/corral-core/web/js/protocol.js';
 export * from '../../deps/corral-core/web/js/protocol.js';
 
+/** Conversation features this client offers in `auth`; a host uses only those it echoes. */
+export const CONVERSATION_CAPABILITIES = Object.freeze(['conversation_v1', 'conversation_window_v1']);
+/** Largest JSON control message a conversation frame may occupy. */
+const MAX_CONVERSATION_FRAME = 65536;
+
 const fields = Object.freeze({
-  auth_ack: ['ok', 'reason', 'agent_launchers'],
+  auth: ['token', 'capabilities'],
+  auth_ack: ['ok', 'reason', 'agent_launchers', 'capabilities'],
   create_agent: ['req_id', 'workspace', 'anchor_ref', 'provider', 'name', 'bypass'],
   create_agent_result: ['req_id', 'ok', 'ref', 'name', 'naming', 'reason'],
   close_session: ['req_id', 'ref'],
@@ -17,12 +23,25 @@ const fields = Object.freeze({
   scroll_wheel: ['ref', 'delta'],
   attach_preview: ['ref', 'path'],
   subscribe: ['ref', 'rows', 'cols', 'client_type', 'retain_pane_size'],
+  conversation_subscribe: ['ref', 'stream', 'after_seq', 'history_mode', 'view_id', 'source_epoch', 'after_view_seq'],
+  conversation_unsubscribe: ['ref'],
+  conversation_command: ['ref', 'id', 'command'],
+  conversation_applied: ['ref', 'view_id', 'source_epoch', 'commit_seq'],
+  conversation_ready: ['ref', 'stream', 'head_seq', 'reset', 'history_truncated', 'running', 'server_time_ms', 'mode', 'auto_rpc',
+    'history_mode', 'session_id', 'view_id', 'source_epoch', 'snapshot_seq', 'window_token', 'history_support', 'source_omitted', 'live_range'],
+  conversation_event: ['ref', 'seq', 'ts', 'event', 'view_id', 'source_epoch'],
+  conversation_update: ['ref', 'view_id', 'source_epoch', 'base_seq', 'commit_seq', 'upserts', 'removes', 'state'],
+  conversation_resync: ['ref', 'view_id', 'source_epoch', 'reason'],
+  conversation_closed: ['ref', 'reason', 'detail'],
 });
 export const MAX_INPUT_BYTES = 1 << 20;
 export const SESSION_STATUS = Object.freeze(['working', 'idle', 'unknown']);
 export const INPUT_KEYS = Object.freeze([...core.INPUT_KEYS, 'backspace']);
 export const isKnownKey = (key) => INPUT_KEYS.includes(key);
-export const isExtension = (type, p) => (type !== 'subscribe' && Object.hasOwn(fields, type))
+export const isConversationFrame = (type) => typeof type === 'string' && type.startsWith('conversation_');
+const utf8Length = (text) => new TextEncoder().encode(text).length;
+export const isExtension = (type, p) => (type !== 'subscribe' && type !== 'auth' && Object.hasOwn(fields, type))
+  || (type === 'auth' && p?.capabilities !== undefined)
   || (type === 'subscribe' && (p?.client_type !== undefined || p?.retain_pane_size !== undefined))
   || (type === 'input' && (p?.attachment_path !== undefined
     || p?.bytes !== undefined
@@ -104,6 +123,23 @@ export function validateFrame(type, p = {}) {
     }
     if (p.retain_pane_size !== undefined && typeof p.retain_pane_size !== 'boolean') {
       return 'subscribe retain_pane_size must be boolean';
+    }
+    return null;
+  }
+  if (type === 'auth') {
+    if (!Array.isArray(p.capabilities) || p.capabilities.some((c) => typeof c !== 'string' || !c)) {
+      return 'auth capabilities must be an array of non-empty strings';
+    }
+    return core.validateFrame(type, { token: p.token });
+  }
+  if (isConversationFrame(type)) {
+    if (typeof p.ref !== 'string' || !p.ref) return `${type} ref must be non-empty`;
+    if (type === 'conversation_command') {
+      if (typeof p.id !== 'string' || !p.id || utf8Length(p.id) > 64) return 'conversation_command id must be 1..64 bytes';
+      if (!p.command || typeof p.command !== 'object' || Array.isArray(p.command)) return 'conversation_command command must be an object';
+    }
+    if (type === 'conversation_applied' && (!p.view_id || !p.source_epoch || !Number.isInteger(p.commit_seq))) {
+      return 'conversation_applied needs view_id, source_epoch and commit_seq';
     }
     return null;
   }
@@ -208,9 +244,13 @@ export function encodeControl(type, payload = {}) {
   return JSON.stringify({ v: core.VERSION, type, payload: p });
 }
 
+/** @returns {{type:string,payload:Object}|null} null: a conversation frame this client ignores */
 export function decodeControl(text) {
   let root;
   try { root = JSON.parse(text); } catch { return core.decodeControl(text); }
+  // An unknown or oversized conversation frame concerns one pane's view at most, never the connection.
+  if (isConversationFrame(root?.type) && (!Object.hasOwn(fields, root.type)
+    || typeof root.payload?.ref !== 'string' || utf8Length(text) > MAX_CONVERSATION_FRAME)) return null;
   if (!isExtension(root?.type, root?.payload)) return core.decodeControl(text);
   // Reuse core's envelope/version/object checks with a payload-free known type.
   // Never mutate core FRAME_TYPES or run an extension through its field whitelist.

@@ -5,7 +5,7 @@ import { isLocalUrl } from './core/local.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
   CloseLeftIcon, CloseRightIcon, PlusIcon, StarIcon, StarOutline, TerminalIcon, XIcon, PinIcon, SidebarIcon, ReflowIcon,
-  CheckIcon, GridIcon,
+  CheckIcon, GridIcon, LayersIcon,
 } from './lib/icons.jsx';
 
 import TitleBar from './components/chrome/TitleBar.jsx';
@@ -34,6 +34,8 @@ import { prunePicks, togglePick } from './components/sidebar/sweep.js';
 import { fitsSideBySide, openSideBySide } from './lib/sideBySide.js';
 import SplitPanes from './components/terminal/SplitPanes.jsx';
 import TerminalPane from './components/terminal/TerminalPane.jsx';
+import ConversationHost from './components/conversation/ConversationHost.jsx';
+import { useConversations } from './components/conversation/useConversations.js';
 import {
   loadWorkspaceFromStorage,
   saveWorkspaceToStorage,
@@ -157,6 +159,7 @@ export default function App({ seedDevices } = {}) {
   const onErrorRef = useRef(null);
   const onCloseOutcomeRef = useRef(null);
   const onWorkspaceCatalogRef = useRef(null);
+  const onConversationRef = useRef(null);
   // W2: each new link of a host may auto-open from its first nonempty catalog only.
   const autoOpenArmedRef = useRef(new Set());
   const catalogsRef = useRef(new Map()); // deviceId → last trusted catalog (Session[])
@@ -208,6 +211,7 @@ export default function App({ seedDevices } = {}) {
       onLifecycleResult: (r) => setLifecycleEvent({ ...r, nonce: `${Date.now()}-${Math.random()}` }),
       onCloseOutcome: (o) => onCloseOutcomeRef.current?.(o),
       onWorkspaceCatalog: (e) => onWorkspaceCatalogRef.current?.(e),
+      onConversation: (e) => onConversationRef.current?.(e),
       onCapabilityChange: () => setCapabilityRevision((v) => v + 1),
       // ⛔ message 由 DeviceManager 保证不含 token
       onError: (err) => onErrorRef.current?.(err),
@@ -525,6 +529,7 @@ export default function App({ seedDevices } = {}) {
           state: curStatus,
           status: curStatus,
           fav: isAgentFav(favSpaceKey, s, favSet),
+          conversation: s.conversation === true,
         });
       }
     }
@@ -660,6 +665,8 @@ export default function App({ seedDevices } = {}) {
   }, []);
 
   const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
+  const { conversations, onFrame } = useConversations({ dm, devices, agentByKey, openKeys, visibleKeys: visibleLeaves });
+  onConversationRef.current = onFrame;
   // B1/B3: an ownership change learns exact bindings from the last trusted catalogs.
   // Every owner is passed as pending, so this never rebinds and never auto-opens.
   const openKeysSig = openKeys.join('\n');
@@ -1361,30 +1368,42 @@ export default function App({ seedDevices } = {}) {
     return pendingPaste;
   }, [dm, handleAttachment, handlePaneText, paneCanSend]);
 
-  const renderPane = useCallback((agent, dimensions) => (
-    <TerminalPane
-      agent={agent}
-      client={clientFor(agent)}
-      containerWidth={dimensions?.containerWidth}
-      containerHeight={dimensions?.containerHeight}
-      isVisible={dimensions?.isVisible !== undefined ? dimensions.isVisible : true}
-      fontFamily={settings['terminal.fontFamily']}
-      fontSize={settings['terminal.fontSize']}
-      focused={activeAgent ? agent.key === activeAgent.key && liveUids.has(agent.key) : false}
-      interactive={liveUids.has(agent.key)}
-      onText={(text, epoch) => handlePaneText(agent.key, text, epoch)}
-      onKey={(key, epoch) => handlePaneKey(agent.key, key, epoch)}
-      onBytes={(bytes, epoch) => handlePaneBytes(agent.key, bytes, epoch)}
-      onEnter={(epoch) => handlePaneEnter(agent.key, epoch)}
-      onCtrlV={() => handlePaneCtrlV(agent.key)}
-      onPaste={(event) => handlePanePaste(agent.key, event)}
-      onForceTextPaste={() => handlePaneForceText(agent.key)}
-      onDirectory={dimensions?.onDirectory}
-      historyDock={agent.key === historyUid ? historyDock : null}
-      onShowHistory={showHistory}
-      onHideHistory={hideHistory}
-    />
-  ), [historyUid, historyDock, showHistory, hideHistory, clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
+  const renderPane = useCallback((agent, dimensions) => {
+    const focused = activeAgent ? agent.key === activeAgent.key && liveUids.has(agent.key) : false;
+    return (
+      <ConversationHost
+        conversation={conversations.get(agent.key)}
+        agent={agent}
+        active={focused}
+        onNotice={setToastMsg}
+      >
+        {(covered) => (
+          <TerminalPane
+            agent={agent}
+            client={clientFor(agent)}
+            containerWidth={dimensions?.containerWidth}
+            containerHeight={dimensions?.containerHeight}
+            isVisible={dimensions?.isVisible !== undefined ? dimensions.isVisible : true}
+            fontFamily={settings['terminal.fontFamily']}
+            fontSize={settings['terminal.fontSize']}
+            focused={focused && !covered}
+            interactive={liveUids.has(agent.key)}
+            onText={(text, epoch) => handlePaneText(agent.key, text, epoch)}
+            onKey={(key, epoch) => handlePaneKey(agent.key, key, epoch)}
+            onBytes={(bytes, epoch) => handlePaneBytes(agent.key, bytes, epoch)}
+            onEnter={(epoch) => handlePaneEnter(agent.key, epoch)}
+            onCtrlV={() => handlePaneCtrlV(agent.key)}
+            onPaste={(event) => handlePanePaste(agent.key, event)}
+            onForceTextPaste={() => handlePaneForceText(agent.key)}
+            onDirectory={dimensions?.onDirectory}
+            historyDock={agent.key === historyUid ? historyDock : null}
+            onShowHistory={showHistory}
+            onHideHistory={hideHistory}
+          />
+        )}
+      </ConversationHost>
+    );
+  }, [conversations, setToastMsg, historyUid, historyDock, showHistory, hideHistory, clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
 
   /* ——— 设备 ——— */
   const handleAddDevice = useCallback(({ name, url, token, hostId, routes }) => {
@@ -1668,6 +1687,8 @@ export default function App({ seedDevices } = {}) {
 
     // pane
     const agent = agentByKey.get(menu.id);
+    const conversation = conversations.get(menu.id);
+    const { mode, phase } = conversation?.getState() ?? {};
     return [
       {
         key: 'reflow',
@@ -1675,6 +1696,13 @@ export default function App({ seedDevices } = {}) {
         icon: icon(ReflowIcon),
         color: 'var(--text)',
         onClick: () => { closeMenu(); handleReflowPane(menu.id); },
+      },
+      mode === 'terminal' && phase !== 'unavailable' && {
+        key: 'conversation',
+        label: '切换为 GUI 模式',
+        icon: icon(LayersIcon),
+        color: 'var(--text)',
+        onClick: () => { closeMenu(); conversation.controller.requestMode('gui'); },
       },
       {
         key: 'fav',
@@ -1694,9 +1722,10 @@ export default function App({ seedDevices } = {}) {
         disabled: visibleLeaves.length <= 1 && menu.id !== workspace.previewUid,
         onClick: () => { closeMenu(); handleClosePane(menu.id); },
       },
-    ];
+    ].filter(Boolean);
   }, [
     menu,
+    conversations,
     picks,
     picksFit,
     sidebarLayout,
