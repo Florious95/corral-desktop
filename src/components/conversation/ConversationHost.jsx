@@ -13,23 +13,25 @@ function useField(conversation, read) {
 }
 
 const readMode = (state) => state.mode;
+const readRun = (state) => state.terminalRun;
 const readConsent = (state) => state.consent;
 const readTerminalNotice = (state) => (state.mode === 'terminal' ? state.notice : null);
 
 /**
  * A pane's terminal, covered by its conversation while the user has chosen that.
- * The terminal stays mounted underneath: its subscription and grid do not change.
- * @param {(covered:boolean)=>JSX.Element} props.children renders the terminal
+ * The terminal stays mounted underneath: covering it changes neither its subscription nor its grid.
+ * @param {(covered:boolean, streamRun:number)=>JSX.Element} props.children renders the terminal
  */
 export default function ConversationHost({ conversation = null, agent, active, onNotice, children }) {
   const covered = useField(conversation, readMode) === 'gui';
+  const streamRun = useField(conversation, readRun) ?? 0;
   const consent = useField(conversation, readConsent);
   const notice = useField(conversation, readTerminalNotice);
   useEffect(() => { if (notice) onNotice(notice); }, [notice, onNotice]);
 
   return (
     <>
-      {children(covered)}
+      {children(covered, streamRun)}
       {covered && <ConversationPane conversation={conversation} agent={agent} active={active} onNotice={onNotice} />}
       {consent && <Consent consent={consent} name={agent.title || agent.ref} onAnswer={(yes) => conversation.controller.confirmMode(yes)} />}
     </>

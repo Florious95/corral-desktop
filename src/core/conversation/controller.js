@@ -97,6 +97,8 @@ export class ConversationController {
 
     this.lane = 'control'; // 'control' | 'windowed'
     this.workerMode = null; // 'rpc' | 'tui' once the worker said so
+    this.terminalRun = 0; // counts replacements of the pane's process: each ended its terminal stream
+    this.switchId = null; // the switch whose outcome is still owed, also after the view ended
     this.guiChosen = false;
     this.managed = false;
     this.unavailable = false;
@@ -185,6 +187,7 @@ export class ConversationController {
     this.#keepRows();
     this.view = null;
     this.link = null;
+    this.switchId = null;
     this.stateId = null;
     this.settingsStateId = null;
     for (const name of ['recover', 'recoverControl']) this.#clearTimer(name);
@@ -226,7 +229,9 @@ export class ConversationController {
   // ---- frames ----
 
   frame(type, payload) {
-    if (this.disposed || !this.link || payload?.ref !== this.ref || this.unavailable) return;
+    if (this.disposed || !this.link || payload?.ref !== this.ref) return;
+    if (type === 'conversation_event' && payload.event?.type === 'response' && payload.event.id === this.switchId) this.#switchAnswered(payload.event);
+    if (this.unavailable) return;
     switch (type) {
       case 'conversation_ready':
         if (payload.history_mode === 'windowed') this.#windowReady(payload);
@@ -242,7 +247,8 @@ export class ConversationController {
   }
 
   #windowReady(p) {
-    if (!text(p.session_id) || !text(p.view_id) || !text(p.source_epoch) || !text(p.window_token) || !Number.isInteger(p.snapshot_seq)) {
+    if (!text(p.session_id) || !text(p.view_id) || !text(p.source_epoch) || !text(p.window_token)
+      || !text(p.history_support) || !Number.isInteger(p.snapshot_seq)) {
       this.#recover('malformed');
       return;
     }
@@ -260,7 +266,7 @@ export class ConversationController {
     this.lane = 'windowed';
     this.managed = true;
     this.controlProbed = false;
-    this.workerMode = p.mode === 'tui' ? 'tui' : 'rpc';
+    this.#setWorkerMode(p.mode === 'tui' ? 'tui' : 'rpc');
     if (this.workerMode === 'tui') this.guiChosen = false;
     if (this.switching?.target === 'gui' && !this.switching.awaiting) {
       this.guiChosen = this.workerMode === 'rpc';
@@ -288,7 +294,7 @@ export class ConversationController {
     const mode = p.mode === 'tui' ? 'tui' : 'rpc';
     this.managed = true;
     this.lane = 'control';
-    this.workerMode = mode;
+    this.#setWorkerMode(mode);
     this.phase = 'ready';
     this.error = null;
     if (!this.link.windowed) {
@@ -707,6 +713,7 @@ export class ConversationController {
   #sendSwitch() {
     const id = `mode-${this.newId()}`;
     this.switching.id = id;
+    this.switchId = id;
     if (!this.#command(id, { type: 'switch_mode', mode: this.switching.target === 'terminal' ? 'tui' : 'rpc', force: this.switching.force })) {
       this.#finishSwitch('切换请求未能发送');
       return;
@@ -727,21 +734,35 @@ export class ConversationController {
     const mode = (event.data?.mode ?? (target === 'terminal' ? 'tui' : 'rpc')) === 'tui' ? 'tui' : 'rpc';
     if (!this.link.windowed) {
       if (mode !== this.workerMode) this.#modeInvalidates();
-      this.workerMode = mode;
+      this.#setWorkerMode(mode);
       this.guiChosen = mode === 'rpc' && target === 'gui';
       this.#finishSwitch(null);
     } else if (target === 'terminal' || mode === 'tui') this.#subscribe('control');
     else {
-      this.workerMode = 'rpc';
+      this.#setWorkerMode('rpc');
       this.guiChosen = true;
       if (this.lane === 'control') this.#subscribe('windowed');
     }
   }
 
+  /** Another mode is another process in the pane: the host ended the terminal stream of the old one. */
+  #setWorkerMode(mode) {
+    if (this.workerMode !== null && this.workerMode !== mode) this.terminalRun += 1;
+    this.workerMode = mode;
+  }
+
+  /** A switch that failed late had already replaced the process; a `busy` refusal touched nothing. */
+  #switchAnswered({ success, data }) {
+    this.switchId = null;
+    if (success === true || data?.busy === true) return;
+    this.terminalRun += 1;
+    this.#changed();
+  }
+
   #workerModeChanged(mode) {
     if (mode === this.workerMode && !this.switching) return;
     if (mode !== this.workerMode) this.#modeInvalidates();
-    this.workerMode = mode;
+    this.#setWorkerMode(mode);
     if (mode === 'tui') {
       this.guiChosen = false;
       if (this.switching?.target === 'terminal') this.#finishSwitch(null);
@@ -1107,7 +1128,15 @@ export class ConversationController {
       this.catalog = { ...this.catalog, pending: null, status: '' };
       // The choice counts as current only once the session itself reports it.
       this.#readNativeState();
-      this.settingsStateId = this.stateId;
+      const id = this.stateId;
+      this.settingsStateId = id;
+      if (id) {
+        this.#timer('settingsState', REQUEST_MS, () => {
+          if (this.settingsStateId !== id) return;
+          this.settingsStateId = null;
+          this.catalog = { ...this.catalog, status: '请求超时；结果未知，请刷新核对' };
+        });
+      }
       if (kind === 'set_model') this.#request('get_available_thinking_levels');
     }
   }
@@ -1525,6 +1554,8 @@ export class ConversationController {
     this.snapshot = settle(this.snapshot, {
       mode: this.#presents ? 'gui' : 'terminal',
       pendingMode: switching && !switching.awaiting ? switching.target : null,
+      /** Grows whenever the pane's terminal needs a new subscription. */
+      terminalRun: this.terminalRun,
       /** Asks before work is interrupted, or before leaving the terminal of a busy session. */
       consent: switching?.awaiting ? { mode: switching.target, interrupts: !(switching.target === 'gui' && this.workerMode === 'rpc'), reason: switching.reason ?? null } : null,
       phase: this.phase,

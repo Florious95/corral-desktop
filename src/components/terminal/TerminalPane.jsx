@@ -76,6 +76,7 @@ function useDisplayDensity() {
  * @param {HTMLElement|null} [props.historyDock]  历史面板的容器；轮到本窗格显示时才有
  * @param {(uid:string, close:() => void) => void} [props.onShowHistory]
  * @param {(uid:string) => void} [props.onHideHistory]
+ * @param {number} [props.streamRun]        a higher number: the host ended this stream; subscribe again
  * @param {string} props.agent.provider     Cursor uses a software input cursor; hide its parked xterm cursor
  */
 export default function TerminalPane({
@@ -86,6 +87,7 @@ export default function TerminalPane({
   containerWidth, containerHeight,
   isVisible = true,
   historyDock = null, onShowHistory, onHideHistory,
+  streamRun = 0,
 }) {
   const hostRef = useRef(null);
   const viewRef = useRef(null);
@@ -117,6 +119,7 @@ export default function TerminalPane({
   const lastWidthRef = useRef(0);
   const lastHeightRef = useRef(0);
   const syncRenderSleepRef = useRef(null);
+  const resubscribeRef = useRef(null);
   onTextRef.current = onText;
   onKeyRef.current = onKey;
   onBytesRef.current = onBytes;
@@ -329,6 +332,13 @@ export default function TerminalPane({
       lastSubscribe = subscribeKey;
       gate.noteSent(act.rows, act.cols);
     };
+    // A recovery subscribe is intentional even at the same geometry; all
+    // ordinary settled-grid callbacks still pass through the dedupe gate.
+    const resubscribe = (reason) => {
+      const grid = gate.grid;
+      if (grid) sendIfNeeded({ type: 'subscribe', rows: grid.rows, cols: grid.cols }, reason, { force: true });
+    };
+    resubscribeRef.current = resubscribe;
     const paneHost = host.closest?.('.pane-host');
     const isPaneVisible = (paneHost ? !paneHost.classList.contains('is-hidden') && paneHost.style.visibility !== 'hidden' : true) && (isVisible !== false);
 
@@ -359,13 +369,7 @@ export default function TerminalPane({
         }
         onResizeRef.current?.(rows, cols);
       },
-      onWriteBackpressure: () => {
-        const grid = gate.grid;
-        if (!grid) return;
-        // A recovery subscribe is intentional even at the same geometry; all
-        // ordinary settled-grid callbacks still pass through the dedupe gate.
-        sendIfNeeded({ type: 'subscribe', rows: grid.rows, cols: grid.cols }, 'write_backpressure', { force: true });
-      },
+      onWriteBackpressure: () => resubscribe('write_backpressure'),
       onHistoryBoundary: () => loadHistory(),
       hideCursor: agent.provider === 'cursor',
       onData: (data) => { seedEpoch(); pump.onData(data); },
@@ -753,12 +757,20 @@ export default function TerminalPane({
       if (typeof offPresence === 'function') offPresence();
       view.dispose();
       viewRef.current = null;
+      resubscribeRef.current = null;
       gRef.current = null;
       pendingFocusRef.current = false;
       clientRef.current?.unsubscribe(target);
     };
     // client / subscribeBinary 走 ref，身份变化不重挂；要换连接实例请由 App 用 React key 强制重挂。
   }, [agent.key, agent.ref, target, loadHistory]);
+
+  const streamRunRef = useRef(streamRun);
+  useEffect(() => {
+    const ended = streamRun > streamRunRef.current;
+    streamRunRef.current = streamRun;
+    if (ended) resubscribeRef.current?.('stream_ended');
+  }, [streamRun]);
 
   // Only a live focused pane holds the keyboard; becoming live again never steals it
   // from a dialog or editor (H2).

@@ -944,7 +944,10 @@ export default function App({ seedDevices } = {}) {
     setCreatePending(result);
   }, [dm, newAgentTarget]);
 
-  onErrorRef.current = ({ code, message }) => {
+  onErrorRef.current = ({ deviceId, code, message }) => {
+    // Switching replaces the pane's process: the end of its old terminal stream is expected, not a failure.
+    if (code === 'session_not_found' && message.startsWith('mirror closed')
+      && [...conversations].some(([uid, { controller }]) => deviceOfUid(uid) === deviceId && controller.getState().pendingMode)) return;
     setToastMsg(code === 'auth' ? message
       : code === CLOSE_MAYBE_UNSUPPORTED ? '远端可能不支持关闭 Agent；本地工作区保持不变，关闭状态待核'
         : `${code}：${message}`);
@@ -1377,7 +1380,7 @@ export default function App({ seedDevices } = {}) {
         active={focused}
         onNotice={setToastMsg}
       >
-        {(covered) => (
+        {(covered, streamRun) => (
           <TerminalPane
             agent={agent}
             client={clientFor(agent)}
@@ -1399,6 +1402,7 @@ export default function App({ seedDevices } = {}) {
             historyDock={agent.key === historyUid ? historyDock : null}
             onShowHistory={showHistory}
             onHideHistory={hideHistory}
+            streamRun={streamRun}
           />
         )}
       </ConversationHost>
@@ -1838,6 +1842,8 @@ export default function App({ seedDevices } = {}) {
   };
 
   const noDevices = devices.length === 0;
+  // An offline conversation keeps its rows, draft and usage panel in view: no placeholder replaces it.
+  const conversing = [workspace.previewUid, ...visibleLeaves].some((uid) => conversations.get(uid)?.getState().mode === 'gui');
   const isWindows = nativeCapabilities.platform === 'windows';
 
   return (
@@ -1953,7 +1959,7 @@ export default function App({ seedDevices } = {}) {
           </header>
 
           <div className="main-stage-container">
-            {isWindows && !anyDeviceOnline && wslState !== 'idle' && localWslChecked ? (
+            {isWindows && !anyDeviceOnline && !conversing && wslState !== 'idle' && localWslChecked ? (
               <WslBootstrapCard
                 state={wslState}
                 envStatus={wslEnvStatus}
