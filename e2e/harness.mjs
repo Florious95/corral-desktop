@@ -14,6 +14,7 @@ import { createServer } from 'node:net';
 import { release } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import process from 'node:process';
+import { inflateSync } from 'node:zlib';
 import WebSocket, { WebSocketServer } from 'ws';
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,6 +38,15 @@ function binary(kind, ref, text) {
   return Buffer.concat([Buffer.from([0x52, 0x41, 1, kind, id.length]), id, Buffer.from(text, 'utf8')]);
 }
 
+/** One history page: request number, first line and line count, each 4 bytes, then the text. */
+function historyPage(ref, reqId, from, count, text) {
+  const head = Buffer.alloc(12);
+  head.writeUInt32BE(reqId, 0);
+  head.writeInt32BE(from, 4);
+  head.writeUInt32BE(count, 8);
+  return Buffer.concat([binary(3, ref, ''), head, Buffer.from(text, 'utf8')]);
+}
+
 export const session = (n, name, cwd, extra = {}) => ({
   ref: '/tmp/corral-e2e\x1f%' + n, name, cwd, title: '', rows: 24, cols: 80, provider: 'codex', activity: 'idle', ...extra,
 });
@@ -48,6 +58,10 @@ export class Host {
     Object.assign(this, { id, name, port, sessions: [...sessions], token: 'e2e-' + id, log: [], conns: new Set() });
     this.onClose = () => {};
     this.onCreate = () => {};
+    /** The full screen of a session. */
+    this.screen = (s, rows, cols) => '\x1b[2J\x1b[H' + (s?.name ?? 'gone') + ' ' + rows + 'x' + cols + '\r\n$ ';
+    /** Return { from, count, text } to answer a history request, or nothing to stay silent. */
+    this.onHistory = () => null;
   }
 
   uid(ref) { return this.id + '::' + (ref.ref ?? ref); }
@@ -93,8 +107,13 @@ export class Host {
         conn.live.set(p.ref, p.rows + 'x' + p.cols);
       // a pane that really changed size repaints, as after a subscription
       case 'subscribe':
-        conn.ws.send(binary(1, p.ref, '\x1b[2J\x1b[H' + (this.sessions.find((s) => s.ref === p.ref)?.name ?? 'gone') + ' ' + p.rows + 'x' + p.cols + '\r\n$ '));
+        this.paint(conn, p.ref);
         break;
+      case 'scrollback': {
+        const page = this.onHistory(p);
+        if (page) conn.ws.send(historyPage(p.ref, p.req_id, page.from, page.count, page.text));
+        break;
+      }
       case 'input':
         this.send(conn, 'input_ack', { req_id: p.req_id, ok: true });
         break;
@@ -106,6 +125,13 @@ export class Host {
       default: break;
     }
   }
+
+  paint(conn, ref) {
+    const [rows, cols] = conn.live.get(ref).split('x').map(Number);
+    conn.ws.send(binary(1, ref, this.screen(this.sessions.find((s) => s.ref === ref), rows, cols)));
+  }
+  /** Send the full screen again, unasked. */
+  repaint(ref) { for (const conn of this.conns) if (conn.live.has(ref)) this.paint(conn, ref); }
 
   workspaces() {
     const groups = new Map();
@@ -171,6 +197,32 @@ class Cdp {
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
+}
+
+/* ——— screenshots ——— */
+
+/** What the window painted, in physical pixels. 8-bit RGB or RGBA PNG, as the debugger sends it. */
+export class Picture {
+  constructor(png) {
+    const parts = [];
+    for (let at = 8; at < png.length;) {
+      const size = png.readUInt32BE(at), type = png.toString('latin1', at + 4, at + 8), body = png.subarray(at + 8, at + 8 + size);
+      if (type === 'IHDR') { this.width = body.readUInt32BE(0); this.height = body.readUInt32BE(4); this.step = { 2: 3, 6: 4 }[body[9]]; if (body[8] !== 8 || !this.step || body[12]) throw new Error('unexpected PNG format'); }
+      if (type === 'IDAT') parts.push(body);
+      at += size + 12;
+    }
+    const raw = inflateSync(Buffer.concat(parts)), row = this.width * this.step, n = this.step;
+    this.data = Buffer.alloc(row * this.height);
+    for (let y = 0; y < this.height; y += 1) {
+      const filter = raw[y * (row + 1)], from = y * (row + 1) + 1, to = y * row;
+      for (let i = 0; i < row; i += 1) {
+        const a = i >= n ? this.data[to + i - n] : 0, b = y ? this.data[to + i - row] : 0, c = i >= n && y ? this.data[to + i - row - n] : 0;
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        this.data[to + i] = raw[from + i] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+      }
+    }
+  }
+  at(x, y) { const i = (y * this.width + x) * this.step; return [this.data[i], this.data[i + 1], this.data[i + 2]]; }
 }
 
 /* ——— isolation ——— */
@@ -292,9 +344,15 @@ export class App {
     return { windows: release(), node: process.version, ...await this.call('environment') };
   }
 
-  async shot(file) {
-    const { data } = await this.cdp.send('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(file, Buffer.from(data, 'base64'));
+  async capture() { return Buffer.from((await this.cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'); }
+  async shot(file) { writeFileSync(file, await this.capture()); }
+  /** Page size in CSS pixels and display density, without touching system settings. */
+  view({ width, height, density }) {
+    return this.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: density, mobile: false });
+  }
+  /** System appearance and motion as the page sees them. */
+  system({ scheme = 'light', motion = 'no-preference' } = {}) {
+    return this.cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: motion }] });
   }
 
   /* reads */
@@ -356,6 +414,7 @@ export class App {
     for (const stop of stops) await this.glide(stop);
     await sleep(150);
   }
+  async wheel(p, deltaY) { await this.move(p); await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY }); }
   async release() { await this.mouse('mouseReleased', this.pointer, 'left', 1); await sleep(500); }
 
   async key(key, { ctrl = false, code = key, vk = 0, text } = {}) {
