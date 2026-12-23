@@ -265,16 +265,17 @@ test('K1 exact anchored Ctrl+N eligibility and selected-space semantics', {skip:
   assert.equal(intents.isNewAgentShortcut({...yes,keyCode:229}),false);
   assert.equal(intents.isNewAgentShortcut({...yes,key:'t'}),false);
   assert.equal(intents.isNewAgentShortcut({...yes,ctrlKey:false}),false);
-  const as = 'A::/QA',bs = 'B::/QA';
-  const rows = frozen([{...row(B),spaceKey:bs},{...row(A),spaceKey:as},{...row(C),spaceKey:as}]);
+  // A sidebar row is a directory, whichever host each session is on (win:diff/session/choice).
+  const here = '/QA',there = '/other';
+  const rows = frozen([{...row(B),spaceKey:here},{...row(A),spaceKey:here},{...row(C),spaceKey:there}]);
   const anchor = (space,uid) => intents.resolveNewAgentAnchor(space,uid,rows)?.uid ?? null;
-  assert.equal(anchor(as,C),C);
-  assert.equal(anchor(as,B),A);
-  assert.equal(anchor(bs,A),B);
+  assert.equal(anchor(here,A),A,'the session in use, also on the second host');
+  assert.equal(anchor(here,C),B,'else the first one of the row');
+  assert.equal(anchor(there,A),C);
   assert.equal(anchor('all',A),A);
   assert.equal(anchor('fav',B),B);
   assert.equal(anchor('all',A2),null);
-  assert.equal(anchor('A::/gone',B),null);
+  assert.equal(anchor('/gone',B),null);
 });
 
 test('D1 settled gate suppresses preview/cancel, unchanged, unready/unsubscribed/remote-owned or invalid grids', {skip:!geometry.settledWorkspaceResize}, () => {
