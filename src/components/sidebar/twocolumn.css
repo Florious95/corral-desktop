@@ -13,7 +13,7 @@
   background: var(--hover-4);
   color: var(--icon-strong);
 }
-.tb-view-options:active {
+.tb-view-options:active:where(:hover) {
   background: var(--active-1);
 }
 .tb-view-options:focus-visible {

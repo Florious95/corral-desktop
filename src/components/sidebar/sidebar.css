@@ -55,7 +55,7 @@
   background: var(--hover-2);
   color: var(--icon-strong);
 }
-.sidebar-group-btn:active {
+.sidebar-group-btn:active:where(:hover) {
   background: var(--active-1);
 }
 .sidebar-chevron {
@@ -100,7 +100,7 @@
 .sidebar-devices:hover {
   background: var(--hover-1);
 }
-.sidebar-devices:active {
+.sidebar-devices:active:where(:hover) {
   background: var(--active-1);
 }
 .sidebar-devices-label {
@@ -136,7 +136,7 @@
   background: var(--hover-2);
   color: var(--icon-strong);
 }
-.sidebar-settings-btn:active {
+.sidebar-settings-btn:active:where(:hover) {
   background: var(--active-1);
 }
 
@@ -171,13 +171,13 @@
 .spaces-row:hover:not(.is-selected) {
   background: var(--hover-1);
 }
-.spaces-row:active:not(.is-selected, :has(button:active)) {
+.spaces-row:active:where(:hover):not(.is-selected, :has(button:active)) {
   background: var(--active-1);
 }
 .spaces-row.is-selected:hover {
   background: var(--sel-bg-hover);
 }
-.spaces-row.is-selected:active:not(:has(button:active)) {
+.spaces-row.is-selected:active:where(:hover):not(:has(button:active)) {
   background: var(--sel-bg-press);
 }
 .spaces-row-name {
@@ -208,7 +208,7 @@
   background: var(--hover-5);
   color: var(--icon-strong);
 }
-.spaces-row-add:active {
+.spaces-row-add:active:where(:hover) {
   background: var(--sel-bg-press);
 }
 .spaces-row-state {
@@ -258,7 +258,7 @@
   font-variant-numeric: tabular-nums;
 }
 /* 选中或按下的底色较深，弱化色在上面不够清楚。 */
-.spaces-row:is(.is-selected, :active) :is(.spaces-count-total, .is-idle) {
+.spaces-row:is(.is-selected, :active:where(:hover)) :is(.spaces-count-total, .is-idle) {
   color: var(--text-secondary);
 }
 .spaces-badge {
@@ -325,16 +325,16 @@
 .agents-row.is-active {
   background-color: var(--sel-bg);
 }
-.agents-row:hover {
+.agents-row:hover:where(:not([data-press-out])) {
   background-color: var(--hover-1);
 }
-.agents-row:active {
+.agents-row:active:where(:hover:not([data-press-out])) {
   background-color: var(--active-1);
 }
-.agents-row.is-active:hover {
+.agents-row.is-active:hover:where(:not([data-press-out])) {
   background-color: var(--sel-bg-hover);
 }
-.agents-row.is-active:active {
+.agents-row.is-active:active:where(:hover:not([data-press-out])) {
   background-color: var(--sel-bg-press);
 }
 

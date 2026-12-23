@@ -93,7 +93,7 @@ export default function ProviderIcon({ provider = null, size = 18, active = fals
         />
       );
     }
-    return <img src={src} width={size} height={size} alt={label} className={className} style={style} />;
+    return <img draggable={false} src={src} width={size} height={size} alt={label} className={className} style={style} />;
   }
   const tint = active ? (TINT[provider] ?? 'var(--text-secondary)') : 'var(--text-muted)';
   return (

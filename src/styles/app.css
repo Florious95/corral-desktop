@@ -196,7 +196,7 @@ button, label, select, summary { cursor: default }
   transition: background var(--d-hover), color var(--d-hover);
 }
 .app-empty-btn:hover { background: var(--action-primary-hover, var(--ink-900)) }
-.app-empty-btn:active { background: var(--action-primary-pressed, #000) }
+.app-empty-btn:active:where(:hover) { background: var(--action-primary-pressed, #000) }
 
 /* ——— xterm 覆盖：终端底色跟随窗口，滚动条已全局隐藏 ——— */
 .xterm .xterm-viewport { background: transparent !important }

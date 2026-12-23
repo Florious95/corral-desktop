@@ -67,7 +67,7 @@
   background: var(--hover-4);
   color: var(--icon-strong);
 }
-.tb-sidebar-toggle:active {
+.tb-sidebar-toggle:active:where(:hover) {
   background: var(--active-1);
 }
 .tb-sidebar-toggle:focus-visible {
@@ -177,7 +177,7 @@
   background: var(--hover-4);
   color: var(--icon-strong);
 }
-.tb-tab-add:active {
+.tb-tab-add:active:where(:hover) {
   background: var(--active-1);
 }
 .tb-tab-add:focus-visible {
@@ -218,11 +218,11 @@
   max-width: var(--tb-tab-width, 160px) !important;
   transition: none !important;
 }
-.tb-tab:hover {
+.tb-tab:hover:where(:not([data-press-out])) {
   background: var(--hover-4);
   color: var(--text);
 }
-.tb-tab:active {
+.tb-tab:active:where(:hover:not([data-press-out])) {
   background: var(--active-1);
 }
 .tb-tab.is-active {
@@ -237,27 +237,27 @@
   border-color: transparent;
   box-shadow: none;
 }
-.tb-tabs-scroll[data-has-capsule='true'] .tb-tab:hover,
-.tb-tabs-scroll.has-capsule .tb-tab:hover {
+.tb-tabs-scroll[data-has-capsule='true'] .tb-tab:hover:where(:not([data-press-out])),
+.tb-tabs-scroll.has-capsule .tb-tab:hover:where(:not([data-press-out])) {
   background: var(--hover-2);
 }
-.tb-tabs-scroll[data-has-capsule='true'] .tb-tab.is-active:hover,
-.tb-tabs-scroll.has-capsule .tb-tab.is-active:hover {
+.tb-tabs-scroll[data-has-capsule='true'] .tb-tab.is-active:hover:where(:not([data-press-out])),
+.tb-tabs-scroll.has-capsule .tb-tab.is-active:hover:where(:not([data-press-out])) {
   background: var(--hover-1);
 }
-.tb-tabs-scroll[data-has-capsule='true'] .tb-tab:active,
-.tb-tabs-scroll.has-capsule .tb-tab:active {
+.tb-tabs-scroll[data-has-capsule='true'] .tb-tab:active:where(:hover:not([data-press-out])),
+.tb-tabs-scroll.has-capsule .tb-tab:active:where(:hover:not([data-press-out])) {
   background: var(--active-1);
 }
-.tb-tabs-scroll[data-has-capsule='true'] .tb-tab.is-active:active,
-.tb-tabs-scroll.has-capsule .tb-tab.is-active:active {
+.tb-tabs-scroll[data-has-capsule='true'] .tb-tab.is-active:active:where(:hover:not([data-press-out])),
+.tb-tabs-scroll.has-capsule .tb-tab.is-active:active:where(:hover:not([data-press-out])) {
   background: var(--hover-5);
 }
 /* 固定标签没有独立胶囊，悬停与按下叠在它自己的底板上。 */
-.tb-tab-pinned.is-active:hover {
+.tb-tab-pinned.is-active:hover:where(:not([data-press-out])) {
   box-shadow: inset 0 0 0 26px var(--hover-1);
 }
-.tb-tab-pinned.is-active:active {
+.tb-tab-pinned.is-active:active:where(:hover:not([data-press-out])) {
   box-shadow: inset 0 0 0 26px var(--hover-5);
 }
 /* 置顶 Tab 与原生一致：[3px][状态点][3px][15px 标记]；左内边距 2px + 1px 边框 = 3px */
@@ -353,7 +353,7 @@
   background: var(--hover-4);
   color: var(--text);
 }
-.tb-tab-close:active {
+.tb-tab-close:active:where(:hover) {
   background: var(--active-1);
 }
 .tb-tab-close:focus-visible {
@@ -451,7 +451,7 @@
 .cm-item:hover {
   background-color: var(--surface-3, var(--hover-5));
 }
-.cm-item:active {
+.cm-item:active:where(:hover) {
   background-color: var(--menu-press);
 }
 .cm-item:disabled {
@@ -511,12 +511,12 @@
 .dp-add:hover {
   background-color: var(--hover-2);
 }
-.dp-row:active:not(:has(:is(button, input):active)),
-.dp-add:active {
+.dp-row:active:where(:hover):not(:has(:is(button, input):active)),
+.dp-add:active:where(:hover) {
   background-color: var(--active-1);
 }
-.dp-row:active .dp-sub,
-.dp-row:active .dp-err {
+.dp-row:active:where(:hover) .dp-sub,
+.dp-row:active:where(:hover) .dp-err {
   color: var(--text);
 }
 .dp-main {
@@ -586,7 +586,7 @@
 .dp-action-btn.is-delete:hover {
   color: var(--danger);
 }
-.dp-action-btn:active {
+.dp-action-btn:active:where(:hover) {
   background: var(--active-1);
 }
 .dp-delete-confirm {
@@ -610,8 +610,8 @@
 .chr-btn.cad-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 88%, var(--text));
 }
-.dp-confirm-yes:active,
-.chr-btn.cad-danger:active:not(:disabled) {
+.dp-confirm-yes:active:where(:hover),
+.chr-btn.cad-danger:active:where(:hover):not(:disabled) {
   background: color-mix(in srgb, var(--danger) 74%, var(--text));
 }
 .dp-confirm-no {
@@ -622,7 +622,7 @@
   background: var(--hover-4);
   color: var(--text);
 }
-.dp-confirm-no:active {
+.dp-confirm-no:active:where(:hover) {
   background: var(--active-1);
 }
 .dp-dot {
@@ -775,7 +775,7 @@
 .chr-btn:hover:not(:disabled) {
   background-color: var(--hover-4);
 }
-.chr-btn:active:not(:disabled) {
+.chr-btn:active:where(:hover):not(:disabled) {
   background-color: var(--active-1);
 }
 .chr-btn-primary {
@@ -787,7 +787,7 @@
 .chr-btn-primary:hover:not(:disabled) {
   background: var(--action-primary-hover, var(--ink-900));
 }
-.chr-btn-primary:active:not(:disabled) {
+.chr-btn-primary:active:where(:hover):not(:disabled) {
   background: var(--action-primary-pressed, #000);
 }
 
@@ -814,7 +814,7 @@
   background: var(--hover-4);
   color: var(--icon-strong);
 }
-.pair-close:active {
+.pair-close:active:where(:hover) {
   background: var(--active-1);
 }
 .pair-token-label {
@@ -924,7 +924,7 @@
 .nad-tile:hover:not(:disabled) {
   background: var(--hover-2);
 }
-.nad-tile:active:not(:disabled) {
+.nad-tile:active:where(:hover):not(:disabled) {
   background: var(--active-1);
 }
 .nad-tile[aria-pressed='true'] {
@@ -934,7 +934,7 @@
 .nad-tile[aria-pressed='true']:hover:not(:disabled) {
   background: var(--sel-bg-hover);
 }
-.nad-tile[aria-pressed='true']:active:not(:disabled) {
+.nad-tile[aria-pressed='true']:active:where(:hover):not(:disabled) {
   background: var(--sel-bg-press);
 }
 .nad-tile-name {
@@ -1077,7 +1077,7 @@
   color: var(--icon-strong);
 }
 
-.tb-win-btn:active {
+.tb-win-btn:active:where(:hover) {
   background: var(--active-1);
 }
 
@@ -1086,7 +1086,7 @@
   color: #ffffff;
 }
 
-.tb-win-btn.tb-win-close:active {
+.tb-win-btn.tb-win-close:active:where(:hover) {
   background: #b32617;
   color: #ffffff;
 }
@@ -1202,7 +1202,7 @@
   color: var(--text);
   background: var(--hover-5);
 }
-.settings-close:active {
+.settings-close:active:where(:hover) {
   background: var(--sel-bg-press);
 }
 .settings-body {
@@ -1274,7 +1274,7 @@
   background: color-mix(in srgb, var(--field-bg) 94%, var(--text));
   border-color: var(--control-border-hover);
 }
-.settings-preset-btn:active {
+.settings-preset-btn:active:where(:hover) {
   background: color-mix(in srgb, var(--field-bg) 86%, var(--text));
 }
 .settings-preset-btn[aria-pressed='true'] {
@@ -1286,7 +1286,7 @@
 .settings-preset-btn[aria-pressed='true']:hover {
   background: color-mix(in srgb, var(--choice-selected-bg) 92%, var(--choice-selected-fg));
 }
-.settings-preset-btn[aria-pressed='true']:active {
+.settings-preset-btn[aria-pressed='true']:active:where(:hover) {
   background: color-mix(in srgb, var(--choice-selected-bg) 82%, var(--choice-selected-fg));
 }
 .settings-custom-label {
@@ -1338,8 +1338,8 @@
   box-shadow: 0 0 0 3px var(--hover-5);
 }
 .settings-size-slider:active::-webkit-slider-thumb,
-.settings-switch:active:not(:disabled),
-.nad-switch:active:not(:disabled) {
+.settings-switch:active:where(:hover):not(:disabled),
+.nad-switch:active:where(:hover):not(:disabled) {
   box-shadow: 0 0 0 5px var(--sel-bg-press);
 }
 .settings-size-slider::-moz-range-thumb {
@@ -1379,7 +1379,7 @@
 .settings-step:hover:not(:disabled) {
   background: var(--hover-4);
 }
-.settings-step:active:not(:disabled) {
+.settings-step:active:where(:hover):not(:disabled) {
   background: var(--active-1);
 }
 .settings-step:disabled {
@@ -1498,7 +1498,7 @@
   color: var(--text);
   background: var(--hover-2);
 }
-.settings-segmented-btn:active {
+.settings-segmented-btn:active:where(:hover) {
   background: var(--active-1);
 }
 .settings-segmented-btn.is-active,
@@ -1511,13 +1511,14 @@
 .settings-segmented-btn.is-active:hover {
   background: color-mix(in srgb, var(--surface-3) 95%, var(--text));
 }
-.settings-segmented-btn.is-active:active {
+.settings-segmented-btn.is-active:active:where(:hover) {
   background: color-mix(in srgb, var(--surface-3) 88%, var(--text));
 }
 .settings-footer {
   height: 56px;
   box-sizing: border-box;
-  border-top: 1px solid var(--border-subtle, var(--border));
+  /* 分隔线不占高度，按钮上下才各留整 11。 */
+  box-shadow: inset 0 1px 0 var(--border-subtle, var(--border));
   padding-top: 0;
   padding-bottom: 0;
 }

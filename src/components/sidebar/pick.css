@@ -2,9 +2,9 @@
   background-color: var(--sel-bg);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.agents-host .agents-row.is-picked:hover {
+.agents-host .agents-row.is-picked:hover:where(:not([data-press-out])) {
   background-color: var(--sel-bg-hover);
 }
-.agents-host .agents-row.is-picked:active {
+.agents-host .agents-row.is-picked:active:where(:hover:not([data-press-out])) {
   background-color: var(--sel-bg-press);
 }
