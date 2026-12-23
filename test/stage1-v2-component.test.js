@@ -1,85 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as w from '../src/lib/workspaceLayout.js';
-import { setNativeEngineForTests,resetNativeEngineForTests } from '../src/core/nativeCapabilities.js';
-import { DeviceManager } from '../src/core/devices.js';
-import { KEYS } from '../src/core/store.js';
 import { HOLD_DELAY_MS } from '../src/lib/tabDrag.js';
-import { loadComponentModules,mount,signals,elements,override,event } from './stage1-v2-component-fixture.js';
+import { mount,signals,elements,event } from './stage1-v2-component-fixture.js';
+import { fixture,leaf,split,tab,setup,sleep,evt,box,fillRef } from './stage1-app-fixture.js';
 import { MemoryWire,R,R2,S,CWD,OTHER,uid,rows,catalog,devices,storage,until } from './stage1-v2-wire-fixture.js';
 
 const A=uid('A'),B=uid('B'),A2=uid('A',R2), AS=uid('A',S), BS=uid('B',S);
-const leaf=uid=>({kind:'leaf',uid});
-const split=(a,b,ratio=.5)=>({kind:'split',axis:'x',ratio,first:a,second:b});
-const tab=(label,root,activeUid=w.getLeaves(root)[0]??null,pinned=false)=>({id:`tab-${label}`,uid:`tab-${label}`,root,activeUid,pinned,name:label,isCustomTitle:true,isBlank:root===null});
-const setup=(tabs,id='one')=>w.createMultiWorkspace({tabs,activeTabId:`tab-${id}`});
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const evt=(x,y)=>event({clientX:x,clientY:y,currentTarget:{setPointerCapture(){},releasePointerCapture(){}},target:{closest:()=>null}});
-const box=(left,top,width,height)=>({clientWidth:width,clientHeight:height,getBoundingClientRect:()=>({left,top,width,height})});
 
-async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fetchImpl,width=900}={}){
-  loadComponentModules(t);
-  const mem=data??storage(),win=Object.assign(signals(),{screen:{availWidth:1280,availHeight:780},outerWidth:900,outerHeight:600}),watched=new Map(),raf=new Map(),sockets=[],native=[];
-  const managers=new Set();
-  const connectAll=DeviceManager.prototype.connectAll;
-  t.mock.method(DeviceManager.prototype,'connectAll',function(...args){managers.add(this);return connectAll.apply(this,args);});
-  const cleanup=[];
-  let lastRaf=0;
-  const stageEl=Object.assign(box(0,60,width,500),signals());
-  const strip=Object.assign(box(0,0,720,48),{querySelectorAll:()=>[]});
-  const doc=Object.assign(signals(),{documentElement:{setAttribute(){},getAttribute(){return null;},style:{}},activeElement:null,querySelector:s=>s==='.tb-tabbar'?strip:null});
-  const WebSocket=class extends MemoryWire {constructor(url){super(url);sockets.push(this);}};
-  const ResizeObserver=class{
-    constructor(cb){this.cb=cb;this.owned=new Set();}
-    observe(target){this.owned.add(target);if(!watched.has(target))watched.set(target,new Set());watched.get(target).add(this.cb);}
-    disconnect(){for(const target of this.owned)watched.get(target)?.delete(this.cb);}
-  };
-  const restore=override({window:win,document:doc,WebSocket,ResizeObserver,localStorage:mem,
-    ...(fetchImpl?{fetch:fetchImpl}:{}),
-    requestAnimationFrame:fn=>{raf.set(++lastRaf,fn);return lastRaf;},cancelAnimationFrame:id=>raf.delete(id)});
-  setNativeEngineForTests({platform,wsl:{checkEnvironment:async()=>{native.push('checkEnvironment');return {wsl_installed:false,ubuntu_installed:false};},...wsl}});
-  t.after(async()=>{
-    await Promise.resolve();
-    try {for(const fn of cleanup.reverse())fn();for(const dm of managers)dm.disconnectAll();}
-    finally{resetNativeEngineForTests();restore();}
-  });
-  const local={id:'local',name:'Local QA',url:'ws://127.0.0.1:9900/ws',token:''};
-  const seedDevices=[...devices,local];
-  mem.setItem(KEYS.checkedDevices,JSON.stringify(checked));
-  if(layout)mem.setItem(w.MULTI_WORKSPACE_STORAGE_KEY,w.serializeWorkspace(layout));
-  const [{default:App},{default:Sidebar},{default:SplitPanes},{default:AgentsList},{default:TerminalPane},{default:TabBar},
-    {default:DevicesPopover},{default:NewAgentDialog},{default:CloseAgentDialog},{default:ContextMenu},{default:Toast},
-    {default:AddDeviceDialog},{default:WslBootstrapCard}] = await Promise.all([
-    import('../src/App.jsx'),import('../src/components/sidebar/Sidebar.jsx'),import('../src/components/terminal/SplitPanes.jsx'),
-    import('../src/components/sidebar/AgentsList.jsx'),import('../src/components/terminal/TerminalPane.jsx'),import('../src/components/chrome/TabBar.jsx'),
-    import('../src/components/chrome/DevicesPopover.jsx'),import('../src/components/chrome/NewAgentDialog.jsx'),import('../src/components/chrome/CloseAgentDialog.jsx'),
-    import('../src/components/chrome/ContextMenu.jsx'),import('../src/components/chrome/Toast.jsx'),import('../src/components/chrome/AddDeviceDialog.jsx'),
-    import('../src/components/chrome/WslBootstrapCard.jsx'),
-  ]);
-  const app=mount(App,{seedDevices},e=>{ if(e.props.ref?.current===null) e.props.ref.current={style:{}}; });
-  cleanup.push(()=>app.unmount());
-  const lookup=type=>elements(app.run(),e=>e.type===type)[0]?.props;
-  app.run();
-  const side=()=>lookup(Sidebar), stage=()=>lookup(SplitPanes), bar=()=>lookup(TabBar);
-  const wire=id=>sockets.filter(s=>new URL(s.url).hostname===`${id.toLowerCase()}.qa.invalid`).at(-1);
-  function auth(host,spaces){const socket=wire(host);assert.ok(socket,`expected opened ${host} transport attempt`);socket.open();socket.accept();socket.full(spaces);return socket;}
-  async function catalogVisible(key){return until(()=>side().agents.find(a=>a.key===key&&(!side().closing[a.key])),'fresh sidebar listing');}
-  const terminal=key=>{const st=stage();const ag=st?.agentByKey.get(key);assert.ok(ag,`fixture expected live or retained ${key}`);return st.renderPane(ag,{containerWidth:400,containerHeight:300,isVisible:true}).props;};
-  const dataOf=()=>{app.run();return JSON.parse(mem.getItem(w.MULTI_WORKSPACE_STORAGE_KEY));};
-  const paneIds=()=>dataOf().tabs.map(x=>[x.id,w.getLeaves(x.root)]);
-  function toggle(id,checked){
-    if(!lookup(DevicesPopover))side().onToggleDevices();
-    lookup(DevicesPopover).onToggle(id,checked);
-    app.run();
-  }
-  return {win,doc,native,mem,lookup,side,stage,bar,terminal,dataOf,paneIds,wire,auth,catalogVisible,stageEl,strip,cleanup,
-    toggle,manager:()=>[...managers][0],
-    splitComponent:SplitPanes,Sidebar,TerminalPane,AgentsList,DevicesPopover,NewAgentDialog,CloseAgentDialog,ContextMenu,Toast,WslBootstrapCard,AddDeviceDialog,
-    run:()=>app.run(),
-    flushRaf(){for(const [id,fn] of [...raf]){raf.delete(id);fn();}},
-    measure(target){for(const cb of watched.get(target)||[])cb([{target,contentRect:{width:target.clientWidth,height:target.clientHeight}}]);},
-  };
-}
 const one=ref=>[catalog(rows([ref]))];
 const two=()=>[catalog(rows([R,S]))];
 
@@ -350,10 +278,11 @@ test('W1 real Agent-row callbacks: first click previews, click→click→double-
   const f=await fixture(t,{layout:setup([tab('pin',leaf(AS),AS,true),tab('one',leaf(A))])});
   f.auth('A',two());f.auth('B',one(R));
   await f.catalogVisible(A);await f.catalogVisible(B);
+  f.side().onSelect('all'); // following left only the active Space's rows in the list
   function agentProps(){
     const sidebar=mount(f.Sidebar,f.side()).run();
     const list=elements(sidebar,x=>x.type===f.AgentsList)[0];assert.ok(list);
-    const rendered=mount(list.type,list.props).run();
+    const rendered=mount(list.type,list.props,fillRef).run();
     const ag=elements(rendered,x=>x.props.agent?.key===B)[0];assert.ok(ag);
     return elements(ag.type(ag.props),x=>x.props['data-agent-key']===B)[0].props;
   }
@@ -665,6 +594,7 @@ test('V2R 4a/G2: release seven pixels below real strip and above stage cannot co
   f.stage().stageRef.current=f.stageEl;
   const before=f.paneIds(),edge=f.strip.getBoundingClientRect().height+7;
   assert.ok(edge<f.stageEl.getBoundingClientRect().top,'actual release is in the dead zone');
+  f.side().onSelect('all');
   f.side().onAgentPointerDown(evt(8,150),f.side().agents.find(x=>x.key===B));
   f.win.emit('pointermove',evt(214,25));f.flushRaf();
   assert.equal(f.bar().draggingUid,B,'r1 card was lifted and last pointer was on strip');
@@ -680,6 +610,7 @@ test('V2R 4b/G1: valid stage drop over preview B adds the source beside durable 
   assert.equal(f.stage().previewUid,B);
   assert.deepEqual(f.paneIds(),[['tab-one',[A]],['tab-source',[AS]]]);
   f.stage().stageRef.current=f.stageEl;
+  f.side().onSelect('all');
   f.side().onAgentPointerDown(evt(8,150),f.side().agents.find(x=>x.key===AS));
   f.win.emit('pointermove',evt(845,300));f.flushRaf();
   assert.equal(f.bar().draggingUid,AS);

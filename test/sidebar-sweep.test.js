@@ -2,6 +2,9 @@
 // 每个用例各自导入模块：模块未落地时逐条报红，而不是整份文件一次性失败。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mount,elements,event } from './stage1-v2-component-fixture.js';
+import { fixture,leaf,tab,setup,fillRef } from './stage1-app-fixture.js';
+import { R,S,uid,rows,catalog } from './stage1-v2-wire-fixture.js';
 
 const load = () => import('../src/components/sidebar/sweep.js');
 const KEYS = Object.freeze(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
@@ -94,4 +97,22 @@ test('pruning against an empty list clears every pick and an untouched selection
   const { prunePicks } = await load();
   assert.deepEqual(prunePicks(Object.freeze(['a', 'b']), Object.freeze([])), []);
   assert.deepEqual(prunePicks(Object.freeze(['b', 'a']), KEYS), ['b', 'a']);
+});
+
+test('while sessions are picked, double-clicking another row adds it once and opens nothing', async (t) => {
+  const f = await fixture(t, { layout: setup([tab('one', leaf(uid('A')))]) });
+  f.auth('A', [catalog(rows([R, S]))]);
+  await f.catalogVisible(uid('A', S));
+  const row = (key) => {
+    const list = elements(mount(f.Sidebar, f.side()).run(), (x) => x.type === f.AgentsList)[0];
+    const item = elements(mount(list.type, list.props, fillRef).run(), (x) => x.props.agent?.key === key)[0];
+    return elements(item.type(item.props), (x) => x.props['data-agent-key'] === key)[0].props;
+  };
+  f.side().onPicksChange([uid('A')]);
+  row(uid('A', S)).onClick(event({ detail: 1 }));
+  row(uid('A', S)).onClick(event({ detail: 2 }));
+  row(uid('A', S)).onDoubleClick(event({ detail: 2 }));
+  assert.deepEqual(f.side().picks, [uid('A'), uid('A', S)]);
+  assert.deepEqual(f.paneIds(), [['tab-one', [uid('A')]]]);
+  assert.equal(f.stage().previewUid, null);
 });
