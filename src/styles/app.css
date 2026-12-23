@@ -56,6 +56,46 @@ button { border: 0; background: none; padding: 0 }
   overflow: hidden;
 }
 
+/* 收起后悬停浮出：脱离文档流盖在舞台上，会话顶栏 38px 以下，不改任何占位。 */
+.app-left.is-floating {
+  position: absolute;
+  top: 38px;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  height: auto;
+  animation: peekIn .12s ease-out;
+}
+.app-left.is-floating.is-two-column {
+  grid-template-rows: minmax(0, 1fr);
+}
+/* 浮出与收回时宽度直接到位；若带过渡，收回会以占位宽度挤动舞台。 */
+.app-left.is-peeked,
+.app-left.is-peeked > .sidebar {
+  transition: none;
+}
+@keyframes peekIn {
+  from { opacity: 0 }
+}
+.tb-sidebar-toggle.is-peeking {
+  background: var(--hover-4);
+  color: var(--icon-strong);
+}
+
+/* 固定图标紧跟目录名。 */
+.spaces-row.is-pinned > .spaces-row-name {
+  flex: 0 1 auto;
+}
+.spaces-row-pin {
+  display: inline-flex;
+  flex: none;
+  margin: 0 auto 0 -4px;
+  color: var(--icon);
+}
+.spaces-row.is-pinned > .spaces-row-counts {
+  margin-left: 0;
+}
+
 .app-main {
   flex: 1;
   min-width: 0;

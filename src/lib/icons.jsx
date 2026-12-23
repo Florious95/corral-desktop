@@ -71,6 +71,17 @@ export function FolderIcon(p) {
   );
 }
 
+export function GitBranchIcon(p) {
+  return (
+    <Ico strokeWidth={2} {...p}>
+      <circle cx="6" cy="5" r="2" />
+      <circle cx="6" cy="19" r="2" />
+      <circle cx="18" cy="8" r="2" />
+      <path d="M6 7v10M6 12h3c4 0 7-1.8 7-4" />
+    </Ico>
+  );
+}
+
 export function GridIcon(p) {
   return (
     <Ico strokeWidth={1.8} {...p}>

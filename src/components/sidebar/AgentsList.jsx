@@ -105,6 +105,7 @@ const AgentRow = memo(function AgentRow({
  * @param {Object} props
  * @param {Array}  props.agents                        可见集合，收藏项靠近起始边
  * @param {'topDown'|'bottomUp'} [props.sidebarOrder]
+ * @param {{uid:string}|null} [props.reveal]           侧栏跟随：换新对象时把该行滚到可见
  * @param {string[]} props.openKeys
  * @param {Object<string,boolean>} [props.closing]     key → 正在播关闭动画
  * @param {(key:string, gesture?:'single'|'double') => void} props.onOpen
@@ -117,6 +118,7 @@ export default function AgentsList({
   agents,
   sidebarOrder = 'topDown',
   bottomScrollRef,
+  reveal = null,
   openKeys,
   activeUid = null,
   closing = {},
@@ -183,6 +185,20 @@ export default function AgentsList({
     el.scrollTop = renderTop;
     setScroll({ order: sidebarOrder, scrollTop: renderTop, scrollHeight, clientHeight: vpH });
   }, [bottomUp, bottomScrollRef, switched, sidebarOrder, scroll, scrollHeight, vpH, renderTop]);
+
+  // 目标行可能不在虚拟窗口里，按行号算位置。
+  const revealed = useRef(reveal);
+  useLayoutEffect(() => {
+    if (revealed.current === reveal) return;
+    revealed.current = reveal;
+    const top = tops.get(reveal?.uid);
+    if (top === undefined) return;
+    const rowTop = top + (bottomUp ? scrollHeight - totalHeight : 0);
+    const scrollTop = Math.max(Math.min(renderTop, rowTop), rowTop + ROW - vpH);
+    if (scrollTop === renderTop) return;
+    viewportRef.current.scrollTop = scrollTop;
+    setScroll((prev) => ({ ...prev, scrollTop }));
+  }, [reveal, tops, bottomUp, scrollHeight, totalHeight, renderTop, vpH]);
 
   const swept = useRef(false);
   const handlePress = useCallback((e, ag) => {

@@ -357,6 +357,7 @@ export class TerminalView {
    * @param {(rows:number, cols:number) => void} [opts.onResize]         几何变了（已 debounce）
    * @param {() => void}                         [opts.onHistoryBoundary] 视口滚到顶 / 顶部继续上滚
    * @param {(data:string) => void}               [opts.onData]            xterm 编好的按键字节
+   * @param {(payload:string) => void}            [opts.onDirectory]       OSC 7 原文，每次收到都调用
    * @param {(data:string) => void}               [opts.onBinary]          xterm 原始二进制事件（X10 鼠标）
 
    * @param {number}   [opts.scrollback=0]  本地回滚行数。默认 0：历史唯一事实来源是协议
@@ -369,7 +370,7 @@ export class TerminalView {
    */
   constructor(container, opts = {}) {
     const {
-      onResize, onHistoryBoundary, onData, onBinary, onWriteBackpressure,
+      onResize, onHistoryBoundary, onData, onBinary, onDirectory, onWriteBackpressure,
       onPaste, onCtrlV, onForceTextPaste, onCopyError,
       scrollback = 0, fontSize = 13, fontFamily = 'ui-monospace, SF Mono, Menlo, monospace',
       maxPendingWriteBytes = MAX_PENDING_WRITE_BYTES,
@@ -456,6 +457,10 @@ export class TerminalView {
 
     this.term._terminalView = this;
     this.term._renderSleeping = this._renderSleeping;
+
+    if (onDirectory) {
+      this.term.parser?.registerOscHandler?.(7, (payload) => { onDirectory(payload); return true; });
+    }
 
     // 运行期硬锁守卫：彻底防御 DECSET ?12h 与 DECSCUSR 转义序列动态激活光标闪烁，杜绝 WebGL 600ms 定时器死灰复燃
     this._lockCursorBlink();

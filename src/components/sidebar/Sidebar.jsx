@@ -32,6 +32,8 @@ function GroupHeader({ open, onToggle, working = false, children }) {
  * @param {boolean} props.twoColumn
  * @param {number} props.cardWidth
  * @param {'topDown'|'bottomUp'} [props.sidebarOrder]
+ * @param {string[]} [props.pins]                       固定的目录路径
+ * @param {{uid:string,spaceKey:string}|null} [props.reveal] 侧栏跟随到的会话，两个列表各自滚到可见
  * @param {boolean} props.spacesOpen
  * @param {() => void} props.onToggleSpaces
  * @param {boolean} props.agentsOpen
@@ -83,6 +85,8 @@ export default function Sidebar({
   twoColumn = false,
   cardWidth = 274,
   sidebarOrder = 'topDown',
+  pins,
+  reveal = null,
   picks,
   onPicksChange,
 }) {
@@ -107,6 +111,7 @@ export default function Sidebar({
           agents={agents}
           sidebarOrder={sidebarOrder}
           bottomScrollRef={agentBottomScroll}
+          reveal={reveal}
           openKeys={openKeys}
           activeUid={activeUid}
           closing={closing}
@@ -136,6 +141,8 @@ export default function Sidebar({
           <SpacesList
             spaces={spaces}
             sidebarOrder={sidebarOrder}
+            pins={pins}
+            reveal={reveal}
             allCount={allCount ?? spaces.reduce((n, s) => n + (s.count ?? 0), 0)}
             allWorkingCount={allWorkingCount ?? spaces.reduce((n, s) => n + (s.workingCount ?? 0), 0)}
             favCount={favCount ?? agents.filter((a) => a.fav).length}

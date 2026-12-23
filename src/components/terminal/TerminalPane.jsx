@@ -63,7 +63,7 @@ const RESIZE_SNAPSHOT_GRACE_MS = 1000;
 export default function TerminalPane({
   agent, client, addr, subscribeBinary, focused = false, interactive, onResize,
   onText, onKey, onBytes, onEnter,
-  onCtrlV, onPaste, onForceTextPaste,
+  onCtrlV, onPaste, onForceTextPaste, onDirectory,
   fontFamily, fontSize,
   containerWidth, containerHeight,
   isVisible = true,
@@ -90,6 +90,8 @@ export default function TerminalPane({
   const onCtrlVRef = useRef(onCtrlV);
   const onPasteRef = useRef(onPaste);
   const onForceTextPasteRef = useRef(onForceTextPaste);
+  const onDirectoryRef = useRef(onDirectory);
+  onDirectoryRef.current = onDirectory;
   const pendingFocusRef = useRef(false);
   const isVisibleRef = useRef(isVisible);
   isVisibleRef.current = isVisible;
@@ -340,6 +342,7 @@ export default function TerminalPane({
       hideCursor: agent.provider === 'cursor',
       onData: (data) => { seedEpoch(); pump.onData(data); },
       onBinary: (data) => { seedEpoch(); pump.onBinary(data); },
+      onDirectory: (payload) => onDirectoryRef.current?.(agent.key, payload),
       onPaste: (ev) => onPasteRef.current?.(ev),
       onCtrlV: () => onCtrlVRef.current?.(),
       onForceTextPaste: () => onForceTextPasteRef.current?.(),

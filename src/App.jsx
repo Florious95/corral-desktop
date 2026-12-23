@@ -26,6 +26,9 @@ import { createInputAckGate, submitPaneEnter, ACK_TIMEOUT, ACK_CLEARED } from '.
 import Sidebar from './components/sidebar/Sidebar.jsx';
 import { normalizeLayout, sidebarColumns } from './lib/sidebarView.js';
 import { normalizeOrder } from './lib/sidebarOrder.js';
+import { PINS_KEY, normalizePins, setPinned, orderSpaces } from './lib/sidebarPins.js';
+import { createSidebarPeek } from './lib/sidebarPeek.js';
+import { parseReportedDirectory, applyReportedDirectories } from './lib/reportedDirectory.js';
 import { prunePicks, togglePick } from './components/sidebar/sweep.js';
 import { fitsSideBySide, openSideBySide } from './lib/sideBySide.js';
 import SplitPanes from './components/terminal/SplitPanes.jsx';
@@ -126,7 +129,13 @@ export default function App({ seedDevices } = {}) {
   const dmRef = useRef(null);
 
   const [devices, setDevices] = useState([]);
-  const [workspaces, setWorkspaces] = useState([]);
+  const [hostWorkspaces, setWorkspaces] = useState([]);
+  // Directories reported by terminals (OSC 7): uid → { cwd, stale }. Local display only; the
+  // host's next catalog marks an entry stale and the model built from it drops the entry.
+  const reportedRef = useRef(new Map());
+  const [reported, setReported] = useState(() => new Map());
+  const publishReported = () => setReported(new Map([...reportedRef.current].map(([uid, r]) => [uid, r.cwd])));
+  const workspaces = useMemo(() => applyReportedDirectories(hostWorkspaces, reported), [hostWorkspaces, reported]);
   const [toastMsg, setToastMsg] = useState(null);
   const [lifecycleEvent, setLifecycleEvent] = useState(null);
   const [createPending, setCreatePending] = useState(null);
@@ -152,7 +161,12 @@ export default function App({ seedDevices } = {}) {
     dmRef.current = new DeviceManager({
       seedDevices,
       autoLocal: true,
-      onModelChange: (ws) => setWorkspaces(ws),
+      onModelChange: (ws) => {
+        setWorkspaces(ws);
+        const stale = [...reportedRef.current].filter(([, r]) => r.stale);
+        for (const [uid] of stale) reportedRef.current.delete(uid);
+        if (stale.length) publishReported();
+      },
       onDeviceChange: (ds) => {
         const present = new Set(ds.map((d) => d.id));
         for (const id of [...prevDevState.current.keys()]) {
@@ -213,6 +227,7 @@ export default function App({ seedDevices } = {}) {
   const [collapsed, setCollapsed] = useState(() => LS.read('corral.collapsed', false));
   const [sidebarLayout, setSidebarLayout] = useState(() => normalizeLayout(LS.read('corral.sidebarLayout')));
   const [sidebarOrder, setSidebarOrder] = useState(() => normalizeOrder(LS.read('corral.sidebarOrder')));
+  const [pins, setPins] = useState(() => normalizePins(LS.read(PINS_KEY)));
   const [picks, setPicks] = useState([]);
   const [pendingOpen, setPendingOpen] = useState(null);
   const [windowWidth, setWindowWidth] = useState(() => globalThis.innerWidth ?? 1100);
@@ -439,7 +454,7 @@ export default function App({ seedDevices } = {}) {
   const isMultiDeviceEnv = devices.length > 1 && checkedDevices.length > 1;
   const multiDevice = isMultiDeviceEnv && (activeDevices.length > 1 || distinctWorkspaceDevices > 1);
 
-  const spaces = useMemo(() => workspaces.map((w) => {
+  const spaces = useMemo(() => orderSpaces(workspaces.map((w) => {
     const sessions = w.sessions || [];
     const workingCount = sessions.filter((s) => s.state === 'working' || s.status === 'working').length;
     const hasWorking = workingCount > 0;
@@ -459,11 +474,11 @@ export default function App({ seedDevices } = {}) {
       state,
       sessions,
     };
-  }), [workspaces, localById, urlById]);
+  }), pins), [workspaces, localById, urlById, pins]);
 
   const newAgentTarget = useMemo(
-    () => workspaces.find((w) => isSameSpaceKey(w.spaceKey, newAgentSpace)) || null,
-    [workspaces, newAgentSpace],
+    () => hostWorkspaces.find((w) => isSameSpaceKey(w.spaceKey, newAgentSpace)) || null,
+    [hostWorkspaces, newAgentSpace],
   );
   const newAgentLaunchers = useMemo(
     () => newAgentTarget ? dm.getAgentLaunchers(newAgentTarget.deviceId) : [],
@@ -480,6 +495,7 @@ export default function App({ seedDevices } = {}) {
         // s.title 仅作为底层的 OSC 窗口外壳兜底。
         const sessionName = s.name || s.title || '';
         const curStatus = s.state || s.status || 'unknown';
+        const favSpaceKey = s.homeSpaceKey || w.spaceKey;
         out.push({
           key: s.uid,
           ref: s.ref,
@@ -489,6 +505,7 @@ export default function App({ seedDevices } = {}) {
           deviceUrl: w.deviceUrl || urlById.get(w.deviceId) || '',
           deviceLocal: !!localById.get(w.deviceId),
           spaceKey: w.spaceKey,
+          favSpaceKey,
           spaceName: w.label,
           title: sessionName,
           // DeviceManager already projects the authoritative DTO provider;
@@ -496,7 +513,7 @@ export default function App({ seedDevices } = {}) {
           provider: s.provider,
           state: curStatus,
           status: curStatus,
-          fav: isAgentFav(w.spaceKey, s, favSet),
+          fav: isAgentFav(favSpaceKey, s, favSet),
         });
       }
     }
@@ -522,37 +539,6 @@ export default function App({ seedDevices } = {}) {
   );
 
   const activeSpaceKey = (activeKey && agentByKey.get(activeKey)?.spaceKey) || null;
-
-  // Issue #195 & #204: 目录跟踪 (Directory Tracking)
-  // 依赖原生字符串标量 activeSpaceKey：
-  // 1. 冷启动异步 listing 到达时 activeSpaceKey 从 null 变为字符串，精准触发一次并定位到当前活跃会话目录；
-  // 2. 用户在左侧手动切换其他 Space 时，activeKey 与 activeSpaceKey 均未变，effect 绝不触发，严禁弹回；
-  // 3. 服务端常规 listing 刷新时标量未变，effect 绝不触发；仅在右侧切换 Tab 时精准响应。
-  // Follow once per navigation (a cold start resolves it once); a Space that merely
-  // reappears in a catalog after a reset to All is not navigation (H3).
-  const [navSeq, setNavSeq] = useState(0);
-  const followedRef = useRef(null);
-  useEffect(() => {
-    if (!settings.directoryTracking || !activeKey || !activeSpaceKey) return;
-    const navigation = `${activeKey}\n${navSeq}`;
-    if (followedRef.current === navigation) return;
-    followedRef.current = navigation;
-
-    // 双列始终展开，跟踪目录时不改动单列的折叠偏好。
-    if (columns === 1) {
-      setSpacesOpen(true);
-      setAgentsOpen(true);
-    }
-    setSelected(activeSpaceKey);
-
-    const selector = `[data-space-key="${activeSpaceKey}"], [data-agent-key="${activeKey}"]`;
-    requestAnimationFrame(() => {
-      const el = document.querySelector(selector);
-      if (el && typeof el.scrollIntoView === 'function') {
-        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
-    });
-  }, [settings.directoryTracking, activeKey, activeSpaceKey, navSeq]);
 
   // 行从列表消失 → 标记 closing → CLOSE_MS 后卸载侧栏行。消失不是关闭：
   // 列表抖动、筛选、重连都会让行消失，工作台布局只由确认的远端关闭修改。
@@ -629,6 +615,33 @@ export default function App({ seedDevices } = {}) {
     if (next.spaceKey !== selected) setSelected(next.spaceKey);
     if (next.agentUid !== sidebarAgentUid) setSidebarAgentUid(next.agentUid);
   }, [spaces, allAgents, selected, sidebarAgentUid, checkedDevices, readyDeviceIds]);
+
+  // The sidebar always follows the visible session: once per Tab switch, session change or move of
+  // that session to another directory (a cold start waits for its Space). Refreshes, renames and the
+  // same session reappearing where it was never pull a manual choice back. Runs after the H3 fallback
+  // above so that, when the old Space vanished with the move, the new one wins.
+  const [reveal, setReveal] = useState(null);
+  const followedRef = useRef(null);
+  useEffect(() => {
+    if (!activeKey || !activeSpaceKey) return;
+    const target = [workspace.activeTabId, activeKey, activeSpaceKey].join('\n');
+    if (followedRef.current === target) return;
+    followedRef.current = target;
+    setSelected(activeSpaceKey);
+    setSidebarAgentUid(activeKey);
+    setReveal({ uid: activeKey, spaceKey: activeSpaceKey });
+  }, [workspace.activeTabId, activeKey, activeSpaceKey]);
+
+  // "目录跟踪" decides only whether terminal-reported directories are taken up.
+  const trackingRef = useRef(false);
+  trackingRef.current = settings.directoryTracking;
+  const handleDirectory = useCallback((uid, payload) => {
+    const cwd = trackingRef.current ? parseReportedDirectory(payload) : null;
+    const known = reportedRef.current.get(uid);
+    if (!cwd || (known && !known.stale && known.cwd === cwd)) return;
+    reportedRef.current.set(uid, { cwd, stale: false });
+    publishReported();
+  }, []);
 
   const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
   // B1/B3: an ownership change learns exact bindings from the last trusted catalogs.
@@ -846,24 +859,23 @@ export default function App({ seedDevices } = {}) {
     if (dm.liveEpoch(key) === null) return;
     geomTrace('activate', { ref: key });
     setSidebarAgentUid(key);
-    setNavSeq((n) => n + 1);
     const tabId = gesture === 'double' ? newTabId() : undefined;
     setWorkspace((prev) => smartOpenSession(prev, key, { gesture, tabId }));
   }, [picks.length]);
 
   const toggleFav = useCallback((agent) => {
-    setFavs((prev) => toggleAgentFav(prev, agent.spaceKey, agent));
+    setFavs((prev) => toggleAgentFav(prev, agent.favSpaceKey, agent));
   }, []);
 
   // K1 anchor: live sessions of ready hosts only; never another host's matching ref.
   const newAgentAnchorRef = useRef(null);
   const openNewAgentDialog = useCallback((spaceKey) => {
-    const sessions = workspaces.flatMap((w) => (readyDeviceIds.has(w.deviceId)
+    const sessions = hostWorkspaces.flatMap((w) => (readyDeviceIds.has(w.deviceId)
       ? (w.sessions || []).map((s) => ({ uid: s.uid, deviceId: w.deviceId, ref: s.ref, cwd: s.cwd, name: s.name, spaceKey: w.spaceKey }))
       : []));
     const key = spaceKey === 'all' || spaceKey === 'fav' || !spaceKey
       ? spaceKey
-      : (workspaces.find((w) => isSameSpaceKey(w.spaceKey, spaceKey))?.spaceKey || spaceKey);
+      : (hostWorkspaces.find((w) => isSameSpaceKey(w.spaceKey, spaceKey))?.spaceKey || spaceKey);
     const anchor = resolveNewAgentAnchor(key, activeKey, sessions);
     if (!anchor?.ref) {
       setToastMsg('该目录没有可用的 Agent 锚点');
@@ -871,7 +883,7 @@ export default function App({ seedDevices } = {}) {
     }
     newAgentAnchorRef.current = anchor.uid;
     setNewAgentSpace(anchor.spaceKey);
-  }, [workspaces, activeKey, readyDeviceIds]);
+  }, [hostWorkspaces, activeKey, readyDeviceIds]);
 
   const handleCreateAgent = useCallback(({ name, provider, bypass }) => {
     const target = newAgentTarget;
@@ -936,6 +948,7 @@ export default function App({ seedDevices } = {}) {
   // One trusted catalog of a checked host: B1–B3 reconcile, then W2 at most once per link.
   onWorkspaceCatalogRef.current = ({ deviceId, sessions, pendingCloseUids }) => {
     catalogsRef.current.set(deviceId, sessions);
+    for (const [uid, r] of reportedRef.current) if (deviceOfUid(uid) === deviceId) r.stale = true;
     const armed = sessions.length > 0 && autoOpenArmedRef.current.delete(deviceId);
     const selectedDeviceIds = new Set(dm.devices.filter((d) => d.checked).map((d) => d.id));
     const live = new Set(dm.workspaces.flatMap((w) => (dm.isReady(w.deviceId) ? w.sessions.map((x) => x.uid) : [])));
@@ -1014,7 +1027,7 @@ export default function App({ seedDevices } = {}) {
     const timerKey = `create:${createPending.deviceId}:${createPending.reqId}`;
     clearTimeout(lifecycleTimerRef.current.get(timerKey));
     lifecycleTimerRef.current.delete(timerKey);
-    setWorkspace((prev) => smartOpenSession(prev, uid));
+    setWorkspace((prev) => smartOpenSession(prev, uid, { gesture: 'double', tabId: newTabId() }));
     setNewAgentSpace(null);
     setCreatePending(null);
     setToastMsg('Agent 已创建');
@@ -1343,6 +1356,7 @@ export default function App({ seedDevices } = {}) {
       onCtrlV={() => handlePaneCtrlV(agent.key)}
       onPaste={(event) => handlePanePaste(agent.key, event)}
       onForceTextPaste={() => handlePaneForceText(agent.key)}
+      onDirectory={dimensions?.onDirectory}
     />
   ), [clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
 
@@ -1427,7 +1441,7 @@ export default function App({ seedDevices } = {}) {
     triggerReflow(uid);
   }, [triggerReflow]);
 
-  const openMenu = useCallback((e, kind, id, selection) => {
+  const openMenu = useCallback((e, kind, id, selection, pin) => {
     e.preventDefault();
     e.stopPropagation();
     dragCtrl.current?.cancel('contextmenu');
@@ -1435,6 +1449,7 @@ export default function App({ seedDevices } = {}) {
       kind,
       id,
       selection,
+      pin,
       tabId: workspaceRef.current.activeTabId,
       x: Math.min(e.clientX, window.innerWidth - MENU_W - 8),
       y: Math.min(e.clientY, window.innerHeight - MENU_H - 8),
@@ -1443,8 +1458,16 @@ export default function App({ seedDevices } = {}) {
 
   const handleSpaceMenu = useCallback((e, key) => {
     if (key === 'all' || key === 'fav') { e.preventDefault(); return; }
-    openMenu(e, 'space', key);
-  }, [openMenu]);
+    // The wanted state is fixed now; a menu that outlives a change never toggles it back.
+    const path = spaces.find((sp) => sp.key === key)?.cwd;
+    openMenu(e, 'space', key, undefined, path && { path, pinned: !pins.includes(path) });
+  }, [openMenu, spaces, pins]);
+  const pinDirectory = useCallback(({ path, pinned }) => {
+    const next = setPinned(pins, path, pinned);
+    if (next === pins) return;
+    LS.write(PINS_KEY, next);
+    setPins(next);
+  }, [pins]);
   const handleAgentMenu = useCallback((e, key, selection) => {
     openMenu(e, selection ? 'picks' : 'agent', key, selection);
   }, [openMenu]);
@@ -1473,7 +1496,13 @@ export default function App({ seedDevices } = {}) {
         icon: icon(PlusIcon),
         color: 'var(--text)',
         onClick: () => { closeMenu(); openNewAgentDialog(space?.key); },
-      }];
+      }, menu.pin && {
+        key: 'pin',
+        label: menu.pin.pinned ? '固定' : '取消固定',
+        icon: icon(PinIcon),
+        color: 'var(--text)',
+        onClick: () => { closeMenu(); pinDirectory(menu.pin); },
+      }].filter(Boolean);
     }
 
     if (menu.kind === 'agent') {
@@ -1649,6 +1678,7 @@ export default function App({ seedDevices } = {}) {
     visibleLeaves,
     closeMenu,
     openNewAgentDialog,
+    pinDirectory,
     toggleFav,
     closeAgent,
     closePending,
@@ -1661,6 +1691,89 @@ export default function App({ seedDevices } = {}) {
     handleClosePane,
   ]);
 
+  /* ——— 收起后悬停浮出侧栏 ——— */
+  // 'none' until the first peek of this collapse; 'closed' keeps the width change unanimated.
+  const [peek, setPeek] = useState('none');
+  const floating = collapsed && peek === 'open';
+  const peekRef = useRef(null);
+  const leftRef = useRef(null);
+  const expandBtnRef = useRef(null);
+  const overExpandRef = useRef(false);
+  const pointerRef = useRef(null); // last { x, y } inside the window, else null
+  const pressedRef = useRef(false);
+  const overlayOpenRef = useRef(false);
+  overlayOpenRef.current = menu !== null || devicesOpen || settingsOpen || addDeviceOpen || pairingOpen
+    || newAgentSpace !== null || closeConfirmAgent !== null;
+
+  useEffect(() => {
+    if (!collapsed) return undefined;
+    let holder = null;
+    const isBusy = () => overlayOpenRef.current || pressedRef.current
+      || Boolean(leftRef.current?.contains(document.activeElement)
+        && document.activeElement.matches('input, textarea, select, [contenteditable="true"]'));
+    const isInside = () => {
+      if (!document.hasFocus()) return false;
+      if (overExpandRef.current) return true;
+      const p = pointerRef.current;
+      const button = expandBtnRef.current?.getBoundingClientRect();
+      const left = leftRef.current?.getBoundingClientRect();
+      if (!p || !button || !left) return false;
+      const within = (l, t, r, b) => p.x >= l && p.x < r && p.y >= t && p.y < b;
+      return within(left.left, left.top, left.right, left.bottom)
+        || within(button.left, button.top, button.right, left.top);
+    };
+    const onChange = (open) => {
+      const focus = document.activeElement;
+      const usable = (el) => el && el !== document.body && el.isConnected && !el.closest('[inert]');
+      if (open) {
+        holder = usable(focus) ? focus : null;
+      } else if (leftRef.current?.contains(focus) || (holder && (!focus || focus === document.body))) {
+        // A click in the sidebar took the keyboard: give it back, unless the holder is no longer the active pane.
+        const active = document.querySelector('.pane-host.is-active .xterm-helper-textarea');
+        const pane = holder?.closest('.pane-host');
+        const back = usable(holder) && (!pane || pane.classList.contains('is-active')) ? holder : active;
+        back?.focus({ preventScroll: true });
+      }
+      setPeek(open ? 'open' : 'closed');
+    };
+    const ctrl = createSidebarPeek({ canOpen: () => document.hasFocus() && !isBusy(), isBusy, isInside, onChange });
+    peekRef.current = ctrl;
+
+    const track = (e) => {
+      pointerRef.current = { x: e.clientX, y: e.clientY };
+      pressedRef.current = e.type !== 'pointercancel' && e.buttons !== 0;
+      ctrl.moved();
+    };
+    const leave = () => {
+      pointerRef.current = null;
+      overExpandRef.current = false;
+      ctrl.moved();
+    };
+    const recheck = () => ctrl.moved();
+    const events = ['pointermove', 'pointerdown', 'pointerup', 'pointercancel'];
+    for (const type of events) window.addEventListener(type, track, true);
+    document.documentElement.addEventListener('pointerleave', leave);
+    window.addEventListener('blur', recheck);
+    return () => {
+      for (const type of events) window.removeEventListener(type, track, true);
+      document.documentElement.removeEventListener('pointerleave', leave);
+      window.removeEventListener('blur', recheck);
+      ctrl.dispose();
+      peekRef.current = null;
+      overExpandRef.current = false;
+      pressedRef.current = false;
+      setPeek('none');
+    };
+  }, [collapsed]);
+
+  const handleExpandHover = (e) => {
+    const on = e.type === 'pointerenter';
+    overExpandRef.current = on;
+    pointerRef.current = { x: e.clientX, y: e.clientY };
+    pressedRef.current = e.buttons > 0;
+    peekRef.current?.hover(on);
+  };
+
   const noDevices = devices.length === 0;
   const isWindows = nativeCapabilities.platform === 'windows';
 
@@ -1668,10 +1781,11 @@ export default function App({ seedDevices } = {}) {
     <div className={`app-root${collapsed ? ' is-collapsed' : ''}${nativeFullscreen ? ' is-fullscreen' : ''}${isWindows ? ' is-windows' : ''}`}>
       <div className="app-body">
         <div
-          className={`app-left${collapsed ? ' is-collapsed' : ''}${columns === 2 ? ' is-two-column' : ''}`}
-          style={{ width: collapsed ? 0 : `calc(${columns} * (${cardWidth}px + var(--card-gutter, 6px)))` }}
+          ref={leftRef}
+          className={`app-left${floating ? ' is-floating' : collapsed ? ' is-collapsed' : ''}${collapsed && peek !== 'none' ? ' is-peeked' : ''}${columns === 2 ? ' is-two-column' : ''}`}
+          style={{ width: collapsed && !floating ? 0 : `calc(${columns} * (${cardWidth}px + var(--card-gutter, 6px)))` }}
         >
-          <TitleBar
+          {!floating && <TitleBar
             fullscreen={nativeFullscreen}
             sidebarCollapsed={collapsed}
             onToggleSidebar={() => setCollapsed((v) => !v)}
@@ -1693,9 +1807,9 @@ export default function App({ seedDevices } = {}) {
                 <GridIcon size={16} />
               </button>
             )}
-          </TitleBar>
+          </TitleBar>}
           <Sidebar
-            collapsed={collapsed}
+            collapsed={collapsed && !floating}
             spacesOpen={spacesOpen}
             onToggleSpaces={() => setSpacesOpen((v) => !v)}
             agentsOpen={agentsOpen}
@@ -1724,6 +1838,8 @@ export default function App({ seedDevices } = {}) {
             twoColumn={columns === 2}
             cardWidth={cardWidth}
             sidebarOrder={sidebarOrder}
+            pins={pins}
+            reveal={reveal}
             picks={picks}
             onPicksChange={setPicks}
           />
@@ -1735,11 +1851,14 @@ export default function App({ seedDevices } = {}) {
               <>
                 {!isWindows && <div className="tb-traffic-lights" aria-hidden="true" />}
                 <button
+                  ref={expandBtnRef}
                   type="button"
-                  className="tb-btn tb-sidebar-toggle"
+                  className={`tb-btn tb-sidebar-toggle${floating ? ' is-peeking' : ''}`}
                   data-tauri-drag-region="false"
                   title="展开侧栏"
                   aria-label="展开侧栏"
+                  onPointerEnter={handleExpandHover}
+                  onPointerLeave={handleExpandHover}
                   onClick={() => setCollapsed(false)}
                 >
                   <SidebarIcon size={16} strokeWidth={1.8} />
@@ -1791,6 +1910,7 @@ export default function App({ seedDevices } = {}) {
                 activeTabId={workspace.activeTabId}
                 previewUid={workspace.previewUid}
                 agentByKey={layoutAgentByKey}
+                onDirectory={handleDirectory}
                 onFocusPane={handleFocusPane}
                 onClosePane={handleClosePane}
                 onSplitResize={handleSplitResize}
