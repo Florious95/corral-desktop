@@ -186,7 +186,8 @@ test('visual & aesthetic refinement (2026-09-16 advisor review closing)', async 
   const terminalCss = await readFile(new URL('../src/components/terminal/terminal.css', import.meta.url), 'utf8');
 
   // 1. 彻底消灭未定义 CSS 变量
-  assert.equal(chromeCss.includes('--surface-2'), false, 'Undefined --surface-2 must be eliminated');
+  const tokensCss = await readFile(new URL('../src/styles/tokens.css', import.meta.url), 'utf8');
+  assert.ok(!chromeCss.includes('--surface-2') || /--surface-2:/.test(tokensCss), 'Undefined --surface-2 must be eliminated');
   assert.equal(chromeCss.includes('--border-soft'), false, 'Undefined --border-soft must be eliminated');
   assert.equal(chromeCss.includes('--hover-6'), false, 'Undefined --hover-6 must be eliminated');
   assert.equal(terminalCss.includes('--border-soft'), false, 'Undefined --border-soft must be eliminated');

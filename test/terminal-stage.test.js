@@ -22,8 +22,9 @@ test('TabBar component matches UI-SPEC §4.1.1 and advisor requirements', async 
     false,
     '.tb-tab-lamp.is-working must NOT have animation: tb-lamp-pulse (prevents 120Hz GPU render lock)',
   );
-  assert.match(chromeCss, /\.tb-tab-lamp\.is-idle\s*\{[^}]*background:\s*(var\(--icon-idle\)|rgba\(255,\s*255,\s*255,\s*0\.28\));/);
-  assert.match(chromeCss, /\.tb-tab-lamp\.is-unknown\s*\{[^}]*border:\s*1px solid var\(--text-faint\);/);
+  // Colours, contrast and the difference between the two are computed in opaque-surfaces.test.js.
+  assert.match(chromeCss, /\.tb-tab-lamp\.is-idle\s*\{[^}]*(?:background|border):[^;]*var\(--/);
+  assert.match(chromeCss, /\.tb-tab-lamp\.is-unknown\s*\{[^}]*border:[^;]*var\(--/);
 
   // Pinned tab style (32px 舒适边距，2026-09-16 裁定)
   assert.match(chromeCss, /\.tb-tab-pinned\s*\{[^}]*width:\s*(32px|28px);/);
