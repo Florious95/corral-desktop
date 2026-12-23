@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture,leaf,tab,setup,space,domNode } from './stage1-app-fixture.js';
+import { fixture,leaf,tab,setup,space,domNode,fillRef,agentMenu,pick } from './stage1-app-fixture.js';
 import { R,S,CWD,OTHER,uid,rows,catalog,storage,until } from './stage1-v2-wire-fixture.js';
-import { mount } from './stage1-v2-component-fixture.js';
+import { mount,elements } from './stage1-v2-component-fixture.js';
 
 const A=uid('A'),AS=uid('A',S),B=uid('B'),HERE=space('A'),THERE=space('A',OTHER);
 const split=()=>[catalog(rows([R])),catalog(rows([S],OTHER),OTHER)];
@@ -74,6 +74,22 @@ test('a selected directory that vanishes falls back to all and is not selected a
   assert.equal(f.side().selected,'all');
 });
 
+test('the followed session row is scrolled into the visible part of a long list',async t=>{
+  const refs=Array.from({length:40},(_,i)=>`${R}${i}`),[first,last]=[refs[0],refs[39]].map(r=>uid('A',r));
+  const f=await fixture(t,{layout:setup([tab('one',leaf(first)),tab('two',leaf(last))])});
+  f.auth('A',[catalog(refs.map((ref,i)=>({...rows([ref])[0],name:`s${String(i).padStart(2,'0')}`})))]);await f.catalogVisible(last);
+  const listProps=()=>elements(mount(f.Sidebar,f.side()).run(),x=>x.type===f.AgentsList)[0].props;
+  const list=mount(f.AgentsList,listProps(),fillRef);f.cleanup.push(()=>list.unmount());
+  const visible=key=>{
+    const tree=list.run(listProps()),view=elements(tree,x=>x.props.className==='agents-viewport')[0].props;
+    const row=elements(tree,x=>x.props.agent?.key===key)[0],at=view.ref.current.scrollTop;
+    return !!row&&row.props.top>=at&&row.props.top+34<=at+view.style.height;
+  };
+  assert.deepEqual([visible(first),visible(last)],[true,false]);
+  f.bar().onSelectTab('tab-two');
+  assert.equal(visible(last),true);
+});
+
 /* Directory reported by the terminal */
 const spaceOf=(f,key)=>f.side().spaces.find(s=>s.sessions.some(x=>x.uid===key))?.key;
 function report(f,payload,key=A) {
@@ -87,11 +103,14 @@ const NEWDIR='/qa/reported dir',NEWSPACE=space('A',NEWDIR),PAYLOAD='file://some-
 test('with tracking on, a reported directory moves the session until its own host lists again',async t=>{
   const {f,a}=await start(t,{data:stored({directoryTracking:true}),layout:setup([tab('one',leaf(A)),tab('two',leaf(B))])});
   const b=f.auth('B',[catalog(rows([R]))]);await f.catalogVisible(B);
+  pick(agentMenu(f,A),'收藏').onClick();
+  const isFav=()=>f.stage().agentByKey.get(A).fav;assert.equal(isFav(),true);
   const sent=[beyondLevel2(a),beyondLevel2(b)],bindings=JSON.stringify(f.dataOf().sessionBindings);
   assert.ok(bindings?.includes(CWD),'the workspace has a recorded directory to protect');
   report(f,PAYLOAD);
   await until(()=>spaceOf(f,A)===NEWSPACE,'the row moved');
   assert.equal(f.side().selected,NEWSPACE,'and the sidebar followed');
+  assert.equal(isFav(),true,'a favourite stays a favourite');
   assert.deepEqual([beyondLevel2(a),beyondLevel2(b)],sent,'the report stays on this machine');
   assert.equal(JSON.stringify(f.dataOf().sessionBindings),bindings,'the saved directory record is untouched');
   b.delta({change:[{...rows([R])[0],name:'b-renamed'}]});

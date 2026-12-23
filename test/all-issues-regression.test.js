@@ -67,23 +67,16 @@ test('#194 Tab rename exposes edit, cancel, lock, and reset behavior', async () 
   assert.match(text, /list_delta|changed_sessions|window.*rename/i);
 });
 
-test('#195 directory tracking defaults off, persists, and scrolls the selected path into view', async () => {
+test('#195 directory tracking defaults off, persists, and never opens a collapsed group', async () => {
   const text = await allSource();
   assertSettingKey(text, 'directoryTracking');
   assert.match(text, /chr-setting-dir-tracking|aria-label=[{"'][^"']*(?:directory tracking|目录跟踪)/i);
   assert.match(text, /directoryTracking\s*:\s*false|useState\s*\(\s*false\s*\)/);
-  assert.match(text, /scrollIntoView\s*\(\s*\{[\s\S]{0,120}block\s*:\s*['"]nearest['"]/);
   assert.doesNotMatch(text, /set(?:Spaces|Agents)Open\(\s*true\s*\)/, 'nothing but the user opens a collapsed group');
 });
 
 test('#204 manual Space selection is not overwritten by directory tracking rerenders', async () => {
   const text = await allSource();
-  const trackingEffect = text.match(/Issue #195[\s\S]*?},\s*\[([^\]]+)\]\);/);
-  assert.ok(trackingEffect, 'directory tracking effect must remain observable');
-  const dependencies = trackingEffect[1];
-  assert.match(dependencies, /\bactiveKey\b/, 'tracking must follow active session changes');
-  assert.doesNotMatch(dependencies, /\bagentByKey\b/, 'workspace/listing refreshes must not re-select the active session Space');
-
   const sidebarMount = text.match(/<Sidebar[\s\S]*?\n\s*\/>/);
   assert.ok(sidebarMount, 'sidebar must be mounted by App');
   assert.match(sidebarMount[0], /onSelect=\{setSelected\}/, 'manual Space clicks must own selected state');

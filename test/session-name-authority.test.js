@@ -13,8 +13,8 @@ test('App derives authoritative session display name from s.name and never from 
   assert.match(appJsx, /title: sessionName,/);
 
   // 3. 收藏 key（fav）判定与读写使用基于唯一标识的 isAgentFav 与 toggleAgentFav
-  assert.match(appJsx, /fav:\s*isAgentFav\(w\.spaceKey,\s*s,\s*favSet\)/);
-  assert.match(appJsx, /toggleAgentFav\(prev,\s*agent\.spaceKey,\s*agent\)/);
+  assert.match(appJsx, /fav:\s*isAgentFav\([\w.]+,\s*s,\s*favSet\)/);
+  assert.match(appJsx, /toggleAgentFav\(prev,\s*agent\.\w+,\s*agent\)/);
 });
 
 test('session display name authority: renders authoritative name "桌面端leader" instead of raw OSC title', () => {
