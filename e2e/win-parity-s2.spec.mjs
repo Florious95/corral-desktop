@@ -746,7 +746,7 @@ const cases = {
       await openHistory(app, zeta);
       await shot('history-open');
       const now = await app.panes(), panel = await card();
-      const got = { sidebar, panel, radius: (await ask(app, 'style', '.terminalpane-history', 'borderTopLeftRadius', 'borderBottomRightRadius')), panes: now.map((p) => p.rect), sent: a.since(mark, 'resize', 'subscribe').length, covers: now.filter((p) => overlap(p.rect, panel)).length, sameGrids: sameBox(grids[0], await ask(app, 'grid', zeta)) && sameBox(grids[1], await ask(app, 'grid', other)) };
+      const got = { sidebar, panel, radius: (await ask(app, 'style', '.history-dock', 'borderTopLeftRadius', 'borderBottomRightRadius')), panes: now.map((p) => p.rect), sent: a.since(mark, 'resize', 'subscribe').length, covers: now.filter((p) => overlap(p.rect, panel)).length, sameGrids: sameBox(grids[0], await ask(app, 'grid', zeta)) && sameBox(grids[1], await ask(app, 'grid', other)) };
       return expect(sameBox(sidebar, panel) && got.radius.borderTopLeftRadius === '10px' && got.radius.borderBottomRightRadius === '10px' && got.covers === 0 && got.sent === 0 && got.sameGrids && now.every((p, i) => sameBox(p.rect, before[i].rect)), 'the panel is in the wrong place', got);
     });
     await step('three titles are complete, and 更早 and 关闭 stay where they are, under the title', async () => {
