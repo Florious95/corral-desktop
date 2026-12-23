@@ -37,7 +37,7 @@ test('App structure implements split header layout per 2026-09-16 ruling and dro
   assert.equal(chromeCss.includes('chrome-lamp'), false);
 
   // Left column hosts TitleBar (traffic lights + toggle) above Sidebar
-  assert.match(appJsx, /<div\s+className=\{`app-left[\s\S]*?<TitleBar[\s\S]*?<Sidebar/);
+  assert.match(appJsx, /<div\b[^<>]*?className=\{`app-left[\s\S]*?<TitleBar[\s\S]*?<Sidebar/);
 
   // Right column hosts tb-session-header with TabBar
   assert.match(appJsx, /<header className=\{`tb-session-header[\s\S]*?<TabBar/);

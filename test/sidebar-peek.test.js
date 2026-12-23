@@ -92,12 +92,12 @@ async function start(t) {
     rootCollapsed:()=>has(byClass('app-root'),'is-collapsed'),
     async hover(props={}) {
       assert.equal(typeof button()?.onPointerEnter,'function','the expand button notices the pointer');
-      button().onPointerEnter({...evt(20,20),buttons:0,pointerType:'mouse',...props});
+      button().onPointerEnter({...evt(20,20),type:'pointerenter',buttons:0,pointerType:'mouse',...props});
       await sleep(220);
     },
     away() {
-      button()?.onPointerLeave?.({...evt(800,400),buttons:0,pointerType:'mouse'});
-      for(const target of [f.win,f.doc])target.emit('pointermove',{...evt(800,400),buttons:0,pointerType:'mouse'});
+      button()?.onPointerLeave?.({...evt(800,400),type:'pointerleave',buttons:0,pointerType:'mouse'});
+      for(const target of [f.win,f.doc])target.emit('pointermove',{...evt(800,400),type:'pointermove',buttons:0,pointerType:'mouse'});
     },
   });
 }
@@ -125,7 +125,7 @@ test('an inactive window neither floats the sidebar nor keeps it',async t=>{
   const f=await start(t);
   f.doc.hasFocus=()=>false;await f.hover();
   assert.equal(f.floating(),false);
-  f.button().onPointerLeave(evt(20,60));
+  f.button().onPointerLeave({...evt(20,60),type:'pointerleave',buttons:0});
   f.doc.hasFocus=()=>true;await f.hover();
   assert.equal(f.floating(),true);
   f.doc.hasFocus=()=>false;f.win.emit('blur',{});await sleep(600);
@@ -139,7 +139,7 @@ for(const [what,open,close] of [
     const f=await start(t);
     open(f);f.run();await f.hover();
     assert.equal(f.floating(),false);
-    f.button().onPointerLeave(evt(20,60));close(f);f.run();
+    f.button().onPointerLeave({...evt(20,60),type:'pointerleave',buttons:0});close(f);f.run();
     await f.hover();assert.equal(f.floating(),true);
     open(f);f.run();f.away();await sleep(700);
     assert.equal(f.floating(),true);
@@ -150,10 +150,10 @@ for(const [what,open,close] of [
 test('a pointer that arrives with a button held does not float the sidebar',async t=>{
   const f=await start(t);
   const held={...evt(300,20),buttons:1,pointerType:'mouse'};
-  for(const target of [f.win,f.doc])target.emit('pointerdown',held);
+  for(const target of [f.win,f.doc])target.emit('pointerdown',{...held,type:'pointerdown'});
   await f.hover({buttons:1});
   assert.equal(f.floating(),false);
-  for(const target of [f.win,f.doc])target.emit('pointerup',{...held,buttons:0});
-  f.button().onPointerLeave(evt(20,60));await f.hover();
+  for(const target of [f.win,f.doc])target.emit('pointerup',{...held,type:'pointerup',buttons:0});
+  f.button().onPointerLeave({...evt(20,60),type:'pointerleave',buttons:0});await f.hover();
   assert.equal(f.floating(),true);
 });

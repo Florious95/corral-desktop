@@ -14,7 +14,7 @@ export const tab=(label,root,activeUid=w.getLeaves(root)[0]??null,pinned=false)=
 export const setup=(tabs,id='one')=>w.createMultiWorkspace({tabs,activeTabId:`tab-${id}`});
 export const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export const evt=(x,y)=>event({clientX:x,clientY:y,currentTarget:{setPointerCapture(){},releasePointerCapture(){}},target:{closest:()=>null}});
-export const box=(left,top,width,height)=>({clientWidth:width,clientHeight:height,getBoundingClientRect:()=>({left,top,width,height})});
+export const box=(left,top,width,height)=>({clientWidth:width,clientHeight:height,getBoundingClientRect:()=>({left,top,width,height,right:left+width,bottom:top+height})});
 export const space=(host,cwd=CWD)=>uid(host,cwd);
 
 /** A tolerant stand-in for a mounted DOM node. */
@@ -71,7 +71,7 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
   let lastRaf=0;
   const stageEl=Object.assign(box(0,60,width,500),signals());
   const strip=Object.assign(box(0,0,720,48),{querySelectorAll:()=>[]});
-  const doc=Object.assign(signals(),{documentElement:{setAttribute(){},getAttribute(){return null;},style:{}},activeElement:null,hasFocus:()=>true,elementFromPoint:()=>null,querySelector:s=>s==='.tb-tabbar'?strip:null});
+  const doc=Object.assign(signals(),{documentElement:{...signals(),setAttribute(){},getAttribute(){return null;},style:{}},activeElement:null,hasFocus:()=>true,elementFromPoint:()=>null,querySelector:s=>s==='.tb-tabbar'?strip:null});
   const WebSocket=class extends MemoryWire {constructor(url){super(url);sockets.push(this);}};
   const ResizeObserver=class{
     constructor(cb){this.cb=cb;this.owned=new Set();}
@@ -109,7 +109,8 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
   function auth(host,spaces){const socket=wire(host);assert.ok(socket,`expected opened ${host} transport attempt`);socket.open();socket.accept();socket.full(spaces);return socket;}
   // The sidebar list is filtered by the followed Space, so read the unfiltered projection.
   async function catalogVisible(key){return until(()=>side().spaces.some(sp=>sp.sessions.some(x=>x.uid===key))&&!side().closing[key]&&stage().agentByKey.get(key),'fresh sidebar listing');}
-  const terminal=key=>{const st=stage();const ag=st?.agentByKey.get(key);assert.ok(ag,`fixture expected live or retained ${key}`);return st.renderPane(ag,{containerWidth:400,containerHeight:300,isVisible:true}).props;};
+  // Same hand-over as SplitPanes: a pane gets its size and the stage's directory callback.
+  const terminal=key=>{const st=stage();const ag=st?.agentByKey.get(key);assert.ok(ag,`fixture expected live or retained ${key}`);return st.renderPane(ag,{containerWidth:400,containerHeight:300,isVisible:true,onDirectory:st.onDirectory}).props;};
   const dataOf=()=>{app.run();return JSON.parse(mem.getItem(w.MULTI_WORKSPACE_STORAGE_KEY));};
   const paneIds=()=>dataOf().tabs.map(x=>[x.id,w.getLeaves(x.root)]);
   function toggle(id,checked){
