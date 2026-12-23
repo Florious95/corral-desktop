@@ -108,7 +108,9 @@ const cases = {
     const u = (name) => a.uid(a.named(name));
     await step('the first session on the wire fills the initial empty stage, not the first sidebar row', async () => {
       await firstBlankFilled(app);
-      const [rows, panes] = [keysOf(await app.rows()), await app.paneUids()];
+      const panes = await app.paneUids();
+      await app.reveal(u('alpha-1')); // the list has followed the opened session
+      const rows = keysOf(await app.rows());
       expect(rows[0] !== u('zeta-1'), 'fixture cannot tell the two apart', rows);
       return expect(panes.length === 1 && panes[0] === u('zeta-1'), 'wrong session opened', { panes, firstRow: rows[0] });
     });
@@ -451,6 +453,7 @@ const cases = {
   } },
 
   pins: { hosts: () => [hostA(), hostB()], async run({ app, step, shot, hosts: [a, b] }) {
+    // Two hosts share the alpha path, so both rows read "srv/alpha" and sort after "omega".
     const [za, aa, ab, ob] = [a.space(ZETA), a.space(ALPHA), b.space(ALPHA), b.space(OMEGA)];
     const order = async (groups) => {
       const flat = groups.map((g) => [].concat(g));
@@ -470,7 +473,7 @@ const cases = {
       const marks = [a.mark(), b.mark()];
       await app.rightClick({ space: za });
       await app.choose('固定');
-      await order(['all', 'fav', za, [aa, ab], ob]);
+      await order(['all', 'fav', za, ob, [aa, ab]]);
       expect(JSON.stringify(await pinnedKeys()) === JSON.stringify([za]), 'wrong mark', await pinnedKeys());
       expect(await app.call('stored', 'corral.pinnedDirectories') === JSON.stringify([ZETA]), 'wrong record', await app.call('stored', 'corral.pinnedDirectories'));
       await sleep(400);
@@ -519,7 +522,7 @@ const cases = {
     await step('unpinning returns the folder to its sorted place', async () => {
       await app.rightClick({ space: aa });
       await app.choose('取消固定');
-      await order(['all', 'fav', za, [aa, ab], ob]);
+      await order(['all', 'fav', za, ob, [aa, ab]]);
       return expect(JSON.stringify(await pinnedKeys()) === JSON.stringify([za]), 'wrong marks', await pinnedKeys());
     });
   } },
