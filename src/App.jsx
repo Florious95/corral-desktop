@@ -217,11 +217,14 @@ export default function App({ seedDevices } = {}) {
   const pendingPasteRef = useRef(new Map());
 
   // Issue #191: 切换活跃会话/窗格/Tab时立即重置/清空状态栏提示，2500ms 自动消失
+  // A notice raised together with the switch (a close or create that itself moves the focus) stays.
+  const shownToastRef = useRef(null);
   useEffect(() => {
-    if (activeKey || workspace.activeTabId) {
+    if (toastMsg === shownToastRef.current && (activeKey || workspace.activeTabId)) {
       setToastMsg(null);
     }
   }, [activeKey, workspace.activeTabId]);
+  useEffect(() => { shownToastRef.current = toastMsg; }, [toastMsg]);
 
   const [selected, setSelected] = useState(() => LS.read('corral.selected', 'all'));
   const [collapsed, setCollapsed] = useState(() => LS.read('corral.collapsed', false));
@@ -1087,16 +1090,18 @@ export default function App({ seedDevices } = {}) {
     setWorkspace((prev) => resetWorkspaceTabTitle(prev, tabId));
   }, []);
 
-  // Cmd+T 全局新建工作台快捷键
+  // Cmd/Ctrl+T 全局新建工作台快捷键。捕获阶段处理：终端聚焦时 xterm 会吞掉 Ctrl+T；
+  // AltGr（Ctrl+Alt）输入的字符仍归终端。
   useEffect(() => {
     const handleGlobalKeyDown = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 't') {
         e.preventDefault();
+        e.stopPropagation();
         handleCreateTab();
       }
     };
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+    window.addEventListener('keydown', handleGlobalKeyDown, true);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown, true);
   }, [handleCreateTab]);
 
   // K1: Windows Ctrl+N opens the existing New Agent dialog for the selected Space
@@ -1168,7 +1173,8 @@ export default function App({ seedDevices } = {}) {
     if (!shim) {
       const uid = agent.key;
       shim = {
-        get isReady() { return dm.isReady(agent.deviceId) },
+        // From the uid: a pane can mount before the model lists its session, when the agent has no deviceId.
+        get isReady() { return dm.isReady(deviceOfUid(uid)) },
         subscribe: (_ref, rows, cols, reason, opts) => dm.subscribe(uid, rows, cols, reason, opts),
         unsubscribe: () => dm.unsubscribe(uid),
         resize: (_ref, rows, cols, reason) => dm.resize(uid, rows, cols, reason),
