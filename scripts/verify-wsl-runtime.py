@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shipped ELF pair, an actual tmux PTY and the v1 wire. Container only."""
+"""Exercise the shipped ELF pair, an actual tmux PTY and the v1 wire. Loopback-only Linux sandbox."""
 import asyncio
 import base64
 import hashlib
@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import secrets
 import shlex
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -49,14 +50,14 @@ async def exchange(port, token, first, second, db, check_read_only):
         async def send(kind, **payload):
             await ws.send(json.dumps(dict(v=1, type=kind, payload=payload)))
 
-        async def receive(kind):
+        async def receive(kind, timeout=8):
             while True:
-                raw = await asyncio.wait_for(ws.recv(), 8)
+                raw = await asyncio.wait_for(ws.recv(), timeout)
                 if isinstance(raw, str):
                     frame = json.loads(raw)
                     if frame["type"] == kind:
                         return frame["payload"]
-                    assert frame["type"] != "error", frame
+                    assert frame["type"] not in ("error", "conversation_closed"), frame
 
         async def change(ref, state):
             seen = set()
@@ -75,9 +76,10 @@ async def exchange(port, token, first, second, db, check_read_only):
                             seen.add(kind)
             print(f"PASS: {state} pushed on L1 and L2 without list/poll", flush=True)
 
-        await send("auth", token=token)
+        capabilities = ["conversation_v1", "conversation_window_v1"]
+        await send("auth", token=token, capabilities=capabilities)
         ack = await receive("auth_ack")
-        assert ack["ok"]
+        assert ack["ok"] and set(capabilities) <= set(ack.get("capabilities", [])), ack
         assert all(x["provider"] != "antigravity" for x in ack.get("agent_launchers", [])), ack
         await send("list", req_id=1)
         listing = await receive("listing")
@@ -137,11 +139,31 @@ async def exchange(port, token, first, second, db, check_read_only):
         await asyncio.wait_for(change(ref, "unknown"), 12)
         print("PASS: inconsistent/killed rows and released lock (FD and row still present) remain unknown", flush=True)
 
+        # Use the same structured launch and opaque ref as the desktop client.
+        await send("conversation_create", req_id=4, workspace=str(first), anchor_ref=ref,
+                   name="Corral WSL verification", provider="pi")
+        created = await receive("conversation_created", 40)
+        assert created.get("req_id") == 4 and created.get("ok") and created.get("ref"), created
+        await send("list", req_id=5)
+        listing = await receive("listing")
+        assert listing["req_id"] == 5
+        matches = [s for w in listing["workspaces"] for s in w.get("sessions", []) if s["ref"] == created["ref"]]
+        assert len(matches) == 1 and matches[0]["provider"] == "pi" and matches[0].get("conversation") is True, matches
+        await send("conversation_subscribe", ref=created["ref"], history_mode="windowed")
+        ready = await receive("conversation_ready", 40)
+        assert ready["ref"] == created["ref"] and ready.get("history_mode") == "windowed"
+        assert ready.get("view_id") and ready.get("source_epoch") and ready.get("window_token")
+        assert "snapshot_seq" in ready and ready.get("history_support")
+        print("PASS: both capabilities echoed; newly created Pi session listed and windowed view ready", flush=True)
+
 
 def main(resources):
-    if not (sys.platform == "linux" and platform.machine() == "x86_64" and Path("/.dockerenv").is_file()
-            and {p.name for p in Path("/sys/class/net").iterdir()} == {"lo"}):
-        raise SystemExit("Run only inside a --network none Linux/amd64 Docker container")
+    # Query the process's network namespace. An inherited /sys mount may show the host.
+    isolated = Path("/.dockerenv").is_file() or os.environ.get("CORRAL_WSL_PRIVATE_NAMESPACE") == "1"
+    if not (__debug__ and sys.platform == "linux" and platform.machine() == "x86_64" and isolated
+            and {name for _, name in socket.if_nameindex()} == {"lo"}):
+        raise SystemExit("Requires Linux/amd64 with assertions and loopback only: --network none Docker "
+                         "or an explicitly declared private PID/network namespace")
     resources = resources.resolve()
     with tempfile.TemporaryDirectory(prefix="corral-wsl-") as directory:
         root = Path(directory)
@@ -150,10 +172,13 @@ def main(resources):
         socket_dir.mkdir(mode=0o700, parents=True)
         home.mkdir()
         sock = socket_dir / "default"
-        env = dict(PATH="/usr/bin:/bin", HOME=str(home), LANG="C.UTF-8", TERM="xterm-256color",
+        env = dict(PATH="/usr/local/bin:/usr/bin:/bin", HOME=str(home), LANG="C.UTF-8", TERM="xterm-256color",
                    TMUX_TMPDIR=str(socket_dir.parent), AGENTMIRROR_NODEPROBE_BIN=str(resources / "nodeprobe-linux-amd64"),
                    NODEPROBE_FIXTURES=str(resources / "nodeprobe-titles.tsv"), NODEPROBE_PROVIDERS=str(resources / "nodeprobe-providers.tsv"),
                    AGENTMIRROR_NODEPROBE_PI_EXTENSION=str(resources / "nodeprobe-pi-activity.js"))
+
+        if not shutil.which("pi", path=env["PATH"]):
+            raise SystemExit("Install the official Pi CLI in /usr/local/bin or /usr/bin before isolating the sandbox")
 
         def cmd(*args):
             return subprocess.check_output(args, env=env, timeout=10)
@@ -220,7 +245,7 @@ def main(resources):
                             time.sleep(.1)
                     else:
                         raise AssertionError("daemon readiness timed out")
-                    asyncio.run(asyncio.wait_for(exchange(port, token, windows["agy"], windows["antigravity"], db, check_read_only), 90))
+                    asyncio.run(asyncio.wait_for(exchange(port, token, windows["agy"], windows["antigravity"], db, check_read_only), 180))
                 except BaseException:
                     log.seek(0)
                     print('\n'.join(line for line in log if line.startswith('time=')).replace(token, "[fixture token omitted]"), file=sys.stderr)

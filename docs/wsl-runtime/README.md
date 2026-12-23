@@ -1,70 +1,116 @@
 # Corral Windows WSL runtime
 
-This is a Linux/amd64 bundle, not a repack of the Darwin Release. Core starts at
-`eb28663d84d5157d35bb59f9872e911baaf6bd1e` (Runtime 605538d9) and Nodeprobe at
-`2f38ecf6eae6779fb0f132e96dc9ee2b4e332415`. This does not change the Web dependency
-at `deps/corral-core` or the Darwin capability. Runtime source patches ship here
-so the Linux bytes can be rebuilt without relying on a mutable feature branch.
+The Windows bundle installs a static Linux/amd64 daemon and probe. Desktop
+0.1.18 uses the revision marker `0.1.18+wsl-cef138af-v1`. The Web codec at
+`deps/corral-core` and the Darwin capability retain their own independent pins.
 
-| Source | Patch applied to the base above | Built commit | Verify staged tree |
+| Source | Base commit in [corral-core](https://github.com/Florious95/corral-core) | Patch | Staged tree after patch |
 | --- | --- | --- | --- |
-| Core | `core-linux-amd64.patch` | `497df691f3f2a38fa52f0ef2f16417c9b0d6b051` | `457a260cd5c669c3bfc3a748b77b3e98530138bf` |
-| Nodeprobe | `nodeprobe-linux-amd64.patch` | `17d116df186870e0569b6fc4cac0c9e1357532ad` | `1e8bbe85c1ffb7678b65e9682c9c5bb4933f965e` |
+| Core | `cef138affef5f6da3c5f6390ea95d3b8be23c7fc` | `core-linux-amd64.patch` | `e450036edd7d66e7eca2e90a2274b492746fa737` |
+| Nodeprobe | `8fabc9cc29172a39b0f4c9c3d1484c9dde9151be` | `nodeprobe-linux-amd64.patch` | `4ddb014fa82e1bb94ad16aea05011e2e484ddc86` |
+
+`agentmirrord-build.json` records both local build commits and trees. The
+Linux manifest names the upstream probe commit and tree. Its file hashes
+cover the patched sources, including the Linux `agy` alias. The table above
+and the patches suffice to reconstruct the inputs without those local commits.
 
 ## Rebuild and verify
 
-Use two separate checkouts of `https://github.com/Florious95/corral-core` at those
-bases. Apply the corresponding patch with `git apply --index` in each checkout
-and compare `git write-tree` to the table. Use isolated Linux x64, Go 1.27.1,
-Rust 1.95.0 plus its `x86_64-unknown-linux-musl` standard library, and the system
-C compiler. Set `D`, `S`, and `N` to the Desktop, Core and Nodeprobe roots and
-`OUT` to an empty staging directory. Use the pinned Go/Cargo module checksums.
+Use separate checkouts at the two base commits. Set `D`, `S`, and `N` to
+absolute Desktop, Core and Nodeprobe roots and `OUT` to an empty staging
+directory. On macmini use an isolated Go 1.27.1 darwin/arm64 installation,
+Rust 1.95.0 with the `x86_64-unknown-linux-musl` target, and private
+`GOMODCACHE`, `RUSTUP_HOME` and `CARGO_HOME` directories.
 
 ```sh
-(cd "$N/tools/nodeprobe" && cargo test --locked && \
-  RUSTFLAGS='-C target-feature=+crt-static -C link-self-contained=yes' \
-  cargo build --locked --release --target x86_64-unknown-linux-musl)
-cp "$N/tools/nodeprobe/target/x86_64-unknown-linux-musl/release/nodeprobe" \
-  "$OUT/nodeprobe-linux-amd64"
-(cd "$S/server" && go mod verify && \
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 5 -mod=readonly -trimpath \
-  -buildvcs=false -ldflags='-s -w' -o "$OUT/agentmirrord-linux-amd64" ./cmd/agentmirrord)
-cp "$S/server/internal/nodeprobe/accepted-source-linux-amd64.json" \
-  "$OUT/agentmirrord-nodeprobe-manifest.json"
+set -eu
+git -C "$N" apply --index "$D/docs/wsl-runtime/nodeprobe-linux-amd64.patch"
+git -C "$S" apply --index "$D/docs/wsl-runtime/core-linux-amd64.patch"
+test "$(git -C "$N" write-tree)" = 4ddb014fa82e1bb94ad16aea05011e2e484ddc86
+test "$(git -C "$S" write-tree)" = e450036edd7d66e7eca2e90a2274b492746fa737
+
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+export RUSTFLAGS='-C target-feature=+crt-static -C link-self-contained=yes'
+for pass in 1 2; do
+  export CARGO_TARGET_DIR="$OUT/probe-build-$pass"
+  (cd "$N/tools/nodeprobe" && cargo build --locked --release --target x86_64-unknown-linux-musl)
+  cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/nodeprobe" "$OUT/probe-$pass"
+done
+cmp "$OUT/probe-1" "$OUT/probe-2"
+cp "$OUT/probe-1" "$OUT/nodeprobe-linux-amd64"
+cp "$S/server/internal/nodeprobe/accepted-source-linux-amd64.json" "$OUT/agentmirrord-nodeprobe-manifest.json"
 cp "$S/tools/nodeprobe/fixtures/providers.tsv" "$OUT/nodeprobe-providers.tsv"
 cp "$S/tools/nodeprobe/fixtures/titles.tsv" "$OUT/nodeprobe-titles.tsv"
 cp "$D/src-tauri/resources/nodeprobe-pi-activity.js" "$OUT/"
-python3 "$D/docs/wsl-runtime/collect-notices.py" "$S" "$N" \
-  "$OUT/agentmirrord-linux-amd64" > "$OUT/Corral-WSL-ThirdPartyNotices.txt"
-(cd "$D/src-tauri/resources" && sha256sum -c "$D/docs/wsl-runtime/SHA256SUMS")
-(cd "$OUT" && grep -v 'agentmirrord-build.json$' "$D/docs/wsl-runtime/SHA256SUMS" | sha256sum -c -)
+(cd "$OUT" && awk '$2 ~ /^nodeprobe-/ || $2 ~ /-manifest[.]json$/' "$D/docs/wsl-runtime/SHA256SUMS" | shasum -a 256 -c -)
+
+export CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+for pass in 1 2; do
+  export GOCACHE="$OUT/go-build-$pass"
+  (cd "$S/server" && go build -p 5 -mod=readonly -trimpath -buildvcs=false \
+    -ldflags='-s -w' -o "$OUT/service-$pass" ./cmd/agentmirrord && go mod verify)
+done
+cmp "$OUT/service-1" "$OUT/service-2"
+cp "$OUT/service-1" "$OUT/agentmirrord-linux-amd64"
+(cd "$OUT" && awk '$2 ~ /^agentmirrord-linux-/' "$D/docs/wsl-runtime/SHA256SUMS" | shasum -a 256 -c -)
+(cd "$D/src-tauri/resources" && shasum -a 256 -c "$D/docs/wsl-runtime/SHA256SUMS")
+(cd "$D" && node scripts/verify-agentmirrord-resource.mjs)
 ```
 
-Use the Core corpus bytes, not the separate Nodeprobe development fixtures.
-The Pi file is the exact Windows-accepted extension, not the similarly named
-source fixture. The manifest embeds its checked checksum along with the probe
-and both corpora. Changing any of those coordinates requires a new Linux
-manifest, a daemon rebuild, an updated revision, and a retest. Both ELFs must
-have no interpreter dependency. The origin commit/tree is recorded outside the
-ELF (the build intentionally disables path-dependent VCS metadata).
-
-`node scripts/verify-agentmirrord-resource.mjs` authenticates the Linux resource
-set and installer probe pin. Run the two commands below only in a disposable
-Linux/amd64 Docker container with `--network none` and no host volumes or
-forwarded ports. Install `tmux`, `procps`, a C compiler and Python `websockets`; the
-installer probe also needs `rustc`. `BASELINE` is the resource directory from
-Desktop `windows-v0.1.15`; `RELEASE_016` is from `windows-v0.1.16`.
+For this revision both clean builds produced the same bytes for each executable.
+The probe is 1,147,720 bytes and the daemon is 28,577,952 bytes. The daemon
+embeds the exact Linux manifest in the patch. A changed input requires a new
+manifest, daemon rebuild, installer pin, revision and runtime checks.
+`collect-notices.py` uses the linked Go modules, locked Rust crates, compiler
+licenses and Debian musl/GCC notice files. Cross-build collection retained the
+Debian license texts from the preceding bundle. The regenerated notice was
+byte-identical. On Debian with the same toolchain inputs run
 
 ```sh
-python3 "$D/scripts/verify-wsl-runtime.py" "$D/src-tauri/resources"
-python3 "$D/scripts/verify-wsl-install.py" "$D/src-tauri/resources" "$BASELINE" \
-  "$D/src-tauri/src/wsl.rs" "$D/src-tauri/Cargo.toml"
-python3 "$D/scripts/verify-wsl-install.py" "$D/src-tauri/resources" "$RELEASE_016" \
-  "$D/src-tauri/src/wsl.rs" "$D/src-tauri/Cargo.toml" '0.1.16+wsl-eb28663d-v1'
+python3 "$D/docs/wsl-runtime/collect-notices.py" "$S" "$N" \
+  "$OUT/agentmirrord-linux-amd64" > "$OUT/Corral-WSL-ThirdPartyNotices.txt"
+cmp "$OUT/Corral-WSL-ThirdPartyNotices.txt" "$D/src-tauri/resources/Corral-WSL-ThirdPartyNotices.txt"
 ```
 
-To exercise the ownership guard locally without WSL, Docker or any host
-listener, run `python3 scripts/verify-wsl-ownership.py src-tauri/resources
+## Disposable Linux checks
+
+Run the Linux Go and Nodeprobe tests and the two verifiers only inside an
+isolated Linux/amd64 environment. For the 5090 upgrade check use the disposable,
+non-default WSL distribution `corral-parity-s4` with Windows interop and drive
+automount disabled. Preinstall tmux, procps, iproute2, a C compiler, rustc,
+Python 3.11+ with websockets and the official Pi CLI in /usr/local/bin or
+/usr/bin. Stage the checkouts, offline dependencies and both resource sets
+inside that distribution. Set `BASELINE` to the resource directory at Desktop
+`85d562336f250ec6c6e328e3ebee0f74b2f028c4` (0.1.18). Keep older baselines
+available by passing their exact version markers as the fifth installer argument.
+
+WSL distributions share a network. Enter a private network and PID namespace
+with a fresh procfs before declaring isolation. The installer check runs the
+old service on **private loopback port 9900**. Never run it against host
+loopback. A Docker container with `--network none`, no host volumes or
+forwarded ports, also satisfies the two scripts' isolation guard. The scripts
+check the active network interfaces and require loopback alone.
+
+```sh
+# Inside corral-parity-s4 with D, S, N and BASELINE exported
+unshare --net --pid --fork --mount-proc sh -eu <<'ISOLATED'
+ip link set lo up
+export CORRAL_WSL_PRIVATE_NAMESPACE=1
+python3 "$D/scripts/verify-wsl-runtime.py" "$D/src-tauri/resources"
+python3 "$D/scripts/verify-wsl-install.py" "$D/src-tauri/resources" "$BASELINE" \
+  "$D/src-tauri/src/wsl.rs" "$D/src-tauri/Cargo.toml" '0.1.18+wsl-eb28663d-v2'
+ISOLATED
+```
+
+The runtime check requires the two negotiated conversation capabilities, a
+new Pi session created through the daemon, a matching conversation entry in
+the listing and a ready windowed subscription. The installer checks a corrupt
+probe before shutdown, the unrelated process, all five installed files, the
+exact new marker and a second install with no rewrites. Unregister only
+the disposable distribution after verification.
+
+To exercise the ownership guard separately in the isolated environment, run
+`python3 scripts/verify-wsl-ownership.py src-tauri/resources
 src-tauri/src/wsl.rs src-tauri/Cargo.toml` from the Desktop checkout. It runs
 the real installer against a temporary home and child process; only procfs
 and systemd inputs are supplied as fixtures.
@@ -92,5 +138,5 @@ Corral pairing file.
 
 Those component gates do not replace the installed Windows/WebView2 checks.
 Use a separate Windows+WSL VM to verify a fresh install and an in-place update of
-0.1.15 against the exact NSIS file intended for publication. Do not run the
+0.1.18 against the exact NSIS file intended for publication. Do not run the
 installer against a live user distro and do not publish a tag before acceptance.

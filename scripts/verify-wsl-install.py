@@ -6,6 +6,7 @@ import platform
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,9 +32,12 @@ def installer(root, resources, rust_source, cargo_manifest):
 
 
 def main(resources, baseline, wsl, cargo, old_version='0.1.15+pi-c28855ea-v1'):
-    if not (sys.platform == 'linux' and platform.machine() == 'x86_64' and Path('/.dockerenv').is_file()
-            and {p.name for p in Path('/sys/class/net').iterdir()} == {'lo'}):
-        raise SystemExit('Run only inside isolated Linux/amd64 Docker with --network none and no published ports')
+    # Query the process's network namespace. An inherited /sys mount may show the host.
+    isolated = Path("/.dockerenv").is_file() or os.environ.get("CORRAL_WSL_PRIVATE_NAMESPACE") == "1"
+    if not (__debug__ and sys.platform == "linux" and platform.machine() == "x86_64" and isolated
+            and {name for _, name in socket.if_nameindex()} == {"lo"}):
+        raise SystemExit("Requires Linux/amd64 with assertions and loopback only: --network none Docker "
+                         "or an explicitly declared private PID/network namespace")
     with tempfile.TemporaryDirectory(prefix='corral-install-') as tmp:
         root = Path(tmp)
         home = root / 'home'
@@ -46,14 +50,19 @@ def main(resources, baseline, wsl, cargo, old_version='0.1.15+pi-c28855ea-v1'):
         assert len(markers) == 1, markers
         assert not old_version.endswith(markers[0]), 'fixture already reports the current revision'
         marker.write_text(old_version)
-        shutil.copy2(baseline / 'agentmirrord-linux-amd64', daemon)
-        shutil.copy2(baseline / 'nodeprobe-linux-amd64', probe)
+        expected = {'agentmirrord-linux-amd64': daemon, 'nodeprobe-linux-amd64': probe,
+                    'nodeprobe-providers.tsv': home / 'tools/nodeprobe/fixtures/providers.tsv',
+                    'nodeprobe-titles.tsv': home / 'tools/nodeprobe/fixtures/titles.tsv',
+                    'nodeprobe-pi-activity.js': home / '.pi/agent/extensions/nodeprobe-pi-activity.js'}
+        for name, path in expected.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(baseline / name, path)
         daemon.chmod(0o755)
         probe.chmod(0o755)
         env = dict(HOME=str(home), PATH='/usr/bin:/bin', LANG='C.UTF-8')
-        old_env = dict(env, AGENTMIRROR_NODEPROBE_BIN=str(probe), NODEPROBE_FIXTURES=str(baseline / 'nodeprobe-titles.tsv'),
-                       NODEPROBE_PROVIDERS=str(baseline / 'nodeprobe-providers.tsv'),
-                       AGENTMIRROR_NODEPROBE_PI_EXTENSION=str(baseline / 'nodeprobe-pi-activity.js'),
+        old_env = dict(env, AGENTMIRROR_NODEPROBE_BIN=str(probe), NODEPROBE_FIXTURES=str(expected['nodeprobe-titles.tsv']),
+                       NODEPROBE_PROVIDERS=str(expected['nodeprobe-providers.tsv']),
+                       AGENTMIRROR_NODEPROBE_PI_EXTENSION=str(expected['nodeprobe-pi-activity.js']),
                        AGENTMIRROR_STATE_DIR=str(root / 'state'), AGENTMIRROR_UPLOAD_DIR=str(root / 'uploads'))
         # Use the actual predecessor argv only in the isolated loopback namespace.
         port = 9900
@@ -85,16 +94,17 @@ def main(resources, baseline, wsl, cargo, old_version='0.1.15+pi-c28855ea-v1'):
             subprocess.run([*invoke, resources / 'nodeprobe-linux-amd64'], check=True, env=env, timeout=14)
             managed.wait(timeout=3)
             assert sibling.poll() is None, 'an unrelated executable of the same basename was stopped'
-            assert marker.read_text().strip().endswith(markers[0])
-            expected = {'agentmirrord-linux-amd64': daemon, 'nodeprobe-linux-amd64': probe,
-                        'nodeprobe-providers.tsv': home / 'tools/nodeprobe/fixtures/providers.tsv',
-                        'nodeprobe-titles.tsv': home / 'tools/nodeprobe/fixtures/titles.tsv',
-                        'nodeprobe-pi-activity.js': home / '.pi/agent/extensions/nodeprobe-pi-activity.js'}
+            version = tomllib.loads(cargo.read_text())['package']['version']
+            assert marker.read_text() == version + markers[0] + '\n'
             for name, path in expected.items():
                 assert path.read_bytes() == (resources / name).read_bytes(), path
-            before = tuple(path.stat().st_ino for path in [marker, *expected.values()])
+
+            def identities():
+                return [(st.st_ino, st.st_mtime_ns) for st in (p.stat() for p in [marker, *expected.values()])]
+
+            before = identities()
             subprocess.run([*invoke, resources / 'nodeprobe-linux-amd64'], check=True, env=env, timeout=5)
-            assert before == tuple(path.stat().st_ino for path in [marker, *expected.values()])
+            assert before == identities()
             print(f'PASS: real {old_version} daemon running; bad probe rejected before stop; new package stops only managed daemon, installs exact bytes, publishes marker and repeats without overwriting', flush=True)
         finally:
             for process in (managed, sibling):

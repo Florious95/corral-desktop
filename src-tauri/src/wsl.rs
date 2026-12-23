@@ -16,10 +16,10 @@ const AGENTMIRRORD_RESOURCE: &str = "resources/agentmirrord-linux-amd64";
 #[cfg(windows)]
 const NODEPROBE_RESOURCE: &str = "resources/nodeprobe-linux-amd64";
 #[cfg(any(windows, test))]
-const NODEPROBE_SHA256: &str = "feaf2583e10fdd19cdd0ac7eb6d8668721b862648fdc4072f87dba640ce79a7d";
+const NODEPROBE_SHA256: &str = "7af5fca2d1a04b359634335203d382b59ac1c2fcc6592f01ef14cab64622432c";
 const AGENTMIRRORD_NAME: &str = "agentmirrord";
 // Bump the resource revision even for same-semver runtime-only upgrades.
-const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-eb28663d-v2");
+const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-cef138af-v1");
 #[cfg(windows)]
 const SERVICE_READY_PORT: u16 = 9900;
 #[cfg(any(windows, test))]
@@ -268,8 +268,8 @@ owned=$(corral_owned_pids)
 for pid in $owned; do kill -TERM "$pid" 2>/dev/null || true; done
 tries=0
 while test -n "$owned"; do
-    tries=$((tries + 1))
     test "$tries" -lt 100
+    tries=$((tries + 1))
     sleep 0.1
     owned=$(corral_owned_pids)
 done
