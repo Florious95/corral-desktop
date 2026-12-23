@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import '@xterm/xterm/css/xterm.css';
 import './terminal.css';
-import { XIcon, TerminalIcon } from '../../lib/icons.jsx';
+import { TerminalIcon } from '../../lib/icons.jsx';
 import { TerminalView } from '../../term/TerminalView.js';
 import { SameWidthController } from '../../term/sameWidth.js';
 import { geomTrace, bookOf } from '../../term/geomTrace.js';
@@ -11,7 +12,8 @@ import { BINARY_KIND } from '../../core/binary.js';
 import { fetchOlder, acceptScrollback } from '../../../deps/corral-core/web/js/scrollback.js';
 import { parseAnsi } from './ansi.js';
 import { MOBILE_GRID, PRESENCE_MODE } from '../../core/presence.js';
-import { computeGridDimensions, terminalLineHeight } from '../../term/fontMetrics.js';
+import { computeGridDimensions, displayDensity, terminalRowPixels } from '../../term/fontMetrics.js';
+import { terminalFontFamily } from '../../term/terminalFont.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 import { settledWorkspaceResize } from '../../term/workspaceGrid.js';
 
@@ -34,11 +36,24 @@ const SCROLLBACK_TIMEOUT_MS = 10000;
  */
 const RESIZE_SNAPSHOT_GRACE_MS = 1000;
 
+/** 当前显示密度；缩放改变或窗口移到另一块屏幕时更新。 */
+function useDisplayDensity() {
+  const [density, setDensity] = useState(displayDensity);
+  useEffect(() => {
+    const query = window.matchMedia?.(`(resolution: ${density}dppx)`);
+    const update = () => setDensity(displayDensity());
+    query?.addEventListener?.('change', update);
+    return () => query?.removeEventListener?.('change', update);
+  }, [density]);
+  return density;
+}
+
 /**
  * 一个分裂列的终端视图：网格落定后 subscribe → 同宽 snapshot 清屏重建 → delta 追加；
  * 容器尺寸变化 → fit 落定 → 重发 subscribe（resize 在几何未变时 no-op 不补快照）；
  * 捕获宽度 ≠ 网格宽度的帧 ⛔ 不画进 xterm（裁定 2026-08-23 同宽不变量）。
- * 上滚到顶 → 协议 scrollback 分页拉取，渲染进独立只读面板（⛔ 绝不写进活的 xterm 网格，§3.3）。
+ * 上滚到顶 → 协议 scrollback 分页拉取，渲染进独立只读面板（⛔ 绝不写进活的 xterm 网格，§3.3）；
+ * 面板借用侧栏那一列，不盖终端。
  *
  * @param {Object} props
  * @param {Object} props.agent          Agent（UI-SPEC §0）；`agent.key` 变化才会重挂
@@ -58,6 +73,9 @@ const RESIZE_SNAPSHOT_GRACE_MS = 1000;
  * @param {() => void} [props.onEnter]
  * @param {() => void} [props.onCtrlV]
  * @param {(event:ClipboardEvent) => void} [props.onPaste]
+ * @param {HTMLElement|null} [props.historyDock]  历史面板的容器；轮到本窗格显示时才有
+ * @param {(uid:string, close:() => void) => void} [props.onShowHistory]
+ * @param {(uid:string) => void} [props.onHideHistory]
  * @param {string} props.agent.provider     Cursor uses a software input cursor; hide its parked xterm cursor
  */
 export default function TerminalPane({
@@ -67,6 +85,7 @@ export default function TerminalPane({
   fontFamily, fontSize,
   containerWidth, containerHeight,
   isVisible = true,
+  historyDock = null, onShowHistory, onHideHistory,
 }) {
   const hostRef = useRef(null);
   const viewRef = useRef(null);
@@ -133,6 +152,16 @@ export default function TerminalPane({
 
   const target = addr || agent.ref;
 
+  // 清理先于别的窗格登记，换标签时不会误关另一份。
+  const historyShown = history !== null && isVisible !== false;
+  const historyUid = agent.key;
+  useLayoutEffect(() => {
+    if (!historyShown) return undefined;
+    onShowHistory?.(historyUid, () => { setHistory(null); setHint(''); });
+    return () => onHideHistory?.(historyUid);
+  }, [historyShown, historyUid, onShowHistory, onHideHistory]);
+  const density = useDisplayDensity();
+
   const loadHistory = useCallback(() => {
     const g = gRef.current;
     if (!g || g.pendingScrollback) return;      // 单请求在飞
@@ -175,8 +204,7 @@ export default function TerminalPane({
       const grid = computeGridDimensions({
         width: effectiveW,
         height: effectiveH,
-        lineHeight: terminalLineHeight(nativeCapabilities.platform),
-        fontFamily,
+        fontFamily: terminalFontFamily(fontFamily),
         fontSize,
       });
       initialCols = grid.cols;
@@ -776,39 +804,6 @@ export default function TerminalPane({
       onMouseDown={handlePaneMouseDown}
     >
       <div className={`terminalpane-body${presenceMode === PRESENCE_MODE.TAKEOVER ? ' is-takeover' : ''}`}>
-        {history && (
-          <div className="terminalpane-history">
-            <div className="terminalpane-history-head">
-              <span>
-                历史 {history.fromLine}..{history.fromLine + history.lineCount - 1}（{history.lineCount} 行）
-              </span>
-              <button type="button" className="terminalpane-history-btn" onClick={loadHistory}>更早</button>
-              <button
-                type="button"
-                className="terminalpane-history-btn"
-                aria-label="关闭历史面板"
-                onClick={() => { setHistory(null); setHint(''); }}
-              >
-                <XIcon size={11} strokeWidth={2} />
-              </button>
-            </div>
-            <pre className="terminalpane-history-body">
-              {parseAnsi(history.text).map((seg, i) => (
-                <span
-                  key={i}
-                  style={{
-                    color: seg.fg || undefined,
-                    background: seg.bg || undefined,
-                    fontWeight: seg.bold ? 600 : undefined,
-                  }}
-                >
-                  {seg.text}
-                </span>
-              ))}
-            </pre>
-          </div>
-        )}
-
         <div
           className={`terminalpane-host${presenceMode === PRESENCE_MODE.TAKEOVER ? ' is-takeover' : ''}`}
           ref={hostRef}
@@ -827,6 +822,52 @@ export default function TerminalPane({
 
         {hint && <div className="terminalpane-hint">{hint}</div>}
       </div>
+
+      {historyShown && historyDock && createPortal(
+        // 合成事件会沿 React 树冒泡回窗格，按下时不得因此聚焦终端。
+        <div
+          className="terminalpane-history"
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="terminalpane-history-head">
+            <span className="terminalpane-history-title">
+              <span>历史 {history.fromLine}..{history.fromLine + history.lineCount - 1}</span>
+              <span>（{history.lineCount} 行）</span>
+            </span>
+            <div className="terminalpane-history-actions">
+              <button type="button" className="chr-btn-reset chr-btn terminalpane-history-btn" onClick={loadHistory}>更早</button>
+              <button
+                type="button"
+                className="chr-btn-reset chr-btn terminalpane-history-btn"
+                aria-label="关闭历史面板"
+                onClick={() => { setHistory(null); setHint(''); }}
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+          <pre
+            className="terminalpane-history-body"
+            style={{ fontSize: fontSize ?? 13, lineHeight: `${terminalRowPixels(fontSize, density) / density}px` }}
+          >
+            {parseAnsi(history.text).map((seg, i) => (
+              <span
+                key={i}
+                style={{
+                  color: seg.fg || undefined,
+                  background: seg.bg || undefined,
+                  fontWeight: seg.bold ? 700 : undefined,
+                }}
+              >
+                {seg.text}
+              </span>
+            ))}
+          </pre>
+        </div>,
+        historyDock,
+      )}
     </div>
   );
 }

@@ -49,12 +49,14 @@
   font-size: var(--fs-12);
   font-weight: 600;
   color: var(--text-muted);
-  cursor: pointer;
   transition: background var(--d-hover), color var(--d-hover);
 }
 .sidebar-group-btn:hover {
   background: var(--hover-2);
   color: var(--icon-strong);
+}
+.sidebar-group-btn:active {
+  background: var(--active-1);
 }
 .sidebar-chevron {
   display: inline-flex;
@@ -92,12 +94,14 @@
   font-size: var(--fs-13);
   font-weight: 600;
   color: var(--text);
-  cursor: pointer;
   background: transparent;
   transition: background var(--d-hover);
 }
 .sidebar-devices:hover {
   background: var(--hover-1);
+}
+.sidebar-devices:active {
+  background: var(--active-1);
 }
 .sidebar-devices-label {
   overflow: hidden;
@@ -125,17 +129,15 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--r-6);
-  cursor: pointer;
   color: var(--icon);
-  transition: background var(--d-hover), color var(--d-hover), transform var(--d-fast);
+  transition: background var(--d-hover), color var(--d-hover);
 }
 .sidebar-settings-btn:hover {
   background: var(--hover-2);
   color: var(--icon-strong);
-  transform: rotate(18deg);
 }
 .sidebar-settings-btn:active {
-  transform: rotate(36deg);
+  background: var(--active-1);
 }
 
 /* —— Spaces 列表 —— */
@@ -159,7 +161,6 @@
   font-size: var(--fs-135);
   font-weight: 400;
   background: transparent;
-  cursor: pointer;
   transition: background var(--d-hover);
   animation: rowIn var(--d-toggle) ease-out;
 }
@@ -168,10 +169,16 @@
   font-weight: 600;
 }
 .spaces-row:hover:not(.is-selected) {
-  background: var(--hover-5);
+  background: var(--hover-1);
+}
+.spaces-row:active:not(.is-selected, :has(button:active)) {
+  background: var(--active-1);
 }
 .spaces-row.is-selected:hover {
-  background: var(--sel-bg);
+  background: var(--sel-bg-hover);
+}
+.spaces-row.is-selected:active:not(:has(button:active)) {
+  background: var(--sel-bg-press);
 }
 .spaces-row-name {
   flex: 1;
@@ -200,6 +207,9 @@
 .spaces-row-add:hover {
   background: var(--hover-5);
   color: var(--icon-strong);
+}
+.spaces-row-add:active {
+  background: var(--sel-bg-press);
 }
 .spaces-row-state {
   display: inline-flex;
@@ -231,7 +241,7 @@
 }
 .spaces-count-working.is-working,
 .spaces-count-working.is-active {
-  color: var(--green, #22c55e);
+  color: var(--green-deep, #22c55e);
   font-weight: 600;
 }
 .spaces-count-working.is-idle,
@@ -246,6 +256,10 @@
   font-weight: 400;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+/* 选中或按下的底色较深，弱化色在上面不够清楚。 */
+.spaces-row:is(.is-selected, :active) :is(.spaces-count-total, .is-idle) {
+  color: var(--text-secondary);
 }
 .spaces-badge {
   flex: 0 0 auto;
@@ -295,7 +309,6 @@
   align-items: center;
   padding: 6px 12px;
   border-radius: var(--r-8);
-  cursor: pointer;
   background-color: transparent;
   user-select: none;
   -webkit-user-select: none;
@@ -309,20 +322,20 @@
   -webkit-user-select: none;
   -webkit-user-drag: none;
 }
-.agents-row.is-open {
-  background-color: var(--fill-subtle);
-}
 .agents-row.is-active {
   background-color: var(--sel-bg);
 }
 .agents-row:hover {
   background-color: var(--hover-1);
 }
-.agents-row.is-active:hover {
-  background-color: var(--sel-bg);
+.agents-row:active {
+  background-color: var(--active-1);
 }
-.agents-row.is-open:hover:not(.is-active) {
-  background-color: var(--hover-2);
+.agents-row.is-active:hover {
+  background-color: var(--sel-bg-hover);
+}
+.agents-row.is-active:active {
+  background-color: var(--sel-bg-press);
 }
 
 /* Issue #280: .agents-item 紧凑卡片别名 */
@@ -377,7 +390,7 @@
 }
 .agents-dot.is-unknown {
   background: transparent;
-  border: 1.5px solid var(--ink-060);
+  border: 1.5px dashed var(--icon-placeholder);
 }
 .agents-row-marks:empty {
   display: none;

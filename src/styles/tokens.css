@@ -10,6 +10,50 @@
   unicode-range: U+1F5AB;
 }
 
+/* 终端里不随正文字体变的字符（Windows）：汉字与全角标点一律用微软雅黑，粗体用它自己的粗体；
+   框线与块字符放大到高过一行，上下两行相连处不留缝，也不合成粗体。只引用系统字体，不附带、不下载。 */
+@font-face {
+  font-family: 'Corral Cells';
+  src: local('Microsoft YaHei'), local('微软雅黑'), local('MicrosoftYaHei'), local('DengXian'), local('SimSun');
+  font-weight: 400;
+  unicode-range: U+2E80-303E, U+3041-33FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF01-FF60, U+FFE0-FFE6, U+20000-3FFFF;
+}
+@font-face {
+  font-family: 'Corral Cells';
+  src: local('Microsoft YaHei Bold'), local('微软雅黑 Bold'), local('MicrosoftYaHei-Bold'), local('DengXian Bold'), local('SimHei');
+  font-weight: 700;
+  unicode-range: U+2E80-303E, U+3041-33FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF01-FF60, U+FFE0-FFE6, U+20000-3FFFF;
+}
+/* 两种粗细各写一条：同一族里写成 400 700 的范围时，浏览器取常规体只会选中它，汉字那条就失效了。 */
+@font-face {
+  font-family: 'Corral Cells';
+  src: local('Consolas'), local('Cascadia Mono'), local('Cascadia Mono Regular'), local('Courier New');
+  font-weight: 400;
+  size-adjust: 110%;
+  unicode-range: U+2500-259F;
+}
+@font-face {
+  font-family: 'Corral Cells';
+  src: local('Consolas'), local('Cascadia Mono'), local('Cascadia Mono Regular'), local('Courier New');
+  font-weight: 700;
+  size-adjust: 110%;
+  unicode-range: U+2500-259F;
+}
+
+/* 等宽兜底：正文字体一款都没装时，字母与数字不落到 Segoe UI Symbol 的变宽字母上。 */
+@font-face {
+  font-family: 'Corral Mono';
+  src: local('Consolas'), local('Lucida Console'), local('Courier New');
+  font-weight: 400;
+  unicode-range: U+0000-052F, U+2010-2027;
+}
+@font-face {
+  font-family: 'Corral Mono';
+  src: local('Consolas Bold'), local('Consolas-Bold'), local('Courier New Bold');
+  font-weight: 700;
+  unicode-range: U+0000-052F, U+2010-2027;
+}
+
 :root {
   /* ——— 1.0 基础表面与语义色对（默认 / 浅色模式，Issue #296 规范对齐） ——— */
   color-scheme: light;
@@ -45,7 +89,8 @@
   --tab-active-bg: var(--bg);
   --tab-active-border: var(--border-input);
   --text-disabled: #b0aca3;
-  --provider-icon-idle-opacity: 0.4;
+  --provider-icon-idle-opacity: 0.75;
+  --provider-claude-idle: #A95F48;
 
   /* ——— 1.1 中性色阶（raw ramp，仅供语义 token 引用） ——— */
   --ink-900: #201e1d;
@@ -82,40 +127,41 @@
   --field-bg: #ffffff;
 
   --text: var(--ink-800);
-  --text-secondary: var(--ink-600);
-  --text-muted: var(--ink-400);
-  --text-faint: var(--ink-150);
+  --text-secondary: #55524B;
+  --text-muted: #65615A;
+  --text-faint: #8A867E;
   --text-hover: var(--ink-700);
-  --label: var(--ink-300);
+  --label: var(--text-muted);
 
-  --icon: var(--ink-400);
+  --icon: #65615A;
   --icon-strong: var(--ink-700);
-  --icon-titlebar: var(--ink-500);
-  --icon-placeholder: var(--ink-250);
-  --icon-idle: var(--ink-200);
-  --dot-hollow: var(--ink-100);
+  --icon-titlebar: #65615A;
+  --icon-placeholder: #8A867E;
+  --icon-idle: #7A766D;
+  --dot-hollow: #7A766D;
   --checkbox-border: var(--ink-060);
 
   /* ——— 1.3 强调色 ——— */
   --green: #34c759;
   --green-ring: rgba(52, 199, 89, .55);
-  --green-deep: #3f7a4c;
+  --green-deep: #265c33;
   --green-badge-bg: #e5efe2;
   --amber: #f0b429;
   --amber-ring: rgba(240, 180, 41, .55);
-  --amber-deep: #b08a1e;
-  --danger: #c42b1c;
+  --amber-deep: #735508;
+  --danger: #A8231A;
+  --on-danger: #ffffff;
   --brand: #d97757;
   --warn-text: #a4542e;
   --gold: #8a713d;
   --gold-hover: #6d5930;
-  --input-focus: #b8a273;
-  --input-focus-ring: rgba(184, 162, 115, .25);
+  --input-focus: #8F7B4B;
+  --input-focus-ring: rgba(143, 123, 75, .25);
 
   --badge-local-bg: #e9e6e0;
-  --badge-local-fg: var(--ink-600);
+  --badge-local-fg: var(--text-secondary);
   --badge-remote-bg: #f1e8d8;
-  --badge-remote-fg: var(--gold);
+  --badge-remote-fg: var(--gold-hover);
 
   /* provider 兜底首字母圆圈的色调（仅 ProviderIcon fallback 用） */
   --tint-claude: #d97757;
@@ -134,7 +180,10 @@
   --hover-4: rgba(0, 0, 0, .06);
   --hover-5: rgba(0, 0, 0, .07);
   --active-1: rgba(0, 0, 0, .11);
+  --menu-press: #D8D5D0;
   --sel-bg: rgba(0, 0, 0, .07);
+  --sel-bg-hover: rgba(0, 0, 0, .10);
+  --sel-bg-press: rgba(0, 0, 0, .14);
   --fill-subtle: rgba(0, 0, 0, .04);
   --toggle-off: rgba(0, 0, 0, .15);
 
@@ -148,12 +197,8 @@
   --ring-chip: inset 0 0 0 1px rgba(0, 0, 0, .1);
 
   /* ——— 1.5 玻璃层 / 阴影 ——— */
-  --glass-menu: rgba(255, 255, 255, .98);
-  --glass-popover: rgba(252, 251, 249, .85);
-  --glass-dialog: rgba(252, 251, 249, .92);
-  --blur-menu: blur(24px) saturate(1.6);
-  --blur-popover: blur(26px) saturate(1.6);
-  --blur-dialog: blur(30px) saturate(1.5);
+  --glass-popover: #FCFBF9;
+  --glass-dialog: #FCFBF9;
   --scrim: rgba(40, 35, 25, .28);
   --scrim-blur: blur(3px);
 
@@ -207,7 +252,7 @@
   --d-fast: .12s;
   --d-menu: .13s;
   --d-pop: .14s;
-  --d-hover: .15s;
+  --d-hover: .12s;
   --d-dialog: .16s;
   --d-row: .18s;
   --d-close: 190; /* ms，JS setTimeout：关闭动画后再卸载 */
@@ -332,6 +377,7 @@
   --amber-ring: rgba(216, 181, 123, .45);
   --amber-deep: #D8B57B;
   --danger: #F08A93;
+  --on-danger: #2A0E12;
   --brand: #D69A80;
   --warn-text: #D8B57B;
   --gold: #D8B57B;
@@ -362,6 +408,7 @@
   --tab-active-bg: #272F3A;
   --tab-active-border: #3A4554;
   --provider-icon-idle-opacity: 0.65;
+  --provider-claude-idle: #CF856C;
 
   /* ——— 1.7 叠加层 / 玻璃层 / 阴影 ——— */
   --hover-1: rgba(255, 255, 255, .04);
@@ -369,19 +416,17 @@
   --hover-3: rgba(255, 255, 255, .08);
   --hover-4: rgba(255, 255, 255, .10);
   --hover-5: rgba(255, 255, 255, .12);
-  --active-1: rgba(255, 255, 255, .16);
+  --active-1: rgba(255, 255, 255, .14);
+  --menu-press: #14181E;
   --sel-bg: #28374C;
+  --sel-bg-hover: #2E4058;
+  --sel-bg-press: #354A66;
   --fill-subtle: #1E242D;
   --toggle-off: #414D5D;
-
-  --glass-menu: rgba(39, 47, 58, .98);
-  --glass-popover: rgba(39, 47, 58, .98);
-  --glass-dialog: rgba(30, 36, 45, .98);
+  --glass-popover: #272F3A;
+  --glass-dialog: #1E242D;
   --scrim: rgba(0, 0, 0, .40);
   --scrim-blur: blur(3px);
-  --blur-dialog: blur(28px) saturate(1.05);
-  --blur-menu: blur(20px) saturate(1.05);
-  --blur-popover: blur(24px) saturate(1.05);
   --shadow-knob: 0 1px 3px rgba(0, 0, 0, .36);
   --input-focus-ring: rgba(143, 170, 220, .22);
 
@@ -471,6 +516,7 @@
     --amber-ring: rgba(216, 181, 123, .45);
     --amber-deep: #D8B57B;
     --danger: #F08A93;
+    --on-danger: #2A0E12;
     --brand: #D69A80;
     --warn-text: #D8B57B;
     --gold: #D8B57B;
@@ -500,25 +546,24 @@
     --tab-active-bg: #272F3A;
     --tab-active-border: #3A4554;
     --provider-icon-idle-opacity: 0.65;
+    --provider-claude-idle: #CF856C;
 
     --hover-1: rgba(255, 255, 255, .04);
     --hover-2: rgba(255, 255, 255, .06);
     --hover-3: rgba(255, 255, 255, .08);
     --hover-4: rgba(255, 255, 255, .10);
     --hover-5: rgba(255, 255, 255, .12);
-    --active-1: rgba(255, 255, 255, .16);
+    --active-1: rgba(255, 255, 255, .14);
+    --menu-press: #14181E;
     --sel-bg: #28374C;
+    --sel-bg-hover: #2E4058;
+    --sel-bg-press: #354A66;
     --fill-subtle: #1E242D;
     --toggle-off: #414D5D;
-
-    --glass-menu: rgba(39, 47, 58, .98);
-    --glass-popover: rgba(39, 47, 58, .98);
-    --glass-dialog: rgba(30, 36, 45, .98);
+    --glass-popover: #272F3A;
+    --glass-dialog: #1E242D;
     --scrim: rgba(0, 0, 0, .40);
     --scrim-blur: blur(3px);
-    --blur-dialog: blur(28px) saturate(1.05);
-    --blur-menu: blur(20px) saturate(1.05);
-    --blur-popover: blur(24px) saturate(1.05);
     --shadow-knob: 0 1px 3px rgba(0, 0, 0, .36);
     --input-focus-ring: rgba(143, 170, 220, .22);
 

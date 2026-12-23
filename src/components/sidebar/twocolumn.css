@@ -5,13 +5,20 @@
   width: 28px;
   height: 26px;
   border-radius: var(--r-6);
-  cursor: pointer;
   color: var(--icon-titlebar);
+  transition: background var(--d-hover), color var(--d-hover);
 }
 .tb-view-options:hover,
 .tb-view-options[aria-expanded="true"] {
   background: var(--hover-4);
   color: var(--icon-strong);
+}
+.tb-view-options:active {
+  background: var(--active-1);
+}
+.tb-view-options:focus-visible {
+  outline: 2px solid var(--input-focus);
+  outline-offset: 1px;
 }
 
 /* 单、双列共用卡片宽度，窄卡片优先收窄设备徽章，保留右侧操作。 */

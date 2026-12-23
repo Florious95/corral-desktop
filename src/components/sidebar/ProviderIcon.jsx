@@ -11,7 +11,7 @@ import piUrl from '../../../deps/corral-core/app/app/src/main/res/drawable-nodpi
 // Antigravity Variant 2: the official one-color path, canvas cropped to the glyph (SHA256 36b0bcbc…82fd).
 import antigravityUrl from '../../assets/provider_icon_antigravity.svg';
 
-/** Canonical provider → [active, idle] asset. State only changes opacity. */
+/** Canonical provider → [active, idle] asset. */
 export const ICONS = {
   claude_code: [claudeCodeUrl, claudeCodeUrl],
   codex: [codexUrl, codexUrl],
@@ -49,6 +49,8 @@ const TINT = {
  * 换主题或状态时原位重新着色（Issue #296 R1、CorralNative PR-9）。
  */
 const MONOCHROME_PROVIDERS = new Set(['codex', 'openai', 'cursor', 'pi', 'grok', 'antigravity']);
+/** 非运行时不减淡，改用同色系单色（--provider-claude-idle）；运行时保留品牌原色。 */
+const CLAUDE_PROVIDERS = new Set(['claude_code', 'claude-code', 'claude']);
 
 /**
  * @param {Object} props
@@ -63,15 +65,16 @@ export default function ProviderIcon({ provider = null, size = 18, active = fals
   const isMonochrome = Boolean(provider && MONOCHROME_PROVIDERS.has(provider));
   const pair = provider ? ICONS[provider] : null;
   if (pair) {
+    const isIdleClaude = !active && CLAUDE_PROVIDERS.has(provider);
     const src = active ? pair[0] : pair[1];
     const className = `provider-icon${isMonochrome ? ' is-monochrome' : ''}${active ? ' is-active' : ''}`;
     const style = {
       display: 'block',
       flex: 'none',
-      opacity: active ? 1 : 'var(--provider-icon-idle-opacity, 0.4)',
+      opacity: active || isIdleClaude ? 1 : 'var(--provider-icon-idle-opacity, 0.75)',
       transition: 'opacity var(--d-icon)',
     };
-    if (isMonochrome) {
+    if (isMonochrome || isIdleClaude) {
       return (
         <span
           role="img"
@@ -81,7 +84,7 @@ export default function ProviderIcon({ provider = null, size = 18, active = fals
             ...style,
             width: size,
             height: size,
-            backgroundColor: 'var(--text)',
+            backgroundColor: isIdleClaude ? 'var(--provider-claude-idle)' : 'var(--text)',
             maskImage: `url("${src}")`,
             maskSize: 'contain',
             maskRepeat: 'no-repeat',

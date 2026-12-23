@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { CheckIcon, LayersIcon, MonitorIcon, PlusIcon, QrIcon, EditIcon, TrashIcon } from '../../lib/icons.jsx';
 import './chrome.css';
 
@@ -83,7 +83,13 @@ function DeviceItem({
       className="dp-row"
       role="checkbox"
       aria-checked={!!d.checked}
+      tabIndex={0}
       onClick={() => onToggle(d.id, !d.checked)}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget || (e.key !== ' ' && e.key !== 'Enter')) return;
+        e.preventDefault();
+        if (!e.repeat) onToggle(d.id, !d.checked);
+      }}
     >
       <MonitorIcon size={16} stroke="var(--icon-strong)" strokeWidth={1.8} />
       <div className="dp-main">
@@ -190,6 +196,16 @@ export default function DevicesPopover({
   const allOn = devices.length > 0 && checkedCount === devices.length;
   const allMark = allOn ? 'all' : checkedCount > 0 ? 'some' : 'none';
 
+  // 键盘从浮层开始：打开时不显示焦点环，第一次按 Tab 落到第一行。
+  const rootRef = useRef(null);
+  useLayoutEffect(() => {
+    const previousFocus = document.activeElement;
+    rootRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+    };
+  }, []);
+
   const close = (e) => {
     e.preventDefault();
     onClose();
@@ -198,7 +214,7 @@ export default function DevicesPopover({
   return (
     <>
       <div className="dp-overlay" onClick={close} onContextMenu={close} />
-      <div className="dp" role="dialog" aria-label="设备">
+      <div ref={rootRef} className="dp" role="dialog" aria-label="设备" tabIndex={-1}>
         <div className="dp-title">Devices</div>
 
         <button

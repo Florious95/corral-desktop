@@ -61,30 +61,28 @@ export function loadSettings() {
   };
 }
 
+/** 保存失败的原因，只有这三句，不带英文错误串。 */
+export function saveFailureReason(error) {
+  const name = error?.name;
+  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return '存储空间已满';
+  if (name === 'SecurityError' || name === 'NotAllowedError' || name === 'InvalidAccessError') return '没有写入权限';
+  return '无法写入本机存储';
+}
+
+function normalizeSetting(key, value) {
+  if (key === 'terminal.fontSize') return clampFontSize(value);
+  if (key === 'terminal.fontFamily') return String(value || DEFAULT_FONT_FAMILY);
+  if (key === 'directoryTracking') return Boolean(value);
+  return (value === 'light' || value === 'dark' || value === 'system') ? value : DEFAULT_THEME_MODE;
+}
+
 /**
- * 持久化保存单项设置
+ * 持久化保存单项设置，返回实际存下的值。没有存储、写入抛错或读回不符时抛出错误。
  */
 export function saveSetting(key, value) {
-  if (typeof localStorage === 'undefined') return value;
-  if (key === 'terminal.fontSize') {
-    const clamped = clampFontSize(value);
-    localStorage.setItem('terminal.fontSize', String(clamped));
-    return clamped;
-  }
-  if (key === 'terminal.fontFamily') {
-    const val = String(value || DEFAULT_FONT_FAMILY);
-    localStorage.setItem('terminal.fontFamily', val);
-    return val;
-  }
-  if (key === 'directoryTracking') {
-    const bool = Boolean(value);
-    localStorage.setItem('directoryTracking', String(bool));
-    return bool;
-  }
-  if (key === 'themeMode') {
-    const mode = (value === 'light' || value === 'dark' || value === 'system') ? value : DEFAULT_THEME_MODE;
-    localStorage.setItem('themeMode', mode);
-    return mode;
-  }
-  return value;
+  if (!(key in DEFAULT_SETTINGS)) return value;
+  const stored = normalizeSetting(key, value);
+  localStorage.setItem(key, String(stored));
+  if (localStorage.getItem(key) !== String(stored)) throw new Error('setting not stored');
+  return stored;
 }

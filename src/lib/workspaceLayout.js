@@ -1050,6 +1050,7 @@ export function serializeWorkspace(state) {
     // One binding per durably owned UID; a preview-only binding is not saved.
     const bindings = [...bindingMap(state.sessionBindings, durableUids(state)).values()];
     if (bindings.length > 0) whitelist.sessionBindings = bindings;
+    if (state.previewUid) whitelist.previewUid = String(state.previewUid);
     return JSON.stringify(whitelist);
   }
 
@@ -1072,10 +1073,16 @@ export function deserializeWorkspace(jsonStr) {
     const parsed = JSON.parse(jsonStr);
     if (!validateWorkspaceState(parsed)) return null;
     if (parsed.version === 2) {
-      const state = createMultiWorkspace({
+      let state = createMultiWorkspace({
         tabs: parsed.tabs,
         activeTabId: parsed.activeTabId,
       });
+      // Optional preview: dropped, never the layout, unless a non-empty key no Tab owns over a non-blank Tab.
+      const { previewUid } = parsed;
+      if (typeof previewUid === 'string' && previewUid && !durableUids(state).has(previewUid)
+        && !isBlankTab(state.tabs.find((t) => t.id === state.activeTabId))) {
+        state = syncActiveTabFields({ ...state, previewUid });
+      }
       // Optional bindings: malformed, orphan or conflicting entries are dropped, never the layout.
       const bindings = [...bindingMap(parsed.sessionBindings, durableUids(state)).values()];
       return bindings.length > 0 ? { ...state, sessionBindings: bindings } : state;
@@ -1715,7 +1722,7 @@ export function pinWorkspaceTab(state, tabId, pinned = true) {
   if (pinned) {
     newTabs = [...pinnedList, { ...tab, pinned: true }, ...unpinned];
   } else {
-    newTabs = [...pinnedList, { ...tab, pinned: false }, ...unpinned];
+    newTabs = [...pinnedList, ...unpinned, { ...tab, pinned: false }];
   }
 
   return syncActiveTabFields({ ...state, tabs: newTabs });

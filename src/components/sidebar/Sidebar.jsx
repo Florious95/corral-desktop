@@ -29,6 +29,7 @@ function GroupHeader({ open, onToggle, working = false, children }) {
 /**
  * @param {Object} props
  * @param {boolean} props.collapsed
+ * @param {boolean} [props.borrowed]                  左边那张卡片正被历史面板盖住，不接收键盘
  * @param {boolean} props.twoColumn
  * @param {number} props.cardWidth
  * @param {'topDown'|'bottomUp'} [props.sidebarOrder]
@@ -42,7 +43,6 @@ function GroupHeader({ open, onToggle, working = false, children }) {
  * @param {(key:string) => void} props.onSelect
  * @param {Array} props.spaces
  * @param {Array} props.agents                         已按 selected 过滤后的可见集合
- * @param {string[]} props.openKeys                    当前在分裂列里的 Agent.key
  * @param {Object<string,boolean>} [props.closing]     正在播关闭动画的 Agent.key
  * @param {(e:MouseEvent, spaceKey:string) => void} props.onSpaceMenu
  * @param {(spaceKey:string) => void} [props.onNewAgent]
@@ -57,6 +57,7 @@ function GroupHeader({ open, onToggle, working = false, children }) {
  */
 export default function Sidebar({
   collapsed,
+  borrowed = false,
   spacesOpen,
   onToggleSpaces,
   agentsOpen,
@@ -65,7 +66,6 @@ export default function Sidebar({
   onSelect,
   spaces,
   agents,
-  openKeys,
   closing,
   onSpaceMenu,
   onNewAgent,
@@ -112,7 +112,6 @@ export default function Sidebar({
           sidebarOrder={sidebarOrder}
           bottomScrollRef={agentBottomScroll}
           reveal={reveal}
-          openKeys={openKeys}
           activeUid={activeUid}
           closing={closing}
           onOpen={onOpenAgent}
@@ -130,7 +129,7 @@ export default function Sidebar({
 
   const cardStyle = { width: collapsed ? 0 : cardWidth };
   const spacesCard = (
-    <aside className="sidebar" style={cardStyle}>
+    <aside className="sidebar" style={cardStyle} inert={borrowed}>
       <div className="sidebar-inner" style={{ width: cardWidth }}>
         <div className="sidebar-group-head sidebar-group-head-spaces">
           <GroupHeader open={spacesOpen} onToggle={twoColumn ? undefined : onToggleSpaces} working={spacesHasWorking}>

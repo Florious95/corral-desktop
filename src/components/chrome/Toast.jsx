@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import './chrome.css';
 
 /**
@@ -21,10 +21,32 @@ export default function Toast({ message, onDone, duration = 2500 }) {
     return () => clearTimeout(t);
   }, [message, duration]);
 
+  // 提示不接收点击，CSS 无从让它决定指针样式：按最近的鼠标位置判断是否在它范围内。
+  const posRef = useRef(null);
+  const pointer = useRef(null);
+  const syncCursor = () => {
+    const r = posRef.current?.getBoundingClientRect();
+    const p = pointer.current;
+    document.documentElement.classList.toggle('is-under-toast',
+      Boolean(r && p && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom));
+  };
+  useEffect(() => {
+    const track = (e) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+      syncCursor();
+    };
+    window.addEventListener('pointermove', track, { capture: true, passive: true });
+    return () => window.removeEventListener('pointermove', track, { capture: true });
+  }, []);
+  useLayoutEffect(() => {
+    syncCursor();
+    return () => document.documentElement.classList.remove('is-under-toast');
+  }, [message]);
+
   if (!message) return null;
 
   return (
-    <div className="toast-pos">
+    <div className="toast-pos" ref={posRef}>
       <div className="toast" role="status">
         {message}
       </div>

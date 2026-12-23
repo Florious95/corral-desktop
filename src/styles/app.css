@@ -14,12 +14,14 @@ body {
   background: transparent;
   color: var(--text);
   font-family: var(--font-ui);
+  cursor: default;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
 button, input, textarea, select { font-family: inherit; color: inherit }
 button { border: 0; background: none; padding: 0 }
+button, label, select, summary { cursor: default }
 
 /* position:relative 是 DevicesPopover 的定位基准（UI-SPEC §4.2） */
 .app-root {
@@ -42,6 +44,7 @@ button { border: 0; background: none; padding: 0 }
 }
 
 .app-left {
+  position: relative;
   flex: none;
   width: 280px;
   height: 100%;
@@ -80,6 +83,22 @@ button { border: 0; background: none; padding: 0 }
 .tb-sidebar-toggle.is-peeking {
   background: var(--hover-4);
   color: var(--icon-strong);
+}
+
+/* 历史面板借用的那一列：与左边那张侧栏卡片同一位置、宽度、圆角、环与阴影。 */
+.history-dock {
+  position: absolute;
+  top: 38px;
+  bottom: var(--card-gutter);
+  left: var(--card-gutter);
+  z-index: 11;
+  width: calc(100% / var(--sidebar-columns, 1) - var(--card-gutter));
+  display: flex;
+  overflow: hidden;
+  background: var(--sidebar-bg);
+  border-radius: var(--card-radius);
+  box-shadow: 0 0 0 1px var(--card-ring), var(--elev-sidebar);
+  cursor: default;
 }
 
 /* 固定图标紧跟目录名。 */
@@ -174,7 +193,6 @@ button { border: 0; background: none; padding: 0 }
   font-weight: 600;
   color: var(--action-primary-fg, #fff);
   background: var(--action-primary-bg, var(--ink-800));
-  cursor: pointer;
   transition: background var(--d-hover), color var(--d-hover);
 }
 .app-empty-btn:hover { background: var(--action-primary-hover, var(--ink-900)) }

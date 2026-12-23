@@ -24,7 +24,6 @@ const sameAgentRow = (prev, next) => {
   const a = prev.agent;
   const b = next.agent;
   return prev.top === next.top
-    && prev.isOpen === next.isOpen
     && prev.isActive === next.isActive
     && prev.isPicked === next.isPicked
     && prev.isClosing === next.isClosing
@@ -44,7 +43,7 @@ const sameAgentRow = (prev, next) => {
 };
 
 const AgentRow = memo(function AgentRow({
-  agent: ag, top, isOpen, isActive = false, isPicked, isClosing, onOpen, onContextMenu, multiDevice, onPointerDown,
+  agent: ag, top, isActive = false, isPicked, isClosing, onOpen, onContextMenu, multiDevice, onPointerDown,
 }) {
   const badgeLabel = multiDevice
     ? formatDeviceBadge(ag.deviceName, { deviceLocal: ag.deviceLocal, deviceUrl: ag.deviceUrl })
@@ -54,7 +53,7 @@ const AgentRow = memo(function AgentRow({
     : null;
   return (
     <div
-      className={`agents-row agents-item${isOpen ? ' is-open' : ''}${isActive ? ' is-active' : ''}${isPicked ? ' is-picked' : ''}`}
+      className={`agents-row agents-item${isActive ? ' is-active' : ''}${isPicked ? ' is-picked' : ''}`}
       data-agent-key={ag.key}
       style={{
         top,
@@ -86,7 +85,7 @@ const AgentRow = memo(function AgentRow({
           {ag.state === 'done' ? (
             <CheckIcon size={12} stroke="var(--green-deep)" strokeWidth={2.4} />
           ) : null}
-          {ag.fav ? <StarIcon size={12} fill="var(--amber)" /> : null}
+          {ag.fav ? <StarIcon size={12} fill="var(--amber-deep)" /> : null}
         </span>
         {multiDevice && badgeLabel ? (
           <span
@@ -106,7 +105,6 @@ const AgentRow = memo(function AgentRow({
  * @param {Array}  props.agents                        可见集合，收藏项靠近起始边
  * @param {'topDown'|'bottomUp'} [props.sidebarOrder]
  * @param {{uid:string}|null} [props.reveal]           侧栏跟随：换新对象时把该行滚到可见
- * @param {string[]} props.openKeys
  * @param {Object<string,boolean>} [props.closing]     key → 正在播关闭动画
  * @param {(key:string, gesture?:'single'|'double') => void} props.onOpen
  * @param {(e:MouseEvent, key:string) => void} props.onContextMenu
@@ -119,7 +117,6 @@ export default function AgentsList({
   sidebarOrder = 'topDown',
   bottomScrollRef,
   reveal = null,
-  openKeys,
   activeUid = null,
   closing = {},
   onOpen,
@@ -161,7 +158,6 @@ export default function AgentsList({
   }, []);
   const sorted = useMemo(() => orderRows(sortAgents(agents), sidebarOrder), [agents, sidebarOrder]);
   const tops = useMemo(() => new Map(sorted.map((ag, i) => [ag.key, i * ROW])), [sorted]);
-  const openSet = useMemo(() => new Set(openKeys), [openKeys]);
   const totalHeight = sorted.length * ROW;
   const scrollHeight = Math.max(totalHeight, vpH);
   const maxTop = scrollHeight - vpH;
@@ -260,7 +256,6 @@ export default function AgentsList({
               key={ag.key}
               agent={ag}
               top={tops.get(ag.key)}
-              isOpen={openSet.has(ag.key)}
               isActive={!picks.length && activeUid === ag.key}
               isPicked={picks.includes(ag.key)}
               isClosing={!!closing[ag.key]}

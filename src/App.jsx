@@ -20,7 +20,7 @@ import CloseAgentDialog from './components/chrome/CloseAgentDialog.jsx';
 import ContextMenu from './components/chrome/ContextMenu.jsx';
 import Toast from './components/chrome/Toast.jsx';
 import SettingsDialog from './components/chrome/SettingsDialog.jsx';
-import { loadSettings, saveSetting } from './core/settings.js';
+import { loadSettings, saveFailureReason } from './core/settings.js';
 import { watchFullscreen } from './lib/fullscreen.js';
 import { createInputAckGate, submitPaneEnter, ACK_TIMEOUT, ACK_CLEARED } from './term/inputAckGate.js';
 import Sidebar from './components/sidebar/Sidebar.jsx';
@@ -420,20 +420,51 @@ export default function App({ seedDevices } = {}) {
     saveWorkspaceToStorage(workspace);
   }, [workspace]);
   useEffect(() => { LS.write('corral.selected', selected) }, [selected]);
-  useEffect(() => {
-    dragCtrl.current?.cancel('sidebar-toggle');
-    LS.write('corral.collapsed', collapsed);
-  }, [collapsed]);
+  useEffect(() => { dragCtrl.current?.cancel('sidebar-toggle') }, [collapsed]);
   useEffect(() => { LS.write('corral.spacesOpen', spacesOpen) }, [spacesOpen]);
   useEffect(() => { LS.write('corral.agentsOpen', agentsOpen) }, [agentsOpen]);
+  const reportSaveFailure = useCallback((reason) => setToastMsg(`偏好设置保存失败：${reason}`), []);
+  // 没存上也保持用户刚才的操作，只是重启后不保留。
+  const savePreference = useCallback((key, value) => {
+    try {
+      const raw = JSON.stringify(value);
+      localStorage.setItem(key, raw);
+      if (localStorage.getItem(key) !== raw) throw new Error('preference not stored');
+    } catch (error) { reportSaveFailure(saveFailureReason(error)) }
+  }, [reportSaveFailure]);
   const chooseSidebarLayout = useCallback((layout) => {
     if (layout === sidebarLayout) return;
-    setSidebarLayout(LS.write('corral.sidebarLayout', layout) ? layout : 'singleColumn');
-  }, [sidebarLayout]);
+    setSidebarLayout(layout);
+    savePreference('corral.sidebarLayout', layout);
+  }, [sidebarLayout, savePreference]);
   const chooseSidebarOrder = useCallback((order) => {
     if (order === sidebarOrder) return;
-    setSidebarOrder(LS.write('corral.sidebarOrder', order) ? order : 'topDown');
-  }, [sidebarOrder]);
+    setSidebarOrder(order);
+    savePreference('corral.sidebarOrder', order);
+  }, [sidebarOrder, savePreference]);
+
+  /* ——— 历史面板借用侧栏那一列 ——— */
+  // 收起与否仍只由用户决定：借用时临时展开，不写进偏好，归还后回到用户最后的选择。
+  const [historyUid, setHistoryUid] = useState(null);
+  const [historyDock, setHistoryDock] = useState(null);
+  const historyRef = useRef(null); // 正显示的那一份 { uid, close }
+  const showHistory = useCallback((uid, close) => {
+    if (historyRef.current && historyRef.current.uid !== uid) historyRef.current.close();
+    historyRef.current = { uid, close };
+    setHistoryUid(uid);
+  }, []);
+  const hideHistory = useCallback((uid) => {
+    if (historyRef.current?.uid !== uid) return;
+    historyRef.current = null;
+    setHistoryUid(null);
+  }, []);
+  const borrowed = historyUid !== null;
+  const folded = collapsed && !borrowed;
+  const chooseCollapsed = (next) => {
+    if (next) historyRef.current?.close();
+    setCollapsed(next);
+    savePreference('corral.collapsed', next);
+  };
 
   /* ——— 派生模型：AggregatedWorkspace[] → Space[] / Agent[] ——— */
   const localById = useMemo(() => {
@@ -1363,8 +1394,11 @@ export default function App({ seedDevices } = {}) {
       onPaste={(event) => handlePanePaste(agent.key, event)}
       onForceTextPaste={() => handlePaneForceText(agent.key)}
       onDirectory={dimensions?.onDirectory}
+      historyDock={agent.key === historyUid ? historyDock : null}
+      onShowHistory={showHistory}
+      onHideHistory={hideHistory}
     />
-  ), [clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
+  ), [historyUid, historyDock, showHistory, hideHistory, clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
 
   /* ——— 设备 ——— */
   const handleAddDevice = useCallback(({ name, url, token }) => {
@@ -1700,7 +1734,7 @@ export default function App({ seedDevices } = {}) {
   /* ——— 收起后悬停浮出侧栏 ——— */
   // 'none' until the first peek of this collapse; 'closed' keeps the width change unanimated.
   const [peek, setPeek] = useState('none');
-  const floating = collapsed && peek === 'open';
+  const floating = folded && peek === 'open';
   const peekRef = useRef(null);
   const leftRef = useRef(null);
   const expandBtnRef = useRef(null);
@@ -1712,7 +1746,7 @@ export default function App({ seedDevices } = {}) {
     || newAgentSpace !== null || closeConfirmAgent !== null;
 
   useEffect(() => {
-    if (!collapsed) return undefined;
+    if (!folded) return undefined;
     let holder = null;
     const isBusy = () => overlayOpenRef.current || pressedRef.current
       || Boolean(leftRef.current?.contains(document.activeElement)
@@ -1770,7 +1804,7 @@ export default function App({ seedDevices } = {}) {
       pressedRef.current = false;
       setPeek('none');
     };
-  }, [collapsed]);
+  }, [folded]);
 
   const handleExpandHover = (e) => {
     const on = e.type === 'pointerenter';
@@ -1784,19 +1818,22 @@ export default function App({ seedDevices } = {}) {
   const isWindows = nativeCapabilities.platform === 'windows';
 
   return (
-    <div className={`app-root${collapsed ? ' is-collapsed' : ''}${nativeFullscreen ? ' is-fullscreen' : ''}${isWindows ? ' is-windows' : ''}`}>
+    <div className={`app-root${folded ? ' is-collapsed' : ''}${nativeFullscreen ? ' is-fullscreen' : ''}${isWindows ? ' is-windows' : ''}`}>
       <div className="app-body">
         <div
           ref={leftRef}
-          className={`app-left${floating ? ' is-floating' : collapsed ? ' is-collapsed' : ''}${collapsed && peek !== 'none' ? ' is-peeked' : ''}${columns === 2 ? ' is-two-column' : ''}`}
-          style={{ width: collapsed && !floating ? 0 : `calc(${columns} * (${cardWidth}px + var(--card-gutter, 6px)))` }}
+          className={`app-left${floating ? ' is-floating' : folded ? ' is-collapsed' : ''}${folded && peek !== 'none' ? ' is-peeked' : ''}${columns === 2 ? ' is-two-column' : ''}`}
+          style={{
+            width: folded && !floating ? 0 : `calc(${columns} * (${cardWidth}px + var(--card-gutter, 6px)))`,
+            '--sidebar-columns': columns,
+          }}
         >
           {!floating && <TitleBar
             fullscreen={nativeFullscreen}
-            sidebarCollapsed={collapsed}
-            onToggleSidebar={() => setCollapsed((v) => !v)}
+            sidebarCollapsed={folded}
+            onToggleSidebar={() => chooseCollapsed(!folded)}
           >
-            {!collapsed && (
+            {!folded && (
               <button
                 type="button"
                 className="tb-btn tb-view-options"
@@ -1815,7 +1852,8 @@ export default function App({ seedDevices } = {}) {
             )}
           </TitleBar>}
           <Sidebar
-            collapsed={collapsed && !floating}
+            collapsed={folded && !floating}
+            borrowed={borrowed}
             spacesOpen={spacesOpen}
             onToggleSpaces={() => setSpacesOpen((v) => !v)}
             agentsOpen={agentsOpen}
@@ -1829,7 +1867,6 @@ export default function App({ seedDevices } = {}) {
             favCount={favCount}
             favWorkingCount={favWorkingCount}
             closing={closing}
-            openKeys={openKeys}
             onSpaceMenu={handleSpaceMenu}
             onNewAgent={openNewAgentDialog}
             onAgentMenu={handleAgentMenu}
@@ -1849,11 +1886,12 @@ export default function App({ seedDevices } = {}) {
             picks={picks}
             onPicksChange={setPicks}
           />
+          {borrowed && <div ref={setHistoryDock} className="history-dock" />}
         </div>
 
         <main className="app-main">
-          <header className={`tb-session-header${collapsed ? ' is-sidebar-collapsed' : ''}${isWindows ? ' is-windows' : ''}`} data-tauri-drag-region="deep">
-            {collapsed && (
+          <header className={`tb-session-header${folded ? ' is-sidebar-collapsed' : ''}${isWindows ? ' is-windows' : ''}`} data-tauri-drag-region="deep">
+            {folded && (
               <>
                 {!isWindows && <div className="tb-traffic-lights" aria-hidden="true" />}
                 <button
@@ -1865,7 +1903,7 @@ export default function App({ seedDevices } = {}) {
                   aria-label="展开侧栏"
                   onPointerEnter={handleExpandHover}
                   onPointerLeave={handleExpandHover}
-                  onClick={() => setCollapsed(false)}
+                  onClick={() => chooseCollapsed(false)}
                 >
                   <SidebarIcon size={16} strokeWidth={1.8} />
                 </button>
@@ -1984,6 +2022,7 @@ export default function App({ seedDevices } = {}) {
         open={settingsOpen}
         settings={settings}
         onUpdateSettings={(k, v) => setSettings((prev) => ({ ...prev, [k]: v }))}
+        onSaveFailed={reportSaveFailure}
         onClose={() => setSettingsOpen(false)}
       />
 

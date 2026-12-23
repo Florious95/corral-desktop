@@ -11,6 +11,7 @@ const useIsomorphicLayoutEffect =
  * 计算标签页对应的实时运行状态（支持多分屏与单会话秒级联动）
  */
 function getTabStatus(tab, leaves, agentsByUid, agent) {
+  if (isBlankTab(tab)) return 'idle';
   const status = agent?.state || agent?.status || 'unknown';
   const uids = leaves.length > 0 ? leaves : (tab.activeUid ? [tab.activeUid] : (tab.uid ? [tab.uid] : []));
   if (uids.length > 0) {
@@ -34,8 +35,8 @@ function getTabStatus(tab, leaves, agentsByUid, agent) {
  *
  * 状态规格（顾问报告 §0 & §4.1.1）：
  * - working: 绿灯高质感静态发光（消除持续 GPU 重绘合成，UI-SPEC 2026-09-24 裁定）
- * - idle: 绿灯静止
- * - unknown / 离线: 灰空心圆圈
+ * - idle: 灰空心圆圈
+ * - unknown / 离线: 虚线空心圆圈
  */
 function StatusLamp({ status = 'unknown' }) {
   const norm = status === 'working' ? 'working' : (status === 'idle' ? 'idle' : 'unknown');
@@ -122,7 +123,6 @@ export default function TabBar({
     const pinned = [];
     const regular = [];
     for (const t of tabs) {
-      if (t.isImplicitBlank && isBlankTab(t)) continue;
       if (t.pinned) pinned.push(t);
       else regular.push(t);
     }
@@ -252,7 +252,7 @@ export default function TabBar({
               ? tab.activeUid
               : (leaves[0] || tab.activeUid || tab.uid);
             const agent = effectiveActiveUid ? agentsByUid.get(effectiveActiveUid) : agentsByUid.get(tab.uid);
-            const activeTitle = agent ? agent.title : (effectiveActiveUid || tab.uid);
+            const activeTitle = isBlankTab(tab) ? 'Terminal' : agent ? agent.title : (effectiveActiveUid || tab.uid);
             const title = tab.name || (leaves.length > 1 ? `${activeTitle} (${leaves.length})` : activeTitle);
             const subtitle = agent ? `${title} (${agent.deviceName})` : title;
             const isVisible = visibleUids.includes(tabKey) || (tab.activeUid && visibleUids.includes(tab.activeUid));
@@ -316,7 +316,7 @@ export default function TabBar({
           if (tab.name) {
             title = tab.name;
           } else if (isBlank) {
-            title = '新工作台';
+            title = 'Terminal';
           } else if (tab.activeUid || agent) {
             title = leaves.length > 1 ? `${activeTitle} (${leaves.length})` : activeTitle;
           } else if (tab.uid && !tab.uid.startsWith('tab-')) {
@@ -329,7 +329,7 @@ export default function TabBar({
           const isVisible = visibleUids.includes(tabKey) || (tab.activeUid && visibleUids.includes(tab.activeUid));
           const isDragging = tabKey === draggingUid || tab.uid === draggingUid;
           const status = agent?.state || agent?.status || 'unknown';
-          const finalStatus = isBlank ? 'unknown' : getTabStatus(tab, leaves, agentsByUid, agent);
+          const finalStatus = getTabStatus(tab, leaves, agentsByUid, agent);
 
           return (
             <div

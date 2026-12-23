@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   DEFAULT_FONT_FAMILY,
   DEFAULT_FONT_SIZE,
@@ -7,15 +7,31 @@ import {
   DEFAULT_THEME_MODE,
   clampFontSize,
   saveSetting,
+  saveFailureReason,
 } from '../../core/settings.js';
+import { fontName, splitFontStack, terminalFontFamily } from '../../term/terminalFont.js';
+import { isFontInstalled as checkFont, resolveActualFont } from '../../lib/fontAvailability.js';
 import { SunIcon, MoonIcon, MonitorIcon } from '../../lib/icons.jsx';
 import './chrome.css';
 
 const COMMON_FONTS = TERMINAL_FONT_FAMILIES;
 const primaryFont = (font) => font.split(',')[0].trim().replace(/["']/g, '').toLowerCase();
 
+const SAVED_MS = 2000;
+
+/** 实际画字的是哪一款；无法量字时不下结论。 */
+function actualFontNote(stack, isFontInstalled) {
+  const [first] = splitFontStack(stack).text.map(fontName);
+  if (isFontInstalled(first || 'Consolas') === null) return '';
+  const actual = resolveActualFont(stack, isFontInstalled);
+  const using = `正在使用 ${actual ?? '系统等宽字体'}`;
+  return !first || actual === first ? using : `${first} 未安装，${using}`;
+}
+
 /** 设置即时生效；数字输入保留未完成的中间态，失焦 / Enter 才夹逼。 */
-export default function SettingsDialog({ open, settings, onUpdateSettings, onClose }) {
+export default function SettingsDialog({
+  open, settings, onUpdateSettings, onSaveFailed, onClose, isFontInstalled = checkFont,
+}) {
   const dialogRef = useRef(null);
   const [fontFamily, setFontFamily] = useState(settings?.['terminal.fontFamily'] || DEFAULT_FONT_FAMILY);
   const [fontSize, setFontSize] = useState(settings?.['terminal.fontSize'] || DEFAULT_FONT_SIZE);
@@ -23,15 +39,33 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
   const [directoryTracking, setDirectoryTracking] = useState(settings?.directoryTracking ?? DEFAULT_DIRECTORY_TRACKING);
   const [themeMode, setThemeMode] = useState(settings?.themeMode || DEFAULT_THEME_MODE);
 
-  useEffect(() => {
-    if (!open) return;
-    setFontFamily(settings?.['terminal.fontFamily'] || DEFAULT_FONT_FAMILY);
-    const size = settings?.['terminal.fontSize'] || DEFAULT_FONT_SIZE;
+  const [saved, setSaved] = useState({ status: 'idle', reason: '' });
+  const [scrolled, setScrolled] = useState(false);
+  const savedTimer = useRef(null);
+  const storedRef = useRef(null); // 最近一次存上的值
+
+  const showStored = () => {
+    const stored = storedRef.current;
+    setFontFamily(stored['terminal.fontFamily'] || DEFAULT_FONT_FAMILY);
+    const size = stored['terminal.fontSize'] || DEFAULT_FONT_SIZE;
     setFontSize(size);
     setFontSizeInput(String(size));
-    setDirectoryTracking(settings?.directoryTracking ?? DEFAULT_DIRECTORY_TRACKING);
-    setThemeMode(settings?.themeMode || DEFAULT_THEME_MODE);
+    setDirectoryTracking(stored.directoryTracking ?? DEFAULT_DIRECTORY_TRACKING);
+    setThemeMode(stored.themeMode || DEFAULT_THEME_MODE);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    storedRef.current = { ...settings };
+    showStored();
   }, [open, settings]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    setSaved({ status: 'idle', reason: '' });
+    setScrolled(false);
+    return () => clearTimeout(savedTimer.current);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -42,26 +76,48 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
     };
   }, [open]);
 
+  const missing = useMemo(
+    () => (open ? COMMON_FONTS.map((font) => isFontInstalled(fontName(font.split(',')[0])) === false) : []),
+    [open, isFontInstalled],
+  );
+  const fontNote = useMemo(
+    () => (open ? actualFontNote(fontFamily || DEFAULT_FONT_FAMILY, isFontInstalled) : ''),
+    [open, fontFamily, isFontInstalled],
+  );
+
   if (!open) return null;
+
+  const store = (key, value) => {
+    clearTimeout(savedTimer.current);
+    try {
+      storedRef.current[key] = saveSetting(key, value);
+    } catch (error) {
+      const reason = saveFailureReason(error);
+      showStored();
+      setSaved({ status: 'failed', reason });
+      onSaveFailed?.(reason);
+      return;
+    }
+    setSaved({ status: 'saved', reason: '' });
+    savedTimer.current = setTimeout(() => setSaved({ status: 'idle', reason: '' }), SAVED_MS);
+    onUpdateSettings?.(key, value);
+  };
 
   const handleFontFamilyChange = (value) => {
     setFontFamily(value);
-    saveSetting('terminal.fontFamily', value);
-    onUpdateSettings?.('terminal.fontFamily', value);
+    store('terminal.fontFamily', value);
   };
 
   const handleThemeModeChange = (mode) => {
     setThemeMode(mode);
-    saveSetting('themeMode', mode);
-    onUpdateSettings?.('themeMode', mode);
+    store('themeMode', mode);
   };
 
   const commitFontSize = (value = fontSizeInput) => {
     const size = clampFontSize(value);
     setFontSize(size);
     setFontSizeInput(String(size));
-    saveSetting('terminal.fontSize', size);
-    onUpdateSettings?.('terminal.fontSize', size);
+    if (size !== storedRef.current['terminal.fontSize']) store('terminal.fontSize', size); // 失焦不算改动
   };
 
   const handleFontSizeChange = (value) => {
@@ -70,8 +126,7 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
     // “1”或空值仍可继续输入，不能提前变成 10 / 默认值。
     if (!Number.isNaN(size) && size >= 10 && size <= 24) {
       setFontSize(size);
-      saveSetting('terminal.fontSize', size);
-      onUpdateSettings?.('terminal.fontSize', size);
+      store('terminal.fontSize', size);
     }
   };
 
@@ -108,7 +163,7 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
           tabIndex={-1}
           onKeyDown={handleDialogKeyDown}
         >
-          <header className="settings-header">
+          <header className={`settings-header${scrolled ? ' is-scrolled' : ''}`}>
             <div>
               <h2 id="settings-title">设置</h2>
               <p id="settings-description">微调终端外观，让工作区更顺手。</p>
@@ -120,7 +175,7 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
             </button>
           </header>
 
-          <div className="settings-body">
+          <div className="settings-body" onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}>
             <section className="settings-section" aria-labelledby="settings-theme-title">
               <h3 className="settings-section-title" id="settings-theme-title">界面外观</h3>
               <div className="settings-card settings-theme-card">
@@ -168,19 +223,20 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
               <div className="settings-card">
                 <div className="settings-field-heading">
                   <span id="settings-font-label" className="settings-label">字体</span>
-                  <span className="settings-hint">使用本机已安装的字体</span>
+                  <span className="settings-hint settings-font-note" title={fontNote || undefined}>{fontNote}</span>
                 </div>
                 <div className="settings-font-presets" role="group" aria-labelledby="settings-font-label">
-                  {COMMON_FONTS.map((font) => (
+                  {COMMON_FONTS.map((font, i) => (
                     <button
                       key={font}
                       type="button"
-                      className="chr-btn-reset settings-preset-btn"
-                      style={{ fontFamily: font }}
+                      className={`chr-btn-reset settings-preset-btn${missing[i] ? ' is-missing' : ''}`}
+                      style={missing[i] ? undefined : { fontFamily: font }}
                       aria-pressed={primaryFont(fontFamily || DEFAULT_FONT_FAMILY) === primaryFont(font)}
                       onClick={() => handleFontFamilyChange(font)}
                     >
                       {font.split(',')[0]}
+                      {missing[i] && <span className="settings-preset-missing"> 未安装</span>}
                     </button>
                   ))}
                 </div>
@@ -247,7 +303,7 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
 
                 <div className="settings-preview" role="region" aria-label="终端字体预览">
                   <div className="settings-preview-heading"><span>即时预览</span><span>{fontSize} px</span></div>
-                  <div className="settings-preview-sample" style={{ fontFamily: fontFamily || DEFAULT_FONT_FAMILY, fontSize }}>
+                  <div className="settings-preview-sample" style={{ fontFamily: terminalFontFamily(fontFamily || DEFAULT_FONT_FAMILY), fontSize }}>
                     <span><span className="settings-preview-prompt" aria-hidden="true">❯ </span>Aa Bb 012345 · 清晰可见</span>
                   </div>
                 </div>
@@ -259,7 +315,7 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
               <div className="settings-card settings-tracking-card">
                 <div className="settings-tracking-copy">
                   <label className="settings-label" htmlFor="setting-dir-tracking">目录跟踪</label>
-                  <p id="settings-tracking-description" className="settings-hint">切换 Agent 时，自动定位并展开左侧目录。</p>
+                  <p id="settings-tracking-description" className="settings-hint">侧栏始终跟随当前会话；打开后，还采用终端报告的当前目录。</p>
                 </div>
                 <button
                   type="button"
@@ -273,8 +329,7 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
                   onClick={() => {
                     const checked = !directoryTracking;
                     setDirectoryTracking(checked);
-                    saveSetting('directoryTracking', checked);
-                    onUpdateSettings?.('directoryTracking', checked);
+                    store('directoryTracking', checked);
                   }}
                 >
                   <span className="settings-switch-knob" />
@@ -284,11 +339,16 @@ export default function SettingsDialog({ open, settings, onUpdateSettings, onClo
           </div>
 
           <footer className="settings-footer">
-            <span className="settings-save-note">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="m3.5 8 3 3 6-6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              修改即时保存
+            <span className={`settings-save-note is-${saved.status}`} role="status" aria-atomic="true">
+              {saved.status !== 'idle' && (
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={saved.status === 'saved' ? 'm3.5 8 3 3 6-6' : 'M8 2.5 14.5 13.5h-13zM8 6.8v3M8 11.6v.1'} />
+                </svg>
+              )}
+              <span className="settings-save-state">
+                {{ idle: '修改即时保存', saved: '已保存', failed: '未能保存' }[saved.status]}
+              </span>
+              {saved.reason && <span className="settings-save-reason">{saved.reason}</span>}
             </span>
             <button type="button" className="chr-btn-reset chr-btn chr-btn-primary settings-done" onClick={onClose}>完成</button>
           </footer>

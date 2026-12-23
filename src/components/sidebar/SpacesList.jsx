@@ -158,7 +158,7 @@ export default function SpacesList({
         onContextMenu={(e) => e.preventDefault()}
       />
       <SpaceRow
-        icon={<StarIcon size={15} fill="var(--amber)" />}
+        icon={<StarIcon size={15} fill="var(--amber-deep)" />}
         name="收藏"
         count={favCount}
         workingCount={favWorkingCount}

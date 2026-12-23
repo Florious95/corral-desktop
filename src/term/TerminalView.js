@@ -21,7 +21,8 @@ import { attachWebglRenderer, webglSurfaceOk } from './webglRenderer.js';
 import { resolveTerminalTheme, detectDarkMode, terminalMinimumContrastRatio, DARK_TERMINAL_THEME, LIGHT_TERMINAL_THEME } from './theme.js';
 import { isCtrlV, isCtrlShiftV, isCtrlC, isCtrlShiftC, isCmdV } from './clipboard.js';
 import { nativeCapabilities } from '../core/nativeCapabilities.js';
-import { getFontMetrics, terminalLineHeight } from './fontMetrics.js';
+import { displayDensity, getFontMetrics, terminalLineHeight, terminalRowPixels, terminalTextLineHeight, wholeCells } from './fontMetrics.js';
+import { terminalFontFamily } from './terminalFont.js';
 import { geomTrace, isGeomTraceEnabled } from './geomTrace.js';
 
 /** 滚轮触顶到再次触发拉历史之间的最小间隔（ms），避免一次手势打出几十个请求。 */
@@ -336,18 +337,16 @@ function withImplicitCr(bytes) {
   return normalized;
 }
 
-// Keep the chosen text font; strip any generic monospace suffix so symbol & Nerd Fonts can cascade before generic monospace (Issue #277).
-const terminalFontFamily = (family) => {
-  const cleanFamily = (family || '').replace(/(?:,\s*)?\bmonospace\b\s*$/i, '').trim();
-  const symbolChain = nativeCapabilities.platform === 'windows'
-    ? '"Segoe UI Symbol", "Segoe UI Emoji", "Apple Symbols"'
-    : '"Apple Symbols", "Apple Color Emoji", "Segoe UI Symbol"';
-  return `${cleanFamily ? `${cleanFamily}, ` : ''}"Corral Symbols", "Symbols Nerd Font Mono", "Symbols Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrainsMono Nerd Font", "JetBrainsMono NF", ${symbolChain}, monospace`;
-};
-
 // 预加载 Corral Symbols 字体，尽早使 U+1F5AB 🖫 处于 loaded 状态（Issue #277）
 if (typeof document !== 'undefined' && document.fonts?.load) {
   document.fonts.load("16px 'Corral Symbols'", '🖫').catch(() => {});
+  if (nativeCapabilities.platform === 'windows') {
+    // 首个网格要按真正画出来的字体量字宽。
+    for (const weight of [400, 700]) {
+      document.fonts.load(`${weight} 16px 'Corral Cells'`, '中│').catch(() => {});
+      document.fonts.load(`${weight} 16px 'Corral Mono'`, 'x').catch(() => {});
+    }
+  }
 }
 
 export class TerminalView {
@@ -395,7 +394,7 @@ export class TerminalView {
 
     this.fontSize = fontSize;
     this.fontFamily = fontFamily;
-    // Native terminal cells have no extra leading between rows.
+    // xterm's own factor; the DOM renderer's row height is set by _useFixedRows.
     this.lineHeight = terminalLineHeight(nativeCapabilities.platform);
     this.hideCursor = hideCursor === true;
     this._customTheme = Boolean(opts.theme);
@@ -517,6 +516,7 @@ export class TerminalView {
   /** 挂载进容器并做一次 fit。 */
   open() {
     this.term.open(this.container);
+    this._useFixedRows();
     if (this._renderSleeping) {
       const renderService = this.term._core?._renderService;
       if (renderService) renderService._isPaused = true;
@@ -639,6 +639,11 @@ export class TerminalView {
           } else if (typeof this._webglAddon?.clearTextureAtlas === 'function') {
             this._webglAddon.clearTextureAtlas();
           }
+          // A cell or glyph measured before its local font was ready has the fallback's width.
+          if (this._remeasure) {
+            this._remeasure();
+            this.fit({ immediate: true });
+          }
           this.term.refresh?.(0, this.term.rows - 1);
         } catch {}
       };
@@ -647,6 +652,46 @@ export class TerminalView {
       document.fonts.addEventListener?.('loadingdone', handleFontsLoaded);
       this._fontLoadingListener = handleFontsLoaded;
     }
+  }
+
+  /**
+   * DOM 渲染器的行高改为统一行高：整数个物理像素，只随字号与显示密度变。
+   * xterm 自己取“字体自带高度 × 倍率”，倍率又不得小于 1，压不到比字体自带高度更矮；它的所有
+   * 尺寸变化（字体、字号、缩放、行列）都经过 _updateDimensions，在它之后改写即可。WebGL 不走这里。
+   */
+  _useFixedRows() {
+    const core = this.term._core;
+    const renderer = core?._renderService?._renderer?.value;
+    if (!renderer?._rowElements || typeof renderer._updateDimensions !== 'function') return;
+    const update = renderer._updateDimensions;
+    renderer._updateDimensions = () => {
+      update.call(renderer);
+      const density = displayDensity();
+      const row = terminalRowPixels(this.fontSize, density);
+      const { css, device } = renderer.dimensions;
+      device.cell.height = row;
+      device.canvas.height = row * this.term.rows;
+      css.cell.height = row / density;
+      css.canvas.height = device.canvas.height / density;
+      for (const el of renderer._rowElements) {
+        el.style.height = `${css.cell.height}px`;
+        el.style.lineHeight = `${css.cell.height}px`;
+        // 字母下伸与框线可越出一个物理像素，不被本行裁掉。
+        el.style.overflow = 'clip';
+        el.style.overflowClipMargin = `${1 / density}px`;
+      }
+      renderer._screenElement.style.height = `${css.canvas.height}px`;
+      const line = terminalTextLineHeight({ fontFamily: this.term.options.fontFamily, fontSize: this.fontSize, density });
+      renderer._rowContainer.style.setProperty('--terminal-text-line', line ? `${line}px` : 'inherit');
+    };
+    this._remeasure = () => {
+      core._charSizeService?.measure?.();
+      renderer.handleCharSizeChanged(); // also drops the glyph widths xterm cached
+    };
+    renderer.handleCharSizeChanged();
+    core._renderService._fireOnCanvasResize?.();
+    // Registered after xterm's own handler, so the new density's cells are already in place.
+    this._dprDisposable = core._coreBrowserService?.onDprChange?.(() => this.fit({ immediate: true, force: true }));
   }
 
   /**
@@ -662,8 +707,8 @@ export class TerminalView {
     const h = el.clientHeight;
     if (w === 0 || h === 0) return false;
     const cell = this._cell();
-    const derivedCols = Math.max(2, Math.floor(w / cell.w));
-    const derivedRows = Math.max(2, Math.floor(h / cell.h));
+    const derivedCols = wholeCells(w, cell.w);
+    const derivedRows = wholeCells(h, cell.h);
     return Boolean(this.lastFit
       && Math.abs(this.lastFit.container_width_px - w) <= 1
       && Math.abs(this.lastFit.container_height_px - h) <= 1
@@ -703,8 +748,8 @@ export class TerminalView {
     const h = el.clientHeight;
     if (w === 0 || h === 0) return;
     const cell = this._cell();
-    const derivedCols = Math.max(2, Math.floor(w / cell.w));
-    const derivedRows = Math.max(2, Math.floor(h / cell.h));
+    const derivedCols = wholeCells(w, cell.w);
+    const derivedRows = wholeCells(h, cell.h);
     if (!force && this.isFitCurrent()) return;
     this.lastFit = {
       container_width_px: w,
@@ -1383,7 +1428,7 @@ export class TerminalView {
     if (fontSize !== undefined && fontSize !== null) {
       const clamped = Math.min(24, Math.max(10, Number(fontSize) || 13));
       if (this.fontSize !== clamped || this.term.options.fontSize !== clamped) {
-        this.fontSize = clamped;
+        this.fontSize = clamped; // read by _useFixedRows while the option change is applied
         this.term.options.fontSize = clamped;
         changed = true;
       }
@@ -1491,6 +1536,7 @@ export class TerminalView {
     if (this._cursorMoveDisposable) this._cursorMoveDisposable.dispose();
     if (this._renderDisposable) this._renderDisposable.dispose();
     this._traceRenderDisposable?.dispose();
+    this._dprDisposable?.dispose();
     if (this._pasteListener && this.term.textarea?.removeEventListener) {
       this.term.textarea.removeEventListener('paste', this._pasteListener, true);
       this._pasteListener = null;
@@ -1616,7 +1662,6 @@ export class TerminalView {
     const metrics = getFontMetrics({
       fontFamily: this.term.options?.fontFamily || this.fontFamily,
       fontSize: this.fontSize,
-      lineHeight: this.lineHeight,
     });
     return { w: metrics.cellWidth, h: metrics.cellHeight };
   }
