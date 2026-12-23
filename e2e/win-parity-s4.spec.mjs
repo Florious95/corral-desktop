@@ -8,7 +8,7 @@
  *     --rootfs <ubuntu-24.04 root file system.tar.gz> \
  *     [--runtime <src-tauri/resources>] \
  *     [--previous <resources of 0.1.18> --previous-version 0.1.18+wsl-eb28663d-v2] \
- *     [--only service,plain,view,compose,controls,manage,usage,upgrade] \
+ *     [--only service,plain,view,fresh,compose,controls,manage,usage,upgrade] \
  *     [--debug-port 34043] [--host-port 34045]
  *
  * Run it in a signed-in desktop session. Requirements for the app folder are in
@@ -118,7 +118,8 @@ const PROBES = String.raw`(() => {
   const name = (el) => (el.getAttribute('aria-label') || (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' ').trim() || el.textContent.trim() || el.title || hint(el)).trim();
   const CONTROLS = 'button,a,input,textarea,select,summary,[role=button],[role=tab],[role=menuitem],[role=menuitemradio],[role=option],[role=radio],[role=switch],[role=textbox],[contenteditable=true],.cm-item';
   const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; };
-  const top = () => all('[role=dialog]').at(-1) ?? document;
+  const dialog = () => all('[role=dialog],[role=alertdialog]').at(-1);
+  const top = () => dialog() ?? document;
   const controls = (text, part, root = document) => all(CONTROLS, root).filter((el) => (part ? name(el).includes(text) : name(el) === text || el.textContent.trim() === text || el.title === text));
   const log = () => all('[role=log]').at(-1) ?? null;
   const scroller = () => { const l = log(); if (!l) return null; for (let el = l; el && !el.matches('.pane-host'); el = el.parentElement) if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el; return all('*', l).find((el) => el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) ?? l; };
@@ -129,12 +130,12 @@ const PROBES = String.raw`(() => {
     names: (inDialog) => all(CONTROLS, inDialog ? top() : document).map(name),
     reads: (text) => document.body.innerText.includes(text),
     exact: (text) => all('*').some((el) => el.textContent.trim() === text),
-    dialog: () => all('[role=dialog]').at(-1)?.innerText ?? null,
+    dialog: () => dialog()?.innerText ?? null,
     screen: (uid) => { const pane = all('.pane-host').find((el) => el.dataset.paneUid === uid); return pane && all('.xterm', pane).length ? [...pane.querySelectorAll('.xterm-rows > div')].map((d) => d.textContent.replace(/\u00a0/g, ' ').trimEnd()).join('\n') : null; },
     log: () => log()?.innerText ?? null,
     draft: () => { const el = composer(); return el ? { text: el.value ?? el.innerText.replace(/\n$/, ''), focused: el === document.activeElement, caret: el.selectionStart ?? null, ...box(el) } : null; },
     scroll: () => { const el = scroller(); return el ? { top: el.scrollTop, room: el.scrollHeight - el.clientHeight, ...box(el) } : null; },
-    line: (text) => { const el = log() && smallest(text, log())[0]; return el ? box(el) : null; },
+    line: (text) => { const el = log() && smallest(text, log()).find((e) => e.textContent.trim() === text); return el ? box(el) : null; },
     lines: (pattern) => (log()?.innerText ?? '').match(new RegExp(pattern, 'g')) ?? [],
     links: () => (log() ? all('a,[role=link]', log()).map((el) => ({ text: el.textContent.trim(), href: el.getAttribute('href') })) : []),
     file: () => { const el = document.querySelector('input[type=file]'); return el ? { many: el.multiple } : null; },
@@ -144,10 +145,20 @@ const PROBES = String.raw`(() => {
 })()`;
 const ask = (app, name, ...args) => app.eval('window.__s4.' + name + '(' + args.map((a) => JSON.stringify(a)).join(',') + ')');
 
-/** Read what the app writes to its hosts, from the browser's own network log. */
+/** Read what the app and its hosts say to each other, from the browser's own network log. */
 async function prepare(app) {
   app.sent ??= [];
   app.cdp.listeners.set('Network.webSocketFrameSent', ({ response }) => { if (response.opcode === 1) try { app.sent.push({ at: Date.now(), ...JSON.parse(response.payloadData) }); } catch { /* not ours */ } });
+  app.got = [];
+  const bytes = app.cdp.listeners.get('Network.webSocketFrameReceived');
+  app.cdp.listeners.set('Network.webSocketFrameReceived', (frame) => {
+    bytes?.(frame);
+    if (frame.response.opcode !== 1) return;
+    try {
+      const { type, payload: p } = JSON.parse(frame.response.payloadData);
+      if (type === 'error' || (type.startsWith('conversation_') && p.event?.type !== 'message_update')) app.got.push({ at: Date.now(), type, ref: p.ref, mode: p.mode, code: p.code, reason: p.reason, event: p.event?.type, command: p.event?.command, success: p.event?.success, error: p.event?.error, busy: p.event?.data?.busy });
+    } catch { /* not ours */ }
+  });
   await app.eval(PROBES);
   await app.system();
 }
@@ -172,19 +183,51 @@ async function showTerminal(app, uid) {
   if (!(await app.paneUids()).includes(uid)) await app.openTab(uid);
   await until(async () => (await ask(app, 'screen', uid))?.trim(), 'the terminal of ' + uid, 15000);
 }
+/** The host answered the last subscription of this session. The menu item is there earlier, but then only says "not ready yet". */
+async function answered(app, uid) {
+  const ref = uid.slice('lab::'.length);
+  await until(() => { const asking = app.sent.findLast((f) => f.type === 'conversation_subscribe' && f.payload.ref === ref); return asking && app.got.some((f) => f.type === 'conversation_ready' && f.ref === ref && f.at >= asking.at); }, 'the host to answer', 15000).catch(() => {});
+  await sleep(300);
+}
 /** The only way in: right-click the terminal and pick the menu item. */
-async function enterGui(app, uid) {
+async function askForGui(app, uid) {
   await showTerminal(app, uid);
+  await answered(app, uid);
   await app.rightClick({ pane: uid });
   await app.choose(TO_GUI);
-  await idle(app, 45000);
+}
+async function enterGui(app, uid) {
+  const [sent, got, since] = [app.sent.length, app.got.length, Date.now()];
+  try { await askForGui(app, uid); await idle(app, 45000); } catch (error) {
+    const seen = { notices: (await app.toasts()).filter((t) => t.at >= since).map((t) => t.text), dialog: await ask(app, 'dialog'), sent: app.sent.slice(sent).filter((f) => f.type.startsWith('conversation_')).map((f) => f.payload.command ?? f.type), got: app.got.slice(got).slice(-20) };
+    throw Object.assign(new Error(error.message + ': ' + JSON.stringify(seen)), { measured: seen });
+  }
+}
+/** A new Pi through the menu of a folder in the sidebar. */
+async function makePi(app, folder, name) {
+  const space = await until(async () => (await app.spaces()).find((s) => s.name === folder), 'the folder ' + folder);
+  await app.rightClick({ space: space.key }); await app.choose('新建 Agent');
+  await until(() => app.call('has', '#new-agent-name'), 'the new agent dialog');
+  await app.click({ css: '#new-agent-name' }); await app.insert(name);
+  await app.click({ css: '.nad-tile', text: 'Pi Coding Agent' });
+  await app.click({ css: '.chr-dialog button', text: '创建' });
+  const made = await until(async () => { const l = await direct(async (c) => { await c.send('list', { req_id: 1 }); return ((await c.next('listing')).workspaces ?? []).flatMap((w) => w.sessions); }); return l.find((s) => s.name === name && s.conversation && s.activity !== 'working'); }, 'the new session to be able to converse', 30000);
+  return 'lab::' + made.ref;
 }
 async function write(app, text) {
   const d = await until(() => ask(app, 'draft'), 'the message box');
   await app.press({ x: d.x + d.w / 2, y: d.y + Math.min(12, d.h / 2) });
   await app.insert(text);
 }
-async function clear(app) { await write(app, ''); await app.key('a', { ctrl: true, code: 'KeyA', vk: 65 }); await app.key('Backspace', { vk: 8 }); }
+async function selectAll(app) {
+  const base = { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2 };
+  await app.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base, commands: ['selectAll'] });
+  await app.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+}
+async function clear(app) {
+  await write(app, ''); await selectAll(app); await app.key('Backspace', { vk: 8 });
+  await until(async () => (await ask(app, 'draft'))?.text === '', 'the message box to be empty');
+}
 async function say(app, text) { await write(app, text); await app.enter(); }
 /** Say it and wait for the whole answer. */
 async function talk(app, text) { await say(app, text); await until(async () => (await ask(app, 'log'))?.includes('Answer to: ' + text), 'the answer to ' + text, 20000); await idle(app); }
@@ -319,9 +362,9 @@ const cases = {
       const middle = { x: s.x + s.w / 2, y: s.y + s.h / 2 };
       for (let n = 0; n < 40 && (await ask(app, 'scroll')).top > 0; n += 1) { await app.wheel(middle, -600); await sleep(60); }
       await find(app, '回到最新');
-      const first = (await ask(app, 'lines', 'Old question \\d+'))[0], before = await ask(app, 'line', first), mark = gate.mark();
+      const first = (await ask(app, 'lines', '(?<!: )Old question \\d+'))[0], before = await ask(app, 'line', first), mark = gate.mark();
       await press(app, '载入更早的消息');
-      await until(async () => (await ask(app, 'lines', 'Old question \\d+'))[0] !== first, 'earlier messages', 15000); await sleep(400);
+      await until(async () => (await ask(app, 'lines', '(?<!: )Old question \\d+'))[0] !== first, 'earlier messages', 15000); await sleep(400);
       await shot('view-older');
       const after = await ask(app, 'line', first), order = (await ask(app, 'lines', '(?<!: )Old question \\d+')).map((l) => Number(l.split(' ')[2]));
       const got = { line: first, moved: Math.round((after.y - before.y) * 10) / 10, pages: gate.asked(mark, '/conversation/history').length, from: order[0], ordered: order.every((n, i) => i === 0 || n >= order[i - 1]) };
@@ -359,13 +402,7 @@ const cases = {
       return expect(same(sent, [{ type: 'switch_mode', mode: 'tui', force: false }]) && seen.length === 1 && files === held && !(await ask(app, 'header')), 'not the same session', { sent, seen: seen.length, files, held });
     }));
     await step('a Pi session made in the app can be opened as a conversation too', async () => {
-      await app.rightClick({ row: uid }); await app.choose('新建 Agent');
-      await until(() => app.call('has', '#new-agent-name'), 'the new agent dialog');
-      await app.click({ css: '#new-agent-name' }); await app.insert('made-here');
-      await app.click({ css: '.nad-tile', text: 'Pi Coding Agent' });
-      await app.click({ css: '.chr-dialog button', text: '创建' });
-      const made = await until(async () => { const l = await direct(async (c) => { await c.send('list', { req_id: 1 }); return (await c.next('listing')).workspaces.flatMap((w) => w.sessions); }); return l.find((s) => s.name === 'made-here' && s.conversation); }, 'the new session to be able to converse', 30000);
-      const mine = 'lab::' + made.ref;
+      const mine = await makePi(app, 'view', 'made-here');
       await showTerminal(app, mine); await app.click({ pane: mine }); await app.type('hello from here'); await app.enter();
       await until(async () => (await ask(app, 'screen', mine)).includes('Answer to: hello from here'), 'the answer in the terminal', 20000); await sleep(3000);
       await enterGui(app, mine);
@@ -373,6 +410,31 @@ const cases = {
       return expect((await ask(app, 'log')).includes('Answer to: hello from here'), 'its message is missing', { log: await ask(app, 'log') });
     });
     receipt.unverified.push('view: links were not pressed; a header 320 wide, changing the theme and what a screen reader says were not checked here');
+  } },
+
+  fresh: { async run({ app, step, shot }) {
+    let mine;
+    const question = async () => { await askForGui(app, mine); return until(async () => { const d = await ask(app, 'dialog'); return d?.includes('Pi 正在运行任务') ? d : null; }, 'the question', 20000); };
+    await must(step('a Pi made in the app opens as a terminal', async () => { mine = await makePi(app, 'fresh', 'never-used'); await showTerminal(app, mine); await sleep(3000); }));
+    await must(step('never used, it asks first with the reason of the host; "取消" sends nothing more and stays in the terminal', async () => {
+      const mark = app.sent.length, words = await question(); await shot('fresh-consent');
+      await press(app, '取消', { dialog: true }); await sleep(1000);
+      const got = { words, sent: commands(app, mark, 'switch_mode').map((c) => c.force), terminal: !!(await ask(app, 'screen', mine)), header: await ask(app, 'header') };
+      return expect(words.includes('主机说明：') && same(got.sent, [false]) && got.terminal && !got.header, 'switched, or not asked', got);
+    }));
+    await must(step('agreeing sends one forced request and opens an empty conversation', async () => {
+      const mark = app.sent.length; await question();
+      await press(app, '停止任务并切换', { dialog: true }); await idle(app, 45000); await shot('fresh-gui');
+      const got = { sent: commands(app, mark, 'switch_mode').map((c) => c.force), empty: await ask(app, 'reads', '还没有消息') };
+      return expect(same(got.sent, [false, true]) && got.empty, 'not one forced request', got);
+    }));
+    await step('an answer grows on screen while Pi writes it, and stop ends it', async () => {
+      await say(app, '[slow] stream'); await until(async () => (await ask(app, 'log'))?.includes('slow line 1'), 'the first line', 15000);
+      const sizes = []; for (let n = 0; n < 6; n += 1) { sizes.push((await ask(app, 'lines', 'slow line \\d+')).length); await sleep(500); }
+      const end = await ask(app, 'scroll'); await press(app, '停止生成');
+      await until(async () => (await asked('[slow] stream'))[0]?.stopped, 'the model to be cut off'); await idle(app);
+      return expect(new Set(sizes).size >= 4 && end.room - end.top < 40, 'not growing, or not followed', { sizes, end });
+    });
   } },
 
   compose: { async run({ app, step, shot, uid }) {
@@ -436,18 +498,26 @@ const cases = {
       await write(app, 'offline words');
       gate.cut(); await sleep(1500);
       const mark = app.sent.length;
-      await app.enter(); await sleep(800);
-      await shot('compose-offline');
-      const away = { draft: (await ask(app, 'draft')).text, file: await ask(app, 'reads', 'parity-note.txt') };
-      gate.restore(); await idle(app, 45000); await sleep(1500);
-      const got = { away, back: (await ask(app, 'draft')).text, file: await ask(app, 'reads', 'parity-note.txt'), sent: prompts(mark).length, seen: (await asked('offline words')).length };
+      let away;
+      try {
+        await app.enter(); await sleep(800);
+        await shot('compose-offline');
+        away = { draft: (await ask(app, 'draft'))?.text, file: await ask(app, 'reads', 'parity-note.txt') };
+      } finally { gate.restore(); }
+      await idle(app, 45000); await sleep(1500);
+      const got = { away, back: (await ask(app, 'draft'))?.text, file: await ask(app, 'reads', 'parity-note.txt'), sent: prompts(mark).length, seen: (await asked('offline words')).length };
       return expect(away.draft === 'offline words' && away.file && got.back === 'offline words' && got.file && got.sent === 0 && got.seen === 0, 'lost or repeated', got);
     });
     await step('cut off before the answer: the message is marked unconfirmed and never repeated', async () => {
+      await idle(app, 45000);
+      if ((await ask(app, 'draft')).text !== 'offline words') { await clear(app); await write(app, 'offline words'); }
       const mark = app.sent.length;
-      gate.hold(); await app.enter();
-      await until(async () => (await asked('offline words')).length > 0, 'the model to be asked', 15000);
-      gate.cut(); await sleep(500); gate.restore();
+      gate.hold();
+      try {
+        await app.enter();
+        await until(async () => (await asked('offline words')).length > 0, 'the model to be asked', 15000);
+        gate.cut(); await sleep(500);
+      } finally { gate.release(); gate.restore(); }
       await idle(app, 45000); await sleep(2000);
       await shot('compose-unconfirmed');
       const got = { says: await ask(app, 'reads', '发送结果未确认'), draft: (await ask(app, 'draft')).text, sent: prompts(mark).length, seen: (await asked('offline words')).length };
@@ -500,12 +570,11 @@ const cases = {
       return expect(/^\/\S+/.test(filled) && got.closed && got.draft === '/' && got.sent.length === 0, 'sent, or not filled', got);
     });
     const TITLE = '快捷指令与 Prompt 模板';
-    const library = async () => { await write(app, '/'); await press(app, '管理模板…', { part: true }); await until(async () => (await ask(app, 'dialog'))?.includes(TITLE), 'the library'); };
+    const library = async () => { await clear(app); await write(app, '/'); await press(app, '管理模板…', { part: true }); await until(async () => (await ask(app, 'dialog'))?.includes(TITLE), 'the library'); };
     await step('a saved template is added to the box, sends nothing, and is still there after a restart', async () => {
       const mark = app.sent.length;
       await library(); await press(app, '新增', { dialog: true });
-      const fields = await app.eval("[...[...document.querySelectorAll('[role=dialog]')].at(-1).querySelectorAll('input:not([type=file]),textarea')].map((e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 12 }; })");
-      for (const [i, text] of ['Parity template', 'template words'].entries()) { await app.press(fields[i]); await app.key('a', { ctrl: true, code: 'KeyA', vk: 65 }); await app.insert(text); }
+      for (const [field, text] of [['名称', 'Parity template'], ['内容', 'template words']]) { await press(app, field, { dialog: true }); await selectAll(app); await app.insert(text); }
       await press(app, '保存', { dialog: true }); await reads(app, '已保存');
       await shot('controls-library');
       await press(app, '插入草稿', { dialog: true });
@@ -536,7 +605,7 @@ const cases = {
     });
     await step('the name changes in the header once the host agreed', async () => {
       const mark = app.sent.length;
-      await openAction(app, '重命名会话'); await app.key('a', { ctrl: true, code: 'KeyA', vk: 65 }); await app.insert('Parity name');
+      await openAction(app, '重命名会话'); await find(app, '会话名称'); await selectAll(app); await app.insert('Parity name');
       gate.hold(); await app.enter(); await sleep(600);
       const early = commands(app, mark, 'rename_session').length; gate.release();
       await until(async () => (await id()).sessionName === 'Parity name', 'Pi to know the name'); await reads(app, 'Parity name');
@@ -582,7 +651,7 @@ const cases = {
     const dir = join(out, 'export'), path = join(dir, 'parity.html'), scratch = () => readdirSync(tmpdir()).filter((n) => /corral|export/i.test(n)).sort(); mkdirSync(dir);
     const temporary = scratch();
     const start = async (target) => { const from = gate.mark(); await openAction(app, '导出会话'); await press(app, '选择保存位置…', { dialog: true }); return { from, ...await save(app, target) }; };
-    const close = async () => { await press(app, '关闭', { dialog: true, ms: 60000 }).catch(() => press(app, DONE, { dialog: true })); };
+    const close = async () => { const way = await until(async () => { for (const name of [DONE, '关闭']) { const c = await ask(app, 'control', name, false, true); if (c && !c.disabled) return name; } return null; }, 'the panel to let go', 60000); await press(app, way, { dialog: true }); };
     await step('cancelling the save dialog saves and downloads nothing', async () => {
       const got = await start(''); await sleep(800); await close();
       return expect(got.proposed.startsWith('Corral 会话') && gate.asked(got.from, '/artifacts/').length === 0 && readdirSync(dir).length === 0, 'something was made', got);
@@ -590,9 +659,9 @@ const cases = {
     writeFileSync(path, 'old file');
     await step('losing the connection during the download keeps the old file byte for byte and leaves nothing behind', async () => {
       gate.exportLimit = 2000;
-      const got = await start(path);
-      await reads(app, '导出或保存未完成，原目标文件未替换', 70000); await shot('manage-export-cut');
-      gate.restore(); await close(); await idle(app, 45000);
+      let got;
+      try { got = await start(path); await reads(app, '导出或保存未完成，原目标文件未替换', 70000); await shot('manage-export-cut'); } finally { gate.restore(); }
+      await close(); await idle(app, 45000);
       const left = scratch().filter((n) => !temporary.includes(n)), kept = readFileSync(path, 'utf8');
       return expect(gate.asked(got.from, '/artifacts/').length === 1 && kept === 'old file' && left.length === 0 && readdirSync(dir).length === 1, 'the old file was touched', { kept: kept.slice(0, 40), left, dir: readdirSync(dir) });
     });
@@ -627,9 +696,9 @@ const cases = {
     });
     await step('losing the connection makes the open panel unavailable', async () => {
       gate.cut();
-      const text = await until(async () => { const d = await ask(app, 'dialog'); return d?.includes('—') ? d : null; }, 'the panel to give up its numbers', 20000);
-      await shot('usage-offline');
-      gate.restore(); await sleep(6000);
+      let text;
+      try { text = await until(async () => { const d = await ask(app, 'dialog'); return d?.includes('—') ? d : null; }, 'the panel to give up its numbers', 20000); await shot('usage-offline'); } finally { gate.restore(); }
+      await sleep(6000);
       return expect((await ask(app, 'dialog'))?.includes('—'), 'old numbers came back', { text });
     });
   } },
@@ -659,7 +728,7 @@ try {
   process.exit(2);
 }
 
-const NEEDS = ['service', 'view', 'compose', 'controls', 'manage', 'usage'].filter((name) => wanted.includes(name));
+const NEEDS = ['service', 'view', 'fresh', 'compose', 'controls', 'manage', 'usage'].filter((name) => wanted.includes(name));
 let up = !machine;
 if (machine) {
   up = await receipt.step('lab · the disposable machine is up with its real Pi sessions', async () => {

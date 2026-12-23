@@ -56,8 +56,10 @@ async function answer(req, res) {
   const body = JSON.parse(Buffer.concat(parts));
   const last = body.messages.at(-1), user = body.messages.findLast((m) => m.role === 'user');
   const text = plain(user?.content);
-  const pictures = (Array.isArray(user?.content) ? user.content : []).filter((c) => c.type === 'image_url').map((c) => sha(Buffer.from(c.image_url.url.split(',')[1], 'base64')));
-  const entry = { at: Date.now(), model: body.model, thinking: body.reasoning_effort ?? null, text, pictures, chat: !!body.tools?.length, afterTool: last.role === 'tool', stopped: false };
+  // A message left waiting goes out together with the next one: record all that are new.
+  const fresh = body.messages.slice(body.messages.findLastIndex((m) => m.role === 'assistant') + 1).filter((m) => m.role === 'user'), news = fresh.length ? fresh : [user];
+  const pictures = news.flatMap((m) => (Array.isArray(m?.content) ? m.content : [])).filter((c) => c.type === 'image_url').map((c) => sha(Buffer.from(c.image_url.url.split(',')[1], 'base64')));
+  const entry = { at: Date.now(), model: body.model, thinking: body.reasoning_effort ?? null, text: news.map((m) => plain(m?.content)).join('\n'), pictures, chat: !!body.tools?.length, afterTool: last.role === 'tool', stopped: false };
   seen.push(entry);
   let open = true;
   res.on('close', () => { open = false; if (!res.writableFinished) entry.stopped = true; });
