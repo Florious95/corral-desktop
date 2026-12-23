@@ -94,6 +94,19 @@ const PROBES = String.raw`(() => {
     fits: (what) => { const el = find(what); return el ? { text: el.textContent.trim(), full: el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).display === 'inline', lines: new Set(lines(el).map((r) => Math.round(r.y / 6))).size } : null; },
     lines: (what) => { const el = find(what); return el ? lines(el) : []; },
     ink: (what) => { const el = find(what); if (!el) return null; const node = letters(el)[0]; return node ? rgba(getComputedStyle(node.parentElement).color).slice(0, 3) : null; },
+    /* the background and ink of a pressed element, up to the frame where holding it turns into a drag */
+    recordPress: (what) => {
+      const el = find(what), began = performance.now(), full = getComputedStyle(el).opacity; let last = null;
+      const tick = () => {
+        const s = getComputedStyle(el), ms = performance.now() - began;
+        if (s.opacity !== full || ms > 600) return;
+        if (el.matches(':active')) last = { fill: rgba(s.backgroundColor), ink: window.__s2.ink(what), box: rect(el.getBoundingClientRect()), ms };
+        requestAnimationFrame(tick);
+      };
+      window.__s2.pressed = () => last;
+      tick();
+    },
+    fill: (what) => rgba(getComputedStyle(find(what)).backgroundColor),
     opacity: (what) => { let o = 1; for (let e = find(what); e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; },
     /* the weakest text of each kind against what lies under it */
     textContrast: (kinds) => kinds.map((css) => {
@@ -110,7 +123,8 @@ const PROBES = String.raw`(() => {
       let cursor = s.cursor;
       if (cursor === 'auto') cursor = field ? 'text' : el.closest('a[href]') ? 'pointer'
         : s.userSelect !== 'none' && lines(el).some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) ? 'text' : 'default';
-      return { x, y, cursor, on: (el.className?.baseVal ?? el.className ?? '').toString().slice(0, 60) || el.tagName, field, link: !!el.closest('a[href]') };
+      const named = (el.closest('svg') && el.closest('button')) || el;
+      return { x, y, cursor, on: (named.className?.baseVal ?? named.className ?? '').toString().slice(0, 60) || el.tagName, field, link: !!el.closest('a[href]') };
     }),
     focus: () => { const el = document.activeElement; return { ring: !!el && el !== document.body && el.matches(':focus-visible'), role: el?.getAttribute('role'), cls: String(el?.className ?? ''), id: el?.id ?? '', text: el?.textContent.trim().slice(0, 40), inRow: el?.classList.contains('dp-row') ?? false }; },
     screen: (uid) => { const pane = find({ pane: uid }); return pane ? [...pane.querySelectorAll('.xterm-rows > div')].map((d) => d.textContent.replace(/\u00a0/g, ' ').trimEnd()) : null; },
@@ -242,8 +256,9 @@ async function measureSheet(app, uid) {
   for (let x = origin.x; x < origin.x + 400 * p.scale; x += 1) if (apart(p.at(x, origin.y + 3), GREEN) <= 12) green.push(x);
   const cell = green.length / 10, start = green[0] - 5 * cell;
   const paper = p.at(Math.round(start + 2.5 * cell), rows[1].y + 2);
+  // Full ink is the solid block, not a letter: thin fonts never reach the text colour.
   let strongest = 1;
-  for (let x = Math.round(start + 3 * cell); x < start + 4 * cell; x += 1) for (let y = rows[1].y; y < rows[1].y + rows[1].n; y += 1) strongest = Math.max(strongest, apart(p.at(x, y), paper));
+  for (let x = Math.round(start + 7 * cell); x < start + 8 * cell; x += 1) for (let y = rows[11].y; y < rows[11].y + rows[11].n; y += 1) strongest = Math.max(strongest, apart(p.at(x, y), paper));
   const ink = (x, y) => Math.min(1, apart(p.at(x, y), paper) / strongest);
   /** Ink of some cells, looking half a row above and below as well, or `beyond` pixels. */
   const mark = (row, col, cells, beyond) => {
@@ -276,7 +291,7 @@ const collapsed = (app) => app.call('stored', 'corral.collapsed');
 /* ——— controls ——— */
 
 /** Ground colour at rest, under the pointer, held down, and after sliding off while held. */
-async function states(app, what, { slides = true } = {}) {
+async function states(app, what, { slides = true, drags = false } = {}) {
   const sample = async () => { const box = await ask(app, 'box', what); if (!box) return null; const at = await look(app); return { c: ground(at, inset(box, Math.min(2, box.w / 6))), box, ink: await ask(app, 'ink', what), at }; };
   await away(app);
   const rest = await sample();
@@ -284,8 +299,21 @@ async function states(app, what, { slides = true } = {}) {
   const p = await app.point(what);
   await app.move(p); await sleep(230);
   const hover = await sample();
+  // Held for 180 ms, a tab becomes a drag and fades: too soon for a screenshot. Its colour is read frame by
+  // frame until then and laid over the painted resting colour, which must also give the painted hover colour.
+  const laid = (fill) => rest.c.map((v, i) => fill[i] * fill[3] + v * (1 - fill[3]));
+  if (drags) {
+    const fill = await ask(app, 'fill', what);
+    if (apart(laid(fill), hover.c) > 2) throw new Error('its colour cannot be worked out: hover is painted ' + toHex(hover.c) + ', worked out ' + toHex(laid(fill)));
+    await ask(app, 'recordPress', what);
+  }
   await app.mouse('mousePressed', p, 'left', 1); await sleep(230);
-  const press = await sample();
+  let press;
+  if (drags) {
+    const last = await app.eval('window.__s2.pressed()');
+    if (!last) throw new Error('the press was not seen');
+    press = { c: laid(last.fill), box: last.box, ink: last.ink };
+  } else press = await sample();
   let off = null;
   if (slides) { const v = await viewport(app); await app.glide({ x: v.w - 2, y: v.h - 2 }); await sleep(230); off = await sample(); }
   await app.release();
@@ -303,10 +331,14 @@ async function states(app, what, { slides = true } = {}) {
 }
 
 /** Points where the pointer is not what the contract says. */
-async function wrongPointers(app, region, wanted) {
+async function wrongPointers(app, region, wanted, { moving = false } = {}) {
   const points = [];
   for (let y = region.y + 5; y < region.y + region.h - 2; y += 16) for (let x = region.x + 5; x < region.x + region.w - 2; x += 16) points.push([Math.round(x), Math.round(y)]);
-  const bad = (await ask(app, 'pointer', points)).filter((p) => p.cursor !== wanted(p));
+  const read = [];
+  // Moving: really go to every point, for a layer that follows the pointer instead of catching it.
+  if (moving) for (const [x, y] of points) { await app.move({ x, y }); read.push(...await ask(app, 'pointer', [[x, y]])); }
+  else read.push(...await ask(app, 'pointer', points));
+  const bad = read.filter((p) => p.cursor !== wanted(p));
   const kinds = new Map();
   for (const b of bad) { const key = b.cursor + ' on ' + b.on; kinds.set(key, [...(kinds.get(key) ?? []), [b.x, b.y]]); }
   return [...kinds].map(([what, at]) => ({ what, points: at.length, first: at[0] }));
@@ -616,7 +648,7 @@ const cases = {
     const read = async () => ({ preview: (await drawnWith(app, "document.querySelector('.settings-preview-sample > span') ?? document.querySelector('.settings-preview-sample')"))[0]?.family ?? null, panel: await ask(app, 'read', '.settings-dialog'), stack: await app.call('stored', 'terminal.fontFamily') });
     const seen = {};
     await step('each preset can be chosen, and the preview and the terminal are drawn with the same font', async () => {
-      await firstPane(app); await show(app, uid); await openSettings(app);
+      await firstPane(app); await show(app, uid); a.repaint(a.named('zeta-1').ref); await sleep(400); await openSettings(app);
       for (const preset of PRESETS) {
         await pick(app, preset); await sleep(400);
         const r = await read();
@@ -643,7 +675,9 @@ const cases = {
       const got = {};
       for (const preset of ['Consolas', 'Courier New', 'JetBrains Mono']) { await pick(app, preset); await sleep(400); got[preset] = { chinese: (await drawnWith(app, chinese))[0] ?? null }; }
       await closeSettings(app);
-      const families = new Set(Object.values(got).map((v) => v.chinese?.family));
+      const unread = Object.keys(got).filter((k) => !got[k].chinese?.family);
+      if (unread.length) throw Object.assign(new Error('read no Chinese text in the terminal with ' + unread.join(', ')), { measured: got });
+      const families = new Set(Object.values(got).map((v) => v.chinese.family));
       if (!existsSync('C:\\Windows\\Fonts\\msyh.ttc')) { receipt.unverified.push('Microsoft YaHei is not on this computer; Chinese was drawn with ' + [...families].join(', ')); return expect(families.size === 1, 'the Chinese font follows the text font', got); }
       return expect(families.size === 1 && /YaHei|雅黑/.test([...families][0]), 'another Chinese font', got);
     });
@@ -829,7 +863,9 @@ const cases = {
       a.onClose = (p) => a.broadcast('close_session_result', { req_id: p.req_id, ok: false, reason: 'unsupported_type' });
       await askClose(app, other); await app.click({ css: '.chr-dialog button', text: '关闭 Agent' });
       await until(() => app.call('has', '.toast'), 'the message'); await sleep(250);
-      return listed(await wrongPointers(app, inset(await ask(app, 'box', '.toast'), 2), arrows), 'wrong pointer', null);
+      const bad = await wrongPointers(app, inset(await ask(app, 'box', '.toast'), 2), arrows, { moving: true });
+      if (!(await app.call('has', '.toast'))) throw new Error('the message went away while the pointer was moving over it');
+      return listed(bad, 'wrong pointer', null);
     });
     await step('in the history panel text has a bar, its heading and buttons an arrow', async () => {
       serveHistory(a); await openHistory(app, other); await older(app, titleOf(PAGES[1]));
@@ -867,7 +903,7 @@ const cases = {
       await step(mode.name + ': session rows and tabs', async () => {
         await app.newTab(); await sleep(250);
         const idle = (await app.tabs()).find((t) => !t.active);
-        const got = await sweep([['tab', { tab: idle.id }, { slides: false }], ['selected tab', { css: '.tb-tab.is-active' }, { slides: false }], ['close button of a tab', { css: '.tb-tab.is-active .tb-tab-close' }], ['session', { row: a.uid(a.named('zeta-2')) }, { slides: false }], ['selected session', { css: '.agents-row.is-active' }, { slides: false }]]);
+        const got = await sweep([['tab', { tab: idle.id }, { slides: false, drags: true }], ['selected tab', { css: '.tb-tab.is-active' }, { slides: false, drags: true }], ['close button of a tab', { css: '.tb-tab.is-active .tb-tab-close' }], ['session', { row: a.uid(a.named('zeta-2')) }, { slides: false }], ['selected session', { css: '.agents-row.is-active' }, { slides: false }]]);
         const extra = (await app.tabs()).filter((t) => t.id !== idle.id);
         for (const t of extra) { await app.click({ tab: t.id }); await app.click({ css: '.tb-tab.is-active .tb-tab-close' }); }
         return judge(got);
