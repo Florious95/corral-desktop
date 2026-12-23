@@ -170,3 +170,32 @@ test('enumerations are the documented closed sets', () => {
   assert.deepEqual(AGENT_STATES, ['working', 'idle', 'blocked', 'done', 'unknown']);
   assert.deepEqual(ERROR_CODES, ['unauthorized', 'bad_frame', 'unsupported_version', 'unsupported_type', 'session_not_found', 'internal']);
 });
+
+/* Stage 4: win:diff/conversation/modules. Fields are those of core cef138af. */
+const SAMPLES = {
+  conversation_subscribe: { ref: 'a', history_mode: 'windowed' },
+  conversation_unsubscribe: { ref: 'a' },
+  conversation_command: { ref: 'a', id: 'x1', command: { type: 'prompt', message: ' 你好 \n' } },
+  conversation_applied: { ref: 'a', view_id: 'v', source_epoch: 's', commit_seq: 12 },
+  conversation_ready: { ref: 'a', stream: 'st', head_seq: 3, reset: false, history_truncated: false, running: true, server_time_ms: 5, mode: 'rpc', history_mode: 'windowed', session_id: 'i', view_id: 'v', source_epoch: 's', snapshot_seq: 0, window_token: 'w', history_support: 'retained_window', source_omitted: true },
+  conversation_event: { ref: 'a', seq: 4, ts: 9, event: { type: 'future', nested: { kept: [1] } }, view_id: 'v', source_epoch: 's' },
+  conversation_update: { ref: 'a', view_id: 'v', source_epoch: 's', base_seq: 1, commit_seq: 2, upserts: [{ id: 'i', kind: 'future_kind' }], removes: ['j'], state: { running: true, queued: 1, mode: 'rpc' } },
+  conversation_resync: { ref: 'a', view_id: 'v', source_epoch: 's', reason: 'gap' },
+  conversation_closed: { ref: 'a', reason: 'unavailable', detail: '说明' },
+};
+test('conversation frames keep every field of the server and what they carry', () => {
+  for (const [type, payload] of Object.entries(SAMPLES)) assert.deepEqual(decodeControl(JSON.stringify({ v: 1, type, payload })), { type, payload }, type);
+  for (const type of ['conversation_subscribe', 'conversation_unsubscribe', 'conversation_command', 'conversation_applied']) {
+    assert.deepEqual(JSON.parse(encodeControl(type, SAMPLES[type])), { v: 1, type, payload: SAMPLES[type] }, type);
+  }
+  assert.deepEqual(JSON.parse(encodeControl('conversation_subscribe', { ref: 'a', stream: 'st', after_seq: 7 })).payload, { ref: 'a', stream: 'st', after_seq: 7 });
+});
+test('auth names the conversation capabilities only when asked; without them its bytes are the core\'s', async () => {
+  const { CONVERSATION_CAPABILITIES } = await import('../src/core/protocol.js');
+  const core = await import('../deps/corral-core/web/js/protocol.js');
+  assert.deepEqual([...CONVERSATION_CAPABILITIES], ['conversation_v1', 'conversation_window_v1']);
+  assert.equal(encodeControl('auth', { token: 't' }), core.encodeControl('auth', { token: 't' }));
+  assert.deepEqual(JSON.parse(encodeControl('auth', { token: 't', capabilities: [...CONVERSATION_CAPABILITIES] })), { v: 1, type: 'auth', payload: { token: 't', capabilities: ['conversation_v1', 'conversation_window_v1'] } });
+  assert.throws(() => encodeControl('auth', { token: '', capabilities: ['conversation_v1'] }), (e) => e instanceof ProtocolError && e.code === 'invalid_field');
+  assert.deepEqual(decodeControl('{"v":1,"type":"auth_ack","payload":{"ok":true,"capabilities":["conversation_v1"]}}').payload, { ok: true, capabilities: ['conversation_v1'] });
+});

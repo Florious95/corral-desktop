@@ -84,7 +84,7 @@ test('lifecycle: connect → auth → ready → auto list', () => {
 
   ws._open();
   const authText = ws.sent[0];
-  assert.deepEqual(JSON.parse(authText), { v: 1, type: 'auth', payload: { token: 'tok-test' } });
+  assert.deepEqual(JSON.parse(authText), { v: 1, type: 'auth', payload: { token: 'tok-test', capabilities: ['conversation_v1', 'conversation_window_v1'] } });
   assert.equal(client.state, 'authenticating');
 
   ws._text(JSON.stringify({ v: 1, type: 'auth_ack', payload: { ok: true } }));
@@ -425,4 +425,61 @@ test('disconnect is permanent and drops the socket', () => {
   // Subscriptions stay bookkept (replay intent, mirroring Kotlin); a fresh
   // connect() would replay them — the connection itself is gone.
   assert.equal(client.activeRefs.includes('s1'), true);
+});
+
+/* Stage 4 conversation capabilities: win:diff/transport/handshake, win:diff/conversation/modules. */
+const wireFrame = (type, payload) => JSON.stringify({ v: 1, type, payload });
+const CAPS = ['conversation_v1', 'conversation_window_v1'];
+
+test('capabilities are what auth_ack echoed, nothing without an echo, and gone with the connection', () => {
+  const { client, sockets } = makeClient();
+  assert.deepEqual(client.capabilities, []);
+  client.connect();
+  sockets[0]._open();
+  sockets[0]._text(wireFrame('auth_ack', { ok: true, capabilities: ['conversation_v1'] }));
+  assert.deepEqual(client.capabilities, ['conversation_v1']);
+  sockets[0]._close(1006, 'gone');
+  assert.deepEqual(client.capabilities, []);
+  client.disconnect();
+  const old = makeClient();
+  old.client.connect();
+  openAndAuth(old.client, old.sockets[0]);
+  assert.deepEqual(old.client.capabilities, []);
+});
+test('a raced route authenticates with the same capabilities and keeps the echo', async () => {
+  const { client, sockets } = makeClient({ routes: ['ws://192.0.2.7:9900/ws'], prove: async () => {} });
+  client.connect();
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  sockets[0]._open();
+  assert.deepEqual(JSON.parse(sockets[0].sent[0]), { v: 1, type: 'auth', payload: { token: 'tok-test', capabilities: CAPS } });
+  sockets[0]._text(wireFrame('auth_ack', { ok: true, capabilities: CAPS }));
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.deepEqual([client.state, client.capabilities], ['ready', CAPS]);
+  client.disconnect();
+  assert.deepEqual(client.capabilities, []);
+});
+test('a session keeps whether it can converse and in which mode', () => {
+  const { client, sockets } = makeClient();
+  client.connect();
+  openAndAuth(client, sockets[0]);
+  const { req_id } = decodeControl(sockets[0].sent[1]).payload;
+  const session = { ref: 's1', name: 'pi', cwd: '/a', rows: 24, cols: 80, conversation: true, conversation_mode: 'tui' };
+  sockets[0]._text(wireFrame('listing', { req_id, seq: 1, workspaces: [{ cwd: '/a', session_count: 1, sessions: [session] }] }));
+  assert.deepEqual([client.session('s1').conversation, client.session('s1').conversation_mode], [true, 'tui']);
+});
+test('conversation frames are delivered; unknown and oversized ones are dropped without an error', () => {
+  const { client, sockets, events } = makeClient();
+  client.connect();
+  openAndAuth(client, sockets[0]);
+  const n = events.onFrame.length;
+  const event = (text) => wireFrame('conversation_event', { ref: 'a', event: { type: 'x', text } });
+  sockets[0]._text(event('小'));
+  const base = new TextEncoder().encode(event('')).length;
+  sockets[0]._text(event('x'.repeat(65536 - base)));
+  sockets[0]._text(event('x'.repeat(65537 - base)));
+  sockets[0]._text(event('汉'.repeat(22000)));
+  sockets[0]._text(wireFrame('conversation_from_the_future', { ref: 'a' }));
+  assert.deepEqual([events.onFrame.slice(n), events.onLocalError, client.state], [['conversation_event', 'conversation_event'], [], 'ready']);
+  sockets[0]._text(wireFrame('from_the_future', {}));
+  assert.equal(events.onLocalError.length, 1, 'other unknown frames are still reported');
 });

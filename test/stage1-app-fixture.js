@@ -123,7 +123,7 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
   // The sidebar list is filtered by the followed Space, so read the unfiltered projection.
   async function catalogVisible(key){return until(()=>side().spaces.some(sp=>sp.sessions.some(x=>x.uid===key))&&!side().closing[key]&&stage().agentByKey.get(key),'fresh sidebar listing');}
   // Same hand-over as SplitPanes: a pane gets its size and the stage's directory callback.
-  const terminal=key=>{const st=stage();const ag=st?.agentByKey.get(key);assert.ok(ag,`fixture expected live or retained ${key}`);return st.renderPane(ag,{containerWidth:400,containerHeight:300,isVisible:true,onDirectory:st.onDirectory}).props;};
+  const terminal=key=>{const st=stage();const ag=st?.agentByKey.get(key);assert.ok(ag,`fixture expected live or retained ${key}`);return elements(st.renderPane(ag,{containerWidth:400,containerHeight:300,isVisible:true,onDirectory:st.onDirectory}),e=>e.type===TerminalPane)[0].props;};
   const dataOf=()=>{app.run();return JSON.parse(mem.getItem(w.MULTI_WORKSPACE_STORAGE_KEY));};
   const paneIds=()=>dataOf().tabs.map(x=>[x.id,w.getLeaves(x.root)]);
   function toggle(id,checked){

@@ -128,13 +128,24 @@ test('nativeCapabilities.wsl.readServiceToken returns null in mock environment',
   assert.equal(token, null);
 });
 
-test('bundles the Linux nodeprobe capability binary with its accepted digest', async () => {
-  const resource = await readFile(new URL('../src-tauri/resources/nodeprobe-linux-amd64', import.meta.url));
-  assert.equal(resource.byteLength, 1128816);
-  assert.equal(
-    createHash('sha256').update(resource).digest('hex'),
-    'feaf2583e10fdd19cdd0ac7eb6d8668721b862648fdc4072f87dba640ce79a7d'
-  );
+const bundled = (name) => readFile(new URL(`../src-tauri/resources/${name}`, import.meta.url));
+const bundledJson = async (name) => JSON.parse(await bundled(name));
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+// Contract: win:diff/wsl/payload. The probe's size and digest are whatever the bundled manifest accepts.
+test('bundles the Linux nodeprobe that the manifest accepts and the installer checks for', async () => {
+  const [resource, { binary }, installer] = [await bundled('nodeprobe-linux-amd64'), await bundledJson('agentmirrord-nodeprobe-manifest.json'), await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8')];
+  assert.deepEqual([resource.byteLength, sha256(resource)], [binary.size, binary.sha256]);
+  assert.equal(/const NODEPROBE_SHA256: &str = "([0-9a-f]{64})";/.exec(installer)?.[1], binary.sha256);
+});
+
+test('the runtime is built from the agreed core and probe, and its version mark says so', async () => {
+  const [build, manifest, installer] = [await bundledJson('agentmirrord-build.json'), await bundledJson('agentmirrord-nodeprobe-manifest.json'), await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8')];
+  assert.equal(build.base_commit, 'cef138affef5f6da3c5f6390ea95d3b8be23c7fc');
+  assert.equal(manifest.source_commit, '8fabc9cc29172a39b0f4c9c3d1484c9dde9151be');
+  assert.match(installer, /const AGENTMIRRORD_VERSION: &str = concat!\(env!\("CARGO_PKG_VERSION"\), "\+wsl-cef138af-v1"\);/);
+  const daemon = await bundled('agentmirrord-linux-amd64');
+  assert.deepEqual([daemon.byteLength, sha256(daemon)], [build.size, build.sha256]);
 });
 
 test('bundled daemon embeds the Linux nodeprobe capability exactly', async () => {
@@ -155,10 +166,10 @@ test('bundles the canonical nodeprobe providers corpus', async () => {
 
 test('bundles the canonical nodeprobe titles corpus', async () => {
   const corpus = await readFile(new URL('../src-tauri/resources/nodeprobe-titles.tsv', import.meta.url));
-  assert.equal(corpus.byteLength, 1448);
+  assert.equal(corpus.byteLength, 1553);
   assert.equal(
     createHash('sha256').update(corpus).digest('hex'),
-    '962b7abf5e0fe3abdc1b8673e8a4109b1ce336fded97c21b815ff7e3b8d86429'
+    '2db3cd7c0ff7ba968bbc13655e16040ced2189f8588cb28cab7ba4921112ec12'
   );
 });
 

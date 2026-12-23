@@ -73,7 +73,7 @@ test('loopback Client uses configured token for auth before listing', () => {
 
   assert.equal(client.state, 'authenticating');
   assert.deepEqual(decodeControl(sockets[0].sent[0]), {
-    type: 'auth', payload: { token: 'local-token' },
+    type: 'auth', payload: { token: 'local-token', capabilities: ['conversation_v1', 'conversation_window_v1'] },
   });
   sockets[0].onmessage({ data: JSON.stringify({ v: 1, type: 'auth_ack', payload: { ok: true } }) });
   const list = decodeControl(sockets[0].sent[1]);
@@ -109,7 +109,7 @@ test('DeviceManager authenticates a configured loopback and publishes its listin
   dm.connectAll();
   sockets[0].open();
   assert.deepEqual(decodeControl(sockets[0].sent[0]), {
-    type: 'auth', payload: { token: 'local-token' },
+    type: 'auth', payload: { token: 'local-token', capabilities: ['conversation_v1', 'conversation_window_v1'] },
   });
   sockets[0].onmessage({ data: JSON.stringify({ v: 1, type: 'auth_ack', payload: { ok: true } }) });
   const list = decodeControl(sockets[0].sent[1]);

@@ -55,7 +55,7 @@ export function hostLab(hosts, calls = []) {
 }
 
 /** The App in the desktop shell. `commands` answers further native commands by name. */
-export async function desktop(t, { hosts = [], commands = {}, ...options } = {}) {
+export async function desktop(t, { hosts = [], commands = {}, onScreen, ...options } = {}) {
   const calls = [], scans = [], lab = hostLab(hosts);
   let saved = null, callbacks = 0;
   const handlers = {
@@ -79,16 +79,16 @@ export async function desktop(t, { hosts = [], commands = {}, ...options } = {})
         metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
         transformCallback: () => ++callbacks,
         unregisterCallback() {},
-        async invoke(cmd, args) { calls.push([cmd, args]); return handlers[cmd] ? handlers[cmd](args) : null; },
+        async invoke(cmd, args, options) { calls.push(options === undefined ? [cmd, args] : [cmd, args, options]); return handlers[cmd] ? handlers[cmd](args, options) : null; },
       },
     },
   });
-  return Object.assign(ui(f), { lab, scans, calls, invoked: (cmd) => calls.filter(([c]) => c === cmd).map(([, a]) => a), saved: () => saved });
+  return Object.assign(ui(f, onScreen), { lab, scans, calls, invoked: (cmd) => calls.filter(([c]) => c === cmd).map(([, a]) => a), saved: () => saved });
 }
 
 /** Reads and presses the App's dialogs as a user does: by what they say. */
-export function ui(f) {
-  const dom = screen(f);
+export function ui(f, onScreen) {
+  const dom = screen(f, onScreen);
   const buttons = (part) => all(dom(), (n) => n.tag === 'button' && (accessibleName(n).includes(part) || text(n).includes(part)));
   const button = (name) => all(dom(), (n) => n.tag === 'button' && (accessibleName(n) === name || text(n).trim() === name))[0];
   const pressNode = (n, what) => {
