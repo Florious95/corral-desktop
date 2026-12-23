@@ -160,12 +160,17 @@ export default function App({ seedDevices } = {}) {
   // W2: each new link of a host may auto-open from its first nonempty catalog only.
   const autoOpenArmedRef = useRef(new Set());
   const catalogsRef = useRef(new Map()); // deviceId → last trusted catalog (Session[])
+  // The model follows a catalog with a delay: a host's directories are known only once its
+  // current link's catalog is in a published model.
+  const listedRef = useRef(new Set()); // deviceIds with a catalog on the current link
+  const modelledRef = useRef(new Set()); // those of them in the last published model
 
   if (dmRef.current === null) {
     dmRef.current = new DeviceManager({
       seedDevices,
       autoLocal: true,
       onModelChange: (ws) => {
+        modelledRef.current = new Set(listedRef.current);
         setWorkspaces(ws);
         const stale = [...reportedRef.current].filter(([, r]) => r.stale);
         for (const [uid] of stale) reportedRef.current.delete(uid);
@@ -185,7 +190,11 @@ export default function App({ seedDevices } = {}) {
           // Host-scoped: another host's text→ACK→Enter survives this one's state change.
           if (prev && prev !== d.state) ackGate.current.flush(ACK_CLEARED, d.id);
           if (prev !== d.state && d.state === 'ready') autoOpenArmedRef.current.add(d.id);
-          else if (d.state !== 'ready') autoOpenArmedRef.current.delete(d.id);
+          else if (d.state !== 'ready') {
+            autoOpenArmedRef.current.delete(d.id);
+            listedRef.current.delete(d.id);
+            modelledRef.current.delete(d.id);
+          }
         }
         setDevices(ds);
       },
@@ -602,15 +611,17 @@ export default function App({ seedDevices } = {}) {
   useEffect(() => { setSidebarAgentUid(activeKey || null); }, [activeKey]);
   useEffect(() => {
     // A checked host whose fresh catalog has not arrived yet has not removed anything.
-    const pending = (id) => !(readyDeviceIds.has(id) && catalogsRef.current.has(id));
-    const pendingAgent = (uid) => checkedDevices.some((d) => d.id === deviceOfUid(uid) && pending(d.id));
+    // Asked of the manager: at a cold start the `devices` state is still empty.
+    const checked = dm.devices.filter((d) => d.checked);
+    const pending = (id) => !modelledRef.current.has(id);
+    const pendingAgent = (uid) => checked.some((d) => d.id === deviceOfUid(uid) && pending(d.id));
     const spaceKeys = new Set(spaces.map((sp) => sp.key));
     // Only the hosts that last listed the directory can report it gone; before it was ever seen
     // (a cold start), any checked host may still bring it.
     const row = spaces.find((sp) => sp.key === selected);
     if (row) holdersRef.current = { key: selected, ids: row.members.map((m) => m.deviceId) };
     const holders = holdersRef.current?.key === selected ? holdersRef.current.ids : null;
-    if (checkedDevices.some((d) => pending(d.id) && (!holders || holders.includes(d.id)))) spaceKeys.add(selected);
+    if (checked.some((d) => pending(d.id) && (!holders || holders.includes(d.id)))) spaceKeys.add(selected);
     const { spaceKey } = resolveSidebarSelection({ spaceKey: selected, agentUid: null }, spaceKeys, new Set());
     const visible = new Set(allAgents
       .filter((a) => (spaceKey === 'all' ? true : spaceKey === 'fav' ? a.fav : directoryOf(a.spaceKey) === spaceKey))
@@ -619,7 +630,7 @@ export default function App({ seedDevices } = {}) {
     const next = resolveSidebarSelection({ spaceKey: selected, agentUid: sidebarAgentUid }, spaceKeys, visible);
     if (next.spaceKey !== selected) setSelected(next.spaceKey);
     if (next.agentUid !== sidebarAgentUid) setSidebarAgentUid(next.agentUid);
-  }, [spaces, allAgents, selected, sidebarAgentUid, checkedDevices, readyDeviceIds]);
+  }, [dm, spaces, allAgents, selected, sidebarAgentUid, checkedDevices, readyDeviceIds]);
 
   // The sidebar always follows the visible session: once per Tab switch, session change or move of
   // that session to another directory (a cold start waits for its Space). Refreshes, renames and the
@@ -956,6 +967,7 @@ export default function App({ seedDevices } = {}) {
   // One trusted catalog of a checked host: B1–B3 reconcile, then W2 at most once per link.
   onWorkspaceCatalogRef.current = ({ deviceId, sessions, pendingCloseUids }) => {
     catalogsRef.current.set(deviceId, sessions);
+    listedRef.current.add(deviceId);
     for (const [uid, r] of reportedRef.current) if (deviceOfUid(uid) === deviceId) r.stale = true;
     const armed = sessions.length > 0 && autoOpenArmedRef.current.delete(deviceId);
     const selectedDeviceIds = new Set(dm.devices.filter((d) => d.checked).map((d) => d.id));

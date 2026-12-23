@@ -385,7 +385,7 @@
 
   --badge-local-bg: #272F3A;
   --badge-local-fg: #B7C0CD;
-  --badge-remote-bg: rgba(216, 181, 123, 0.15);
+  --badge-remote-bg: #3C3936;
   --badge-remote-fg: #D8B57B;
 
   /* ——— 1.6 控件与动作语义对 ——— */
@@ -524,7 +524,7 @@
 
     --badge-local-bg: #272F3A;
     --badge-local-fg: #B7C0CD;
-    --badge-remote-bg: rgba(216, 181, 123, 0.15);
+    --badge-remote-bg: #3C3936;
     --badge-remote-fg: #D8B57B;
 
     --action-primary-bg: #8FAADC;

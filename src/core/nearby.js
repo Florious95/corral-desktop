@@ -14,9 +14,13 @@ const SOURCES = ['lan', 'tailscale'];
  */
 export function createNearbyDiscovery({ start, whoami, excludedHostIds = [], onChange }) {
   let scan = null;
+  let listed = false; // hosts were published and not cleared since, also by a scan stopped meanwhile
 
-  const publish = (hosts) => onChange([...hosts.values()]
-    .sort((a, b) => a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId)));
+  const publish = (hosts) => {
+    listed = true;
+    onChange([...hosts.values()]
+      .sort((a, b) => a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId)));
+  };
 
   const sighted = async (current, { host, port, advertisedHostId, source }) => {
     if (scan !== current) return;
@@ -51,11 +55,13 @@ export function createNearbyDiscovery({ start, whoami, excludedHostIds = [], onC
   return {
     /** Starts afresh; a running scan is stopped first. */
     async start() {
-      const shown = scan?.hosts.size > 0;
       stop();
       const current = { replies: new Map(), hosts: new Map() };
       scan = current;
-      if (shown) onChange([]);
+      if (listed) {
+        listed = false;
+        onChange([]);
+      }
       try {
         current.stopNative = start((sighting) => { sighted(current, sighting); });
         await current.stopNative;
