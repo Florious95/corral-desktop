@@ -137,7 +137,7 @@ test('a wrong token connects nothing and saves nothing; the right one registers 
   await until(() => u.saved()?.some((d) => d.hostId === HOST), 'saved');
   const record = u.saved().find((d) => d.hostId === HOST);
   assert.deepEqual([[record.url, ...record.routes].sort(), record.token], [[ws(TS), ws(LAN)].sort(), TOKEN]);
-  assert.equal(u.scans[0].stopped, true);
+  await until(() => u.scans[0].stopped, 'the scan is stopped');
 });
 test('only the addresses that proved themselves become routes', async (t) => {
   const u = await open(t, { hosts: [{ at: [LAN], addresses: [LAN, TS, LAN2] }, { at: [LAN2], token: WRONG }] });
