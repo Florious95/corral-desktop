@@ -85,7 +85,7 @@ async function chooseView(app, label) { await app.click({ css: '[aria-label="视
 
 async function askClose(app, uid) {
   await app.rightClick({ row: uid });
-  await app.choose('关闭');
+  await app.choose('关闭 agent-cli');
   await until(async () => (await app.call('dialog')).includes('关闭 Agent'), 'the close confirmation');
 }
 async function confirmClose(app, uid) { await askClose(app, uid); await app.click({ css: '.chr-dialog button', text: '关闭 Agent' }); }
@@ -321,7 +321,7 @@ const cases = {
       await sleep(400);
       await kept(uid);
       await app.rightClick({ row: uid });
-      const item = (await app.menu())?.find((i) => i.text === '关闭');
+      const item = (await app.menu())?.find((i) => i.text === '关闭 agent-cli');
       await app.dismissMenu();
       return expect(item && !item.disabled, 'still waiting', item);
     });
@@ -453,8 +453,8 @@ const cases = {
   } },
 
   pins: { hosts: () => [hostA(), hostB()], async run({ app, step, shot, hosts: [a, b] }) {
-    // Two hosts share the alpha path, so both rows read "srv/alpha" and sort after "omega".
-    const [za, aa, ab, ob] = [a.space(ZETA), a.space(ALPHA), b.space(ALPHA), b.space(OMEGA)];
+    // Two hosts share the alpha path: one row for both.
+    const [za, al, ob] = [a.space(ZETA), a.space(ALPHA), b.space(OMEGA)];
     const order = async (groups) => {
       const flat = groups.map((g) => [].concat(g));
       const fits = (keys) => { let at = 0; return keys.length === flat.flat().length && flat.every((g) => { const part = keys.slice(at, at += g.length); return g.every((k) => part.includes(k)); }); };
@@ -465,7 +465,7 @@ const cases = {
     const labels = async (space) => (await app.menuOf({ space }))?.map((i) => i.text) ?? null;
     const pinnedKeys = async () => (await app.spaces()).filter((s) => s.pinned).map((s) => s.key);
     await step('all spaces and favourites have no menu; a folder offers new agent and pin', async () => {
-      await until(async () => (await app.spaces()).length === 6, 'every folder', 6000);
+      await until(async () => (await app.spaces()).length === 5, 'every folder', 6000);
       const got = { all: await labels('all'), fav: await labels('fav'), folder: await labels(za) };
       return expect(got.all === null && got.fav === null && JSON.stringify(got.folder) === JSON.stringify(['新建 Agent', '固定']), 'wrong menus', got);
     });
@@ -473,20 +473,20 @@ const cases = {
       const marks = [a.mark(), b.mark()];
       await app.rightClick({ space: za });
       await app.choose('固定');
-      await order(['all', 'fav', za, ob, [aa, ab]]);
+      await order(['all', 'fav', za, al, ob]);
       expect(JSON.stringify(await pinnedKeys()) === JSON.stringify([za]), 'wrong mark', await pinnedKeys());
       expect(await app.call('stored', 'corral.pinnedDirectories') === JSON.stringify([ZETA]), 'wrong record', await app.call('stored', 'corral.pinnedDirectories'));
       await sleep(400);
       const wire = [...a.since(marks[0]), ...b.since(marks[1])];
       return expect(wire.length === 0, 'a host was told', wire);
     });
-    await step('one path on two hosts is pinned as two rows together, sorted by name', async () => {
-      await app.rightClick({ space: aa });
+    await step('one path on two hosts is one row and one pin, sorted by name', async () => {
+      await app.rightClick({ space: al });
       await app.choose('固定');
-      await order(['all', 'fav', [aa, ab], za, ob]);
+      await order(['all', 'fav', al, za, ob]);
       const got = await pinnedKeys();
       await shot('pins');
-      return expect(got.length === 3 && got.includes(ab), 'the other host was left out', got);
+      return expect(JSON.stringify(got) === JSON.stringify([al, za]), 'not one pin per path', got);
     });
     await step('a pin outlives its sessions and leaves the selection alone', async () => {
       await app.click({ space: 'fav' });
@@ -497,32 +497,32 @@ const cases = {
       expect(await selectedSpace(app) === 'fav', 'selection moved', await selectedSpace(app));
       a.change({ add: fromA });
       b.change({ add: fromB });
-      await order(['all', 'fav', [aa, ab], za, ob]);
-      return expect((await pinnedKeys()).length === 3 && await selectedSpace(app) === 'fav', 'pin or selection lost', await app.spaces());
+      await order(['all', 'fav', al, za, ob]);
+      return expect((await pinnedKeys()).length === 2 && await selectedSpace(app) === 'fav', 'pin or selection lost', await app.spaces());
     });
     await step('a pin outlives unchecking its host', async () => {
       await toggleDevice(app, 'Host B');
-      await order(['all', 'fav', aa, za]);
+      await order(['all', 'fav', al, za]);
       await toggleDevice(app, 'Host B');
-      await order(['all', 'fav', [aa, ab], za, ob]);
-      return expect((await pinnedKeys()).length === 3, 'pin lost', await pinnedKeys());
+      await order(['all', 'fav', al, za, ob]);
+      return expect((await pinnedKeys()).length === 2, 'pin lost', await pinnedKeys());
     });
     await step('a pin outlives a restart', async () => {
       await app.restart();
-      await order(['all', 'fav', [aa, ab], za, ob]);
+      await order(['all', 'fav', al, za, ob]);
       const menu = await labels(za);
       return expect(JSON.stringify(menu) === JSON.stringify(['新建 Agent', '取消固定']), 'wrong menu', menu);
     });
     await step('bottom-up mirrors the whole list', async () => {
       await chooseView(app, '自下往上');
-      await order([ob, za, [aa, ab], 'fav', 'all']);
+      await order([ob, za, al, 'fav', 'all']);
       await shot('pins-bottom-up');
       await chooseView(app, '自上而下');
     });
     await step('unpinning returns the folder to its sorted place', async () => {
-      await app.rightClick({ space: aa });
+      await app.rightClick({ space: al });
       await app.choose('取消固定');
-      await order(['all', 'fav', za, ob, [aa, ab]]);
+      await order(['all', 'fav', za, al, ob]);
       return expect(JSON.stringify(await pinnedKeys()) === JSON.stringify([za]), 'wrong marks', await pinnedKeys());
     });
   } },
@@ -530,7 +530,7 @@ const cases = {
   branch: { hosts: () => [new Host({ id: 'local', name: 'Host A', port: hostPort, sessions: ['/w/feature-login', '/w/branch', '/w/main', '/w/feature/main', '/w/plain', '/w/branches'].map((cwd, i) => session(i + 1, 's' + i, cwd)) })], async run({ app, step, shot, hosts: [a] }) {
     await step('branch folders show the branch icon, judged by the last part of the path', async () => {
       await until(async () => (await app.spaces()).length === 8, 'every folder', 6000);
-      const got = Object.fromEntries((await app.spaces()).map((s) => [s.key.replace('local::', ''), { icon: s.icon, name: s.name }]));
+      const got = Object.fromEntries((await app.spaces()).map((s) => [s.key, { icon: s.icon, name: s.name }]));
       await shot('branch');
       const want = { '/w/feature-login': 'branch', '/w/branch': 'branch', '/w/main': 'folder', '/w/feature/main': 'folder', '/w/plain': 'folder', '/w/branches': 'folder' };
       expect(got['/w/feature/main'].name === 'feature/main', 'fixture shows no parent part', got);
@@ -792,7 +792,7 @@ const cases = {
       const got = { reachedApp: Buffer.concat(app.bytes).includes('\x1b]7;file://localhost' + folder), selected: await selectedSpace(app) };
       await shot('tmux');
       if (!got.reachedApp) receipt.unverified.push('tmux did not pass the folder report on to the app; following it has not been seen with real tmux');
-      return expect(got.reachedApp && got.selected?.endsWith('::' + folder), got.reachedApp ? 'received but not followed' : 'the report never reached the app', got);
+      return expect(got.reachedApp && got.selected === folder, got.reachedApp ? 'received but not followed' : 'the report never reached the app', got);
     });
   } },
 };
