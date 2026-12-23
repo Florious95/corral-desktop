@@ -31,7 +31,7 @@ export { SPLIT_GAP_PX, MIN_PANE_W, MIN_PANE_H };
  * @param {string|null} [props.activeTabId]           当前选中的工作台 Tab id
  * @param {string|null} [props.previewUid]            虚空预览槽会话 uid
  * @param {Map<string, Object>} [props.agentByKey]    会话数据映射表
- * @param {(agent: Object, dims?: { containerWidth: number, containerHeight: number }) => JSX.Element} props.renderPane 渲染终端内容
+ * @param {(agent: Object, dims?: { containerWidth: number, containerHeight: number, isVisible: boolean }) => JSX.Element} props.renderPane 渲染终端内容
  * @param {(uid: string, payload: string) => void} [props.onDirectory] 终端报告的当前目录（OSC 7 原文），随 dims 转交
  * @param {(uid: string) => void} [props.onFocusPane] 聚焦窗格
  * @param {(e: React.MouseEvent, uid: string) => void} [props.onPaneMenu] 右键菜单
@@ -488,7 +488,7 @@ export default function SplitPanes({
             }}
             onContextMenu={(e) => onPaneMenu && onPaneMenu(e, uid)}
           >
-            {renderPane ? renderPane(agent, { containerWidth: currentRect.w, containerHeight: currentRect.h, onDirectory }) : null}
+            {renderPane ? renderPane(agent, { containerWidth: currentRect.w, containerHeight: currentRect.h, isVisible, onDirectory }) : null}
             {isVisible && visibleUids.length > 1 && onClosePane && (
               <button
                 type="button"
