@@ -1,0 +1,127 @@
+// Shared harness: the production App on a fake React host with in-memory wires.
+// No browser, DOM renderer, OS input, installed app or remote endpoint.
+import assert from 'node:assert/strict';
+import * as w from '../src/lib/workspaceLayout.js';
+import { setNativeEngineForTests,resetNativeEngineForTests } from '../src/core/nativeCapabilities.js';
+import { DeviceManager } from '../src/core/devices.js';
+import { KEYS } from '../src/core/store.js';
+import { Fragment,loadComponentModules,mount,signals,elements,override,event } from './stage1-v2-component-fixture.js';
+import { MemoryWire,uid,CWD,devices,storage,until } from './stage1-v2-wire-fixture.js';
+
+export const leaf=uid=>({kind:'leaf',uid});
+export const split=(a,b,ratio=.5)=>({kind:'split',axis:'x',ratio,first:a,second:b});
+export const tab=(label,root,activeUid=w.getLeaves(root)[0]??null,pinned=false)=>({id:`tab-${label}`,uid:`tab-${label}`,root,activeUid,pinned,name:label,isCustomTitle:true,isBlank:root===null});
+export const setup=(tabs,id='one')=>w.createMultiWorkspace({tabs,activeTabId:`tab-${id}`});
+export const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+export const evt=(x,y)=>event({clientX:x,clientY:y,currentTarget:{setPointerCapture(){},releasePointerCapture(){}},target:{closest:()=>null}});
+export const box=(left,top,width,height)=>({clientWidth:width,clientHeight:height,getBoundingClientRect:()=>({left,top,width,height})});
+export const space=(host,cwd=CWD)=>uid(host,cwd);
+
+/** A tolerant stand-in for a mounted DOM node. */
+export const domNode=()=>Object.assign(box(0,0,300,500),signals(),{
+  style:{},scrollTop:0,scrollHeight:500,
+  classList:{add(){},remove(){},toggle(){},contains:()=>false},
+  contains:()=>false,closest:()=>null,matches:()=>false,querySelector:()=>null,querySelectorAll:()=>[],
+  getAnimations:()=>[],setAttribute(){},focus(){},blur(){},scrollIntoView(){},
+});
+export const fillRef=node=>{if(node.props.ref?.current===null)node.props.ref.current=domNode();};
+
+/** Render nested components down to host elements: [{type,props,children}] and text. */
+export function expand(node) {
+  if(Array.isArray(node))return node.flatMap(expand);
+  if(node===null||node===undefined||typeof node==='boolean')return [];
+  if(!node.props)return [String(node)];
+  if(node.type===Fragment)return expand(node.props.children);
+  if(typeof node.type!=='function')return [{type:node.type,props:node.props,children:expand(node.props.children)}];
+  const host=mount(node.type,node.props,fillRef);
+  const out=expand(host.run());
+  host.unmount();
+  return out;
+}
+export const hosts=(nodes,predicate)=>nodes.flatMap(n=>(typeof n==='string'?[]:[...(predicate(n)?[n]:[]),...hosts(n.children,predicate)]));
+
+/** The Spaces list as the user reads it from top to bottom. */
+export function spaceRows(f) {
+  const list=hosts(expand({type:f.Sidebar,props:f.side()}),n=>n.props.className==='spaces-list')[0];
+  assert.ok(list,'the Spaces list is on screen');
+  const rows=hosts(list.children,n=>n.props['data-space-key']);
+  return list.props.style?.flexDirection==='column-reverse'?rows.reverse():rows;
+}
+/** Items of the menu a right click opens, or null when no menu opens. */
+export function menuItems(f,open) {
+  open(f.side());
+  const menu=f.lookup(f.ContextMenu);
+  return menu.open?menu.items:null;
+}
+export const spaceMenu=(f,key)=>menuItems(f,s=>s.onSpaceMenu(evt(100,100),key));
+export const agentMenu=(f,key)=>menuItems(f,s=>s.onAgentMenu(evt(200,150),key));
+export const pick=(items,label)=>{
+  const item=items?.find(x=>x.label===label);
+  assert.ok(item,`menu offers ${label}; got ${JSON.stringify(items?.map(x=>x.label)??null)}`);
+  return item;
+};
+
+export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fetchImpl,width=900,nodes=false}={}){
+  loadComponentModules(t);
+  const mem=data??storage(),win=Object.assign(signals(),{screen:{availWidth:1280,availHeight:780},outerWidth:900,outerHeight:600}),watched=new Map(),raf=new Map(),sockets=[],native=[];
+  const managers=new Set();
+  const connectAll=DeviceManager.prototype.connectAll;
+  t.mock.method(DeviceManager.prototype,'connectAll',function(...args){managers.add(this);return connectAll.apply(this,args);});
+  const cleanup=[];
+  let lastRaf=0;
+  const stageEl=Object.assign(box(0,60,width,500),signals());
+  const strip=Object.assign(box(0,0,720,48),{querySelectorAll:()=>[]});
+  const doc=Object.assign(signals(),{documentElement:{setAttribute(){},getAttribute(){return null;},style:{}},activeElement:null,hasFocus:()=>true,elementFromPoint:()=>null,querySelector:s=>s==='.tb-tabbar'?strip:null});
+  const WebSocket=class extends MemoryWire {constructor(url){super(url);sockets.push(this);}};
+  const ResizeObserver=class{
+    constructor(cb){this.cb=cb;this.owned=new Set();}
+    observe(target){this.owned.add(target);if(!watched.has(target))watched.set(target,new Set());watched.get(target).add(this.cb);}
+    disconnect(){for(const target of this.owned)watched.get(target)?.delete(this.cb);}
+  };
+  const restore=override({window:win,document:doc,WebSocket,ResizeObserver,localStorage:mem,
+    ...(fetchImpl?{fetch:fetchImpl}:{}),
+    requestAnimationFrame:fn=>{raf.set(++lastRaf,fn);return lastRaf;},cancelAnimationFrame:id=>raf.delete(id)});
+  setNativeEngineForTests({platform,wsl:{checkEnvironment:async()=>{native.push('checkEnvironment');return {wsl_installed:false,ubuntu_installed:false};},...wsl}});
+  t.after(async()=>{
+    await Promise.resolve();
+    try {for(const fn of cleanup.reverse())fn();for(const dm of managers)dm.disconnectAll();}
+    finally{resetNativeEngineForTests();restore();}
+  });
+  const local={id:'local',name:'Local QA',url:'ws://127.0.0.1:9900/ws',token:''};
+  const seedDevices=[...devices,local];
+  mem.setItem(KEYS.checkedDevices,JSON.stringify(checked));
+  if(layout)mem.setItem(w.MULTI_WORKSPACE_STORAGE_KEY,w.serializeWorkspace(layout));
+  const [{default:App},{default:Sidebar},{default:SplitPanes},{default:AgentsList},{default:TerminalPane},{default:TabBar},
+    {default:DevicesPopover},{default:NewAgentDialog},{default:CloseAgentDialog},{default:ContextMenu},{default:Toast},
+    {default:AddDeviceDialog},{default:WslBootstrapCard}] = await Promise.all([
+    import('../src/App.jsx'),import('../src/components/sidebar/Sidebar.jsx'),import('../src/components/terminal/SplitPanes.jsx'),
+    import('../src/components/sidebar/AgentsList.jsx'),import('../src/components/terminal/TerminalPane.jsx'),import('../src/components/chrome/TabBar.jsx'),
+    import('../src/components/chrome/DevicesPopover.jsx'),import('../src/components/chrome/NewAgentDialog.jsx'),import('../src/components/chrome/CloseAgentDialog.jsx'),
+    import('../src/components/chrome/ContextMenu.jsx'),import('../src/components/chrome/Toast.jsx'),import('../src/components/chrome/AddDeviceDialog.jsx'),
+    import('../src/components/chrome/WslBootstrapCard.jsx'),
+  ]);
+  const app=mount(App,{seedDevices},nodes?fillRef:e=>{ if(e.props.ref?.current===null) e.props.ref.current={style:{}}; });
+  cleanup.push(()=>app.unmount());
+  const lookup=type=>elements(app.run(),e=>e.type===type)[0]?.props;
+  app.run();
+  const side=()=>lookup(Sidebar), stage=()=>lookup(SplitPanes), bar=()=>lookup(TabBar);
+  const wire=id=>sockets.filter(s=>new URL(s.url).hostname===`${id.toLowerCase()}.qa.invalid`).at(-1);
+  function auth(host,spaces){const socket=wire(host);assert.ok(socket,`expected opened ${host} transport attempt`);socket.open();socket.accept();socket.full(spaces);return socket;}
+  // The sidebar list is filtered by the followed Space, so read the unfiltered projection.
+  async function catalogVisible(key){return until(()=>side().spaces.some(sp=>sp.sessions.some(x=>x.uid===key))&&!side().closing[key]&&stage().agentByKey.get(key),'fresh sidebar listing');}
+  const terminal=key=>{const st=stage();const ag=st?.agentByKey.get(key);assert.ok(ag,`fixture expected live or retained ${key}`);return st.renderPane(ag,{containerWidth:400,containerHeight:300,isVisible:true}).props;};
+  const dataOf=()=>{app.run();return JSON.parse(mem.getItem(w.MULTI_WORKSPACE_STORAGE_KEY));};
+  const paneIds=()=>dataOf().tabs.map(x=>[x.id,w.getLeaves(x.root)]);
+  function toggle(id,checked){
+    if(!lookup(DevicesPopover))side().onToggleDevices();
+    lookup(DevicesPopover).onToggle(id,checked);
+    app.run();
+  }
+  return {win,doc,native,mem,lookup,side,stage,bar,terminal,dataOf,paneIds,wire,auth,catalogVisible,stageEl,strip,cleanup,
+    toggle,manager:()=>[...managers][0],
+    splitComponent:SplitPanes,Sidebar,TerminalPane,AgentsList,DevicesPopover,NewAgentDialog,CloseAgentDialog,ContextMenu,Toast,WslBootstrapCard,AddDeviceDialog,
+    run:()=>app.run(),
+    flushRaf(){for(const [id,fn] of [...raf]){raf.delete(id);fn();}},
+    measure(target){for(const cb of watched.get(target)||[])cb([{target,contentRect:{width:target.clientWidth,height:target.clientHeight}}]);},
+  };
+}
