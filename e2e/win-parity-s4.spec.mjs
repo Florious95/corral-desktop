@@ -489,8 +489,8 @@ const cases = {
       await say(app, 'look at these');
       const [seen] = await until(async () => { const s = await asked('look at these'); return s.length ? s : null; }, 'the model to be asked', 20000);
       await idle(app);
-      const kept = (await look('/files')).filter((x) => x.kind === 'upload'), note = kept.find((x) => x.sha256 === sha(NOTE)), picture = kept.find((x) => x.sha256 === sha(PICTURE)), [sent] = prompts(mark);
-      const got = { heavy, uploads: gate.asked(from, '/upload').length, note: !!note, picture: !!picture, paths: sent.attachment_paths, text: seen.text, pictures: seen.pictures.length };
+      const kept = (await look('/files')).filter((x) => x.kind === 'upload'), note = kept.find((x) => x.path.endsWith('-parity-note.txt') && x.sha256 === sha(NOTE)), picture = kept.find((x) => x.path.endsWith('-parity-picture.png') && x.sha256 === sha(PICTURE)), [sent] = prompts(mark);
+      const got = { heavy, uploads: gate.asked(from, '/upload').length, note: !!note, picture: !!picture, paths: sent.attachment_paths, text: seen.text, pictures: seen.pictures, wanted: sha(PICTURE) };
       return expect(!heavy && got.uploads === 2 && note && picture && same(sent.attachment_paths, [picture.path]) && seen.text.includes(note.path) && !seen.text.includes(picture.path) && same(seen.pictures, [sha(PICTURE)]), 'lost or changed', got);
     });
     await step('without a connection nothing is lost and nothing is sent later by itself', async () => {
@@ -510,6 +510,8 @@ const cases = {
     });
     await step('cut off before the answer: the message is marked unconfirmed and never repeated', async () => {
       await idle(app, 45000);
+      // Words only: with a file, the answer held back would be that of its upload, before the message is sent.
+      if (await ask(app, 'control', '移除 parity-note.txt')) { await press(app, '移除 parity-note.txt'); await until(async () => !(await ask(app, 'control', '移除 parity-note.txt')), 'the file to leave the box'); }
       if ((await ask(app, 'draft')).text !== 'offline words') { await clear(app); await write(app, 'offline words'); }
       const mark = app.sent.length;
       gate.hold();
