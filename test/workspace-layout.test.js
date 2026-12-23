@@ -579,17 +579,22 @@ test('workspaceLayout: three iron laws - dedup jump, preview slot, blank-tab com
   assert.deepEqual(getLeaves(mw.root), ['s2', 's3']);
 });
 
-test('workspaceLayout: closing all panes in a tab restores isBlank status', () => {
-  let mw = createMultiWorkspace();
-  mw = smartOpenSession(mw, 's1');
-  assert.equal(isBlankTab(mw.tabs[0]), false);
-
-  // 关闭该窗格
+test('workspaceLayout: last pane is retained by local close; closing its tab restores an implicit blank', () => {
+  let mw = smartOpenSession(createMultiWorkspace(), 's1');
+  const tabId = mw.activeTabId;
   mw = closeWorkspacePane(mw, 's1');
-  assert.equal(isBlankTab(mw.tabs[0]), true);
+  assert.equal(mw.activeTabId, tabId);
+  assert.equal(isBlankTab(mw.tabs[0]), false);
+  assert.deepEqual(getLeaves(mw.root), ['s1']);
+  assert.equal(mw.activeUid, 's1');
 
-  // 变为空白卡后，再次点击 s2 可以重新填入
+  mw = closeWorkspaceTab(mw, tabId);
+  assert.equal(mw.tabs.length, 1);
+  assert.equal(isBlankTab(mw.tabs[0]), true);
+  assert.equal(mw.tabs[0].isImplicitBlank, true);
+
   mw = smartOpenSession(mw, 's2');
+  assert.deepEqual(getLeaves(mw.root), ['s2']);
   assert.equal(mw.activeUid, 's2');
   assert.equal(isBlankTab(mw.tabs[0]), false);
 });

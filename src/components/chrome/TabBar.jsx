@@ -2,6 +2,7 @@ import React, { useMemo, useState, useRef, useEffect, useLayoutEffect, useCallba
 import ProviderIcon from '../sidebar/ProviderIcon.jsx';
 import { XIcon, PlusIcon, TerminalIcon } from '../../lib/icons.jsx';
 import { getLeaves, isBlankTab } from '../../lib/workspaceLayout.js';
+import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -390,7 +391,7 @@ export default function TabBar({
         type="button"
         className="tb-btn tb-tab-add"
         data-tauri-drag-region="false"
-        title="新建工作台标签页 (Cmd+T)"
+        title={`新建工作台标签页 (${nativeCapabilities.platform === 'windows' ? 'Ctrl+T' : 'Cmd+T'})`}
         aria-label="新建工作台标签页"
         onClick={onCreateTab}
       >
