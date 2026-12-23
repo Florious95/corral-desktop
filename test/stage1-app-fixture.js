@@ -15,14 +15,15 @@ export const setup=(tabs,id='one')=>w.createMultiWorkspace({tabs,activeTabId:`ta
 export const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export const evt=(x,y)=>event({clientX:x,clientY:y,currentTarget:{setPointerCapture(){},releasePointerCapture(){}},target:{closest:()=>null}});
 export const box=(left,top,width,height)=>({clientWidth:width,clientHeight:height,getBoundingClientRect:()=>({left,top,width,height,right:left+width,bottom:top+height})});
-export const space=(host,cwd=CWD)=>uid(host,cwd);
+/** Sidebar row key and selection: the directory alone, whichever host has it (win:diff/sidebar/scope). */
+export const space=(host,cwd=CWD)=>cwd;
 
 /** A tolerant stand-in for a mounted DOM node. */
 export const domNode=()=>Object.assign(box(0,0,300,500),signals(),{
   style:{},children:[],scrollTop:0,scrollHeight:500,
   classList:{add(){},remove(){},toggle(){},contains:()=>false},
   contains:()=>false,closest:()=>null,matches:()=>false,querySelector:()=>null,querySelectorAll:()=>[],
-  getAnimations:()=>[],setAttribute(){},focus(){},blur(){},select(){},setSelectionRange(){},scrollIntoView(){},
+  getAnimations:()=>[],setAttribute(){},focus(){},blur(){},click(){},select(){},setSelectionRange(){},scrollIntoView(){},
 });
 /** DOM nodes handed to callback refs, by callback. */
 export const domOf=new WeakMap();
@@ -66,9 +67,12 @@ export const pick=(items,label)=>{
   return item;
 };
 
-export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fetchImpl,width=900,nodes=false}={}){
+/** The close item of a session menu, for tests that are not about its wording. */
+export const pickClose=items=>pick(items,items?.find(x=>x.label.startsWith('关闭'))?.label??'关闭 agent-cli');
+
+export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fetchImpl,width=900,nodes=false,shell={},seed=[]}={}){
   loadComponentModules(t);
-  const mem=data??storage(),win=Object.assign(signals(),{screen:{availWidth:1280,availHeight:780},outerWidth:900,outerHeight:600}),watched=new Map(),raf=new Map(),sockets=[],native=[];
+  const mem=data??storage(),win=Object.assign(signals(),{screen:{availWidth:1280,availHeight:780},outerWidth:900,outerHeight:600},shell),watched=new Map(),raf=new Map(),sockets=[],native=[];
   const managers=new Set();
   const connectAll=DeviceManager.prototype.connectAll;
   t.mock.method(DeviceManager.prototype,'connectAll',function(...args){managers.add(this);return connectAll.apply(this,args);});
@@ -93,7 +97,7 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
     finally{resetNativeEngineForTests();restore();}
   });
   const local={id:'local',name:'Local QA',url:'ws://127.0.0.1:9900/ws',token:''};
-  const seedDevices=[...devices,local];
+  const seedDevices=[...devices,local,...seed];
   mem.setItem(KEYS.checkedDevices,JSON.stringify(checked));
   if(layout)mem.setItem(w.MULTI_WORKSPACE_STORAGE_KEY,w.serializeWorkspace(layout));
   const [{default:App},{default:Sidebar},{default:SplitPanes},{default:AgentsList},{default:TerminalPane},{default:TabBar},
@@ -124,9 +128,9 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
     lookup(DevicesPopover).onToggle(id,checked);
     app.run();
   }
-  return {win,doc,native,mem,lookup,side,stage,bar,terminal,dataOf,paneIds,wire,auth,catalogVisible,stageEl,strip,cleanup,
+  return {win,doc,native,mem,sockets,lookup,side,stage,bar,terminal,dataOf,paneIds,wire,auth,catalogVisible,stageEl,strip,cleanup,
     toggle,manager:()=>[...managers][0],
-    splitComponent:SplitPanes,Sidebar,TerminalPane,AgentsList,DevicesPopover,NewAgentDialog,CloseAgentDialog,ContextMenu,Toast,WslBootstrapCard,AddDeviceDialog,
+    splitComponent:SplitPanes,Sidebar,TabBar,TerminalPane,AgentsList,DevicesPopover,NewAgentDialog,CloseAgentDialog,ContextMenu,Toast,WslBootstrapCard,AddDeviceDialog,
     run:()=>app.run(),
     flushRaf(){for(const [id,fn] of [...raf]){raf.delete(id);fn();}},
     measure(target){for(const cb of watched.get(target)||[])cb([{target,contentRect:{width:target.clientWidth,height:target.clientHeight}}]);},

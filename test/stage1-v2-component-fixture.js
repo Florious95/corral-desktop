@@ -150,6 +150,8 @@ export class TerminalView {
   updateFont(){} pauseRendering(){} resumeRendering(){} blur(){} dispose(){} setDark(){}
   focus(){this.container.focusCalls=(this.container.focusCalls??0)+1;}
   clearFixedGrid(){} setFixedGrid(){}
+  /** At the local top in these tests; the real conditions are TerminalView's own. */
+  handleHistoryWheel(deltaY){if(deltaY>=0)return false;this.opts.onHistoryBoundary?.();return true;}
   writeSnapshot(bytes){this.container.paint?.('snapshot',bytes);}
   writeDelta(bytes){this.container.paint?.('delta',bytes);}
 }

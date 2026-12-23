@@ -2,7 +2,7 @@
 // keep their contrast. Contract: win:diff/chrome/dialogs, win:diff/chrome/surfaces, shared:sidebar/glyph.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, leaf, tab, setup, space, agentMenu, pick } from './stage1-app-fixture.js';
+import { fixture, leaf, tab, setup, agentMenu, pickClose } from './stage1-app-fixture.js';
 import { R, S, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 import { live, screen, inApp } from './live-tree.js';
 import {
@@ -31,8 +31,8 @@ async function app(t) {
 }
 const OPEN = {
   settings: (f) => f.side().onOpenSettings(),
-  'new agent': (f) => f.side().onNewAgent(space('A')),
-  'close confirmation': (f) => pick(agentMenu(f, A), '关闭').onClick(),
+  'new agent': (f) => f.side().onNewAgent(f.side().spaces[0].key),
+  'close confirmation': (f) => pickClose(agentMenu(f, A)).onClick(),
   'add device': (f) => { f.side().onToggleDevices(); f.lookup(f.DevicesPopover).onAddDevice(); },
   devices: (f) => f.side().onToggleDevices(),
   menu: (f) => agentMenu(f, A),

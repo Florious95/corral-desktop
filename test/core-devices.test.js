@@ -86,7 +86,7 @@ test('auth → listing → aggregated model carries uid/spaceKey/device name', a
 
     // Device projection: state visible, token never.
     const [dev] = t.dm.devices;
-    assert.deepEqual(Object.keys(dev).sort(), ['checked', 'id', 'lastError', 'name', 'state', 'url']);
+    assert.deepEqual(Object.keys(dev).sort(), ['checked', 'hostId', 'id', 'lastError', 'name', 'state', 'url']);
     assert.equal(dev.state, 'ready');
     await waitFor(() => t.events.models > 0 && t.events.devices > 0, 'model and device notifications');
     // Tokens live in storage only, never in the published model.

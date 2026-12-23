@@ -2,13 +2,22 @@
 // Contract: win:diff/draw/historydock, shared:draw/paging.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, leaf, split, tab, setup, evt, fillRef, domNode, pick } from './stage1-app-fixture.js';
+import { fixture, leaf, split, tab, setup, evt, fillRef, domNode, pick, sleep } from './stage1-app-fixture.js';
+import { event, mount } from './stage1-v2-component-fixture.js';
 import { R, S, uid, rows, catalog, until } from './stage1-v2-wire-fixture.js';
 import { screen } from './live-tree.js';
 import { MODES, all, ancestors, byClass, has, accessibleName, computed, color, hex, shadows, text } from './css-cascade.js';
 import { BINARY_KIND, encodeBinary } from '../src/core/binary.js';
 
 const A = uid('A'), AS = uid('A', S);
+/** One wheel event over a terminal: its host sees it on the way down, and on the way up only if nobody stopped it. */
+function wheel(host, deltaY = -120) {
+  let stopped = false;
+  const e = event({ deltaY, deltaMode: 0, stopPropagation() { stopped = true; }, stopImmediatePropagation() { stopped = true; } });
+  host.emit('wheel', e, true);
+  if (!stopped) host.emit('wheel', e, false);
+  return e;
+}
 async function app(t, { collapsed = false, layout = setup([tab('one', leaf(A)), tab('two', leaf(AS))]) } = {}) {
   const f = await fixture(t, { platform: 'windows', nodes: true, layout });
   const wire = f.auth('A', [catalog(rows([R, S]))]);
@@ -30,14 +39,14 @@ async function app(t, { collapsed = false, layout = setup([tab('one', leaf(A)), 
     saved: () => f.mem.getItem('corral.collapsed'),
     sent: () => wire.sent.filter((m) => m.type === 'resize' || m.type === 'subscribe').length,
     shown: (key) => byClass(dom(), 'pane-host').find((p) => !has(p, 'is-hidden') && (p.attrs['data-uid'] ?? p.attrs['data-pane-uid'] ?? key) === key),
-    /** Scroll up at the top of the terminal of `ref` and answer the request. */
+    /** Turn the wheel up over the terminal of `ref`, which is at its top, and answer the request. */
     async open(ref = R, fromLine = -80, lineCount = 3, body = '一行\r\nsecond\r\nthird') {
       const hosts = byClass(dom(), 'terminalpane-host').map((n) => n.props.ref.current);
       const host = hosts.find((h) => h?.view && (h.view.opts.traceRef ?? '').endsWith(ref));
       assert.ok(host, 'the terminal is mounted');
       Object.assign(host.view, { rows: 24, cols: 80 });
       const before = wire.of('scrollback').length;
-      host.view.opts.onHistoryBoundary();
+      wheel(host);
       const ask = wire.of('scrollback').slice(before).at(-1);
       assert.ok(ask, 'an older page is requested');
       s.answer(ref, ask, fromLine, lineCount, body);
@@ -165,4 +174,54 @@ test('a late answer to a request already sent reopens the panel after it was clo
   s.answer(R, ask, -130, 50, 'older');
   await until(() => s.panels().length === 1, 'the matching answer shows');
   assert.equal(inStage(s.panels()[0]), false);
+});
+/** The real pane over the real xterm buffer; `turn` is one wheel event on its host. */
+async function pane(t) {
+  const f = await fixture(t, { layout: setup([tab('one', leaf(A))]) });
+  const wire = f.auth('A', [catalog(rows([R]))]);
+  await f.catalogVisible(A);
+  const host = Object.assign(domNode(), { isConnected: true, realBuffer: true });
+  const view = mount(f.TerminalPane, f.terminal(A), (e) => { if (e.type === 'div') e.props.ref.current = host; });
+  f.cleanup.push(() => view.unmount());
+  view.run();
+  const { term } = host.view;
+  return { term, turn: (deltaY) => wheel(host, deltaY), asked: () => wire.of('scrollback').length, scrolled: () => wire.of('scroll_wheel').map((m) => m.delta), type: (s) => new Promise((done) => term.write(s, done)) };
+}
+test('one real wheel turn at the top asks for one page and still scrolls the remote once', async (t) => {
+  const p = await pane(t);
+  const e = p.turn(-120);
+  assert.equal(e.defaultPrevented, true);
+  assert.equal(p.asked(), 1);
+  p.turn(-120);
+  assert.equal(p.asked(), 1, 'the next turn is within 400 ms');
+  await until(() => p.scrolled().length, 'the remote scrolls');
+  await sleep(80);
+  assert.deepEqual(p.scrolled(), [-6], 'both turns, once each');
+  p.turn(120);
+  await until(() => p.scrolled().length === 2, 'down');
+  assert.deepEqual([p.scrolled()[1], p.asked()], [3, 1]);
+});
+test('a program that owns the screen or the mouse gets the wheel without a history request', async (t) => {
+  const p = await pane(t);
+  await p.type('\x1b[?1049h');
+  p.turn(-120);
+  await p.type('\x1b[?1049l\x1b[?1000h');
+  p.turn(-120);
+  assert.equal(p.asked(), 0);
+  await until(() => p.scrolled().length, 'the remote scrolls');
+  await p.type('\x1b[?1000l');
+  p.turn(-120);
+  assert.equal(p.asked(), 1, 'back at a plain prompt the same turn asks');
+});
+test('the wheel over the panel itself neither asks for a page nor scrolls the remote', async (t) => {
+  const s = await app(t);
+  await s.open();
+  const before = s.wire.of('scrollback').length;
+  await sleep(80);
+  const scrolled = s.wire.of('scroll_wheel').length;
+  const body = byClass(s.dom(), 'terminalpane-history-body')[0];
+  for (const n of ancestors(body)) n.props?.onWheel?.(event({ deltaY: -120, deltaMode: 0 }));
+  if (body.props.ref?.current?.emit) wheel(body.props.ref.current);
+  await sleep(80);
+  assert.deepEqual([s.wire.of('scrollback').length, s.wire.of('scroll_wheel').length], [before, scrolled]);
 });

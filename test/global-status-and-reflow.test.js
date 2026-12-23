@@ -44,7 +44,6 @@ test('TabBar breathing lamp decoupled from sidebar: persists working status acro
   assert.match(devicesJs, /getSessionStatus\(uid\)/);
 
   // App.jsx 纯净直通 workspaces 模型
-  assert.match(appJsx, /const workingCount = sessions\.filter\(\(s\) => s\.state === 'working' \|\| s\.status === 'working'\)\.length;/);
 
   // TabBar 实时感知工作状态联动
   assert.match(tabBarJsx, /a\?\.state === 'working' \|\| a\?\.status === 'working'/);

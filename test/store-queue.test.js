@@ -191,3 +191,20 @@ test('loadDevicesSecure propagates underlying errors without silently returning 
   else delete globalThis.window;
 });
 
+test('the secure save carries the host id and routes of a paired host and nothing else new', async () => {
+  const backend = secureBackend();
+  globalThis.window = { __TAURI_INTERNALS__: {} };
+  setSecureStoreForTests({ load: async () => backend.store, lock: () => backend.store.lock() });
+  try {
+    const plain = { id: 'd0', name: 'Plain', url: 'ws://192.168.7.21:9900/ws', token: 't' };
+    const paired = { id: 'd1', name: 'Paired', url: 'ws://192.168.7.20:9900/ws', token: 't', hostId: 'QA-host-id', routes: ['ws://100.90.1.2:9900/ws'] };
+    saveDevices([{ ...plain, checked: true }, { ...paired, checked: true, state: 'ready' }]);
+    backend.release();
+    await flushSecureSaves();
+    assert.deepEqual(backend.value, [plain, paired]);
+    assert.deepEqual(await loadDevicesSecure(), [plain, paired]);
+  } finally {
+    setSecureStoreForTests(null);
+    delete globalThis.window;
+  }
+});

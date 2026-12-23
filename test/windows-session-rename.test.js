@@ -46,6 +46,11 @@ test('isSameSpaceKey accurately identifies Windows drive path and WSL POSIX path
   );
 });
 
+test('sidebar rows compare the directory alone: every spelling and every device gives one row key', async () => {
+  const { directoryOf } = await import('../src/lib/workspaceRows.js');
+  for (const key of ['dev1::/mnt/c/code', 'dev2::/mnt/c/code', 'dev1::C:\\code', '/mnt/c/code']) assert.equal(directoryOf(key), '/mnt/c/code', key);
+});
+
 test('DeviceManager updates session name on list_delta changed_sessions in WSL environment', async () => {
   const events = { models: [] };
   const dm = new DeviceManager({
