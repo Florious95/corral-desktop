@@ -46,6 +46,8 @@ const EXPECT = {
     ring: [255, 255, 255, 0.07],
     ringActive: [255, 255, 255, 0.14],
     accent: [143, 170, 220],
+    dialog: [30, 36, 45, 1],
+    popover: [39, 47, 58, 1],
   },
   light: {
     canvas: [236, 234, 229, 1],
@@ -53,6 +55,8 @@ const EXPECT = {
     ring: [42, 36, 25, 0.08],
     ringActive: [42, 36, 25, 0.16],
     accent: [46, 88, 152],
+    dialog: [252, 251, 249, 1],
+    popover: [252, 251, 249, 1],
   },
 };
 const OLD_OUTLINE = [92, 121, 163]; // #5C79A3
@@ -136,7 +140,8 @@ window.__fc = {
   resizer() { const el = this.visible('.split-resizer')[0]; return el ? { rect: this.rect(el), decor: this.decor(el) } : null; },
   surface(sel) { const el = this.visible(sel)[0]; return el ? { rect: this.rect(el), ...this.style(el) } : null; },
   rowCenter(index) {
-    const rows = this.visible('.agents-row:not(.is-open)');
+    const saved = localStorage.getItem('corral.workspace.v2') || '';
+    const rows = this.visible('.agents-row').filter((row) => !saved.includes(JSON.stringify(row.dataset.agentKey)));
     const el = rows[index];
     if (!el) return null;
     const r = el.getBoundingClientRect();
@@ -263,8 +268,9 @@ async function main() {
     const p = single[0].rect;
     check(2, 'dark: the stage card leaves the canvas gutter on the right and bottom', near(win.width - p.right, GUTTER) && near(win.height - p.bottom, GUTTER), { pane: p, win });
     if (darkCard) check(2, 'dark: the stage card is one gutter away from the sidebar card', near(p.left - darkCard.rect.right, GUTTER), { pane: p.left, sidebarRight: darkCard.rect.right });
-    // Split: drag the second session out of the list onto the right part of the pane.
-    await dragPath(second, { x: p.right - 30, y: p.top + p.height / 2 }, 20);
+    // Split: drag the second session straight across onto the right part of the pane;
+    // crossing another row on the way would select rows instead.
+    await dragPath(second, { x: p.right - 30, y: second.y }, 20);
   }
   const split = await checkPanes('dark', 2);
   if (split.length === 2) {
@@ -300,19 +306,20 @@ async function main() {
   // ——— Step 3: menu, dialog and popover are cards ———
   const checkSurfaces = async (mode) => {
     const want = EXPECT[mode];
-    const surface = async (label, sel) => {
+    const surface = async (label, sel, colour) => {
       const s = await evaluate(`__fc.surface(${JSON.stringify(sel)})`);
       check(3, `${mode}: ${label} is a card with a 10px corner, the card ring and a shadow`, !!s && s.radius === '10px' && hasColor(strokeText(s), want.ring) && s.shadow !== 'none', { surface: s });
+      check(3, `${mode}: ${label} is opaque and has its own colour`, !!s && s.opacity === '1' && hasColor(s.bg, colour), { bg: s?.bg, colour });
     };
     const row = await evaluate(`(() => { const el = __fc.visible('.agents-row')[0]; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
     await click(row.x, row.y, 'right');
-    await surface('the context menu', '.cm');
+    await surface('the context menu', '.cm', want.popover);
     await clickSel('.cm-overlay');
     await clickSel('.sidebar-settings-btn');
-    await surface('the settings dialog', '.chr-dialog');
+    await surface('the settings dialog', '.chr-dialog', want.dialog);
     await clickSel('.settings-done');
     await clickSel('.sidebar-devices');
-    await surface('the devices popover', '.dp');
+    await surface('the devices popover', '.dp', want.popover);
     await clickSel('.dp-overlay');
   };
   await checkSurfaces('dark');
