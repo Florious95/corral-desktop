@@ -49,7 +49,7 @@ export function createNearbyDiscovery({ start, whoami, excludedHostIds = [], onC
   const stop = async () => {
     const ended = scan;
     scan = null;
-    try { (await ended?.stopNative)?.(); } catch { /* the scan never started or is already gone */ }
+    try { await (await ended?.stopNative)?.(); } catch { /* the scan never started or is already gone */ }
   };
 
   return {

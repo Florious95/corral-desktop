@@ -1031,7 +1031,7 @@
 .add-source:hover:not(:disabled) {
   background-color: var(--hover-2);
 }
-.add-source:active:not(:disabled) {
+.add-source:active:where(:hover):not(:disabled) {
   background-color: var(--active-1);
 }
 .add-source:disabled {
