@@ -20,19 +20,26 @@ test('a terminal pane has no header; its menu offers the conversation only where
     assert.deepEqual(frames(v), [], JSON.stringify(options));
   }
 });
-test('switching changes only this pane: the terminal keeps its subscription and size and is out of reach', async (t) => {
+test('covering the terminal sends nothing for it; a confirmed process change subscribes it once more, same size', async (t) => {
   const u = await chat(t);
-  const terminal = () => u.wire.sent.filter((m) => ['subscribe', 'unsubscribe', 'resize'].includes(m.type)).length, n = terminal();
+  const terminal = () => u.wire.sent.filter((m) => ['subscribe', 'unsubscribe', 'resize'].includes(m.type)), [first, ...others] = terminal();
+  assert.deepEqual([first.type, others], ['subscribe', []]);
   await u.open();
+  assert.deepEqual(terminal(), [first], 'only the display changed');
   assert.ok(u.says('第一行') && u.button('会话操作'));
   const hidden = () => byClass(u.pane(), 'terminalpane-host').every((h) => ancestors(h).some((x) => x.attrs['aria-hidden'] === 'true' || x.attrs['aria-hidden'] === true || x.attrs.inert !== undefined || x.attrs.hidden !== undefined || computed(x, MODES[0]).get('display') === 'none' || computed(x, MODES[0]).get('visibility') === 'hidden'));
   assert.ok(hidden(), 'the terminal is not visible or reachable');
   await u.click(all(u.pane(), (n) => ['button', 'input'].includes(n.tag) && accessibleName(n) === '终端')[0]);
   assert.deepEqual(u.sent('switch_mode').map((p) => p.command), [{ type: 'switch_mode', mode: 'tui', force: false }]);
   assert.ok(u.says('正在切换到终端…'));
+  assert.deepEqual(terminal(), [first], 'nothing before the host confirms');
+  // The host replaced the pane's process and ended its terminal stream.
   await u.receive('conversation_event', { ref: R, event: { type: 'worker_mode', mode: 'tui' } });
   assert.ok(!u.composer() && !u.button('会话操作'));
-  assert.equal(terminal(), n);
+  assert.deepEqual(terminal(), [first, first], 'one new subscription, no resize or unsubscribe');
+  await u.receive('conversation_event', { ref: R, event: { type: 'worker_mode', mode: 'tui' } });
+  await u.ready({ mode: 'tui' });
+  assert.deepEqual(terminal(), [first, first], 'the same mode reported again is no new process');
 });
 test('the header names the session, the model and what is going on', async (t) => {
   const u = await chat(t, { name: '修<b>登录</b>' });

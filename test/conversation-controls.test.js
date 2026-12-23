@@ -79,6 +79,22 @@ test('commands with an empty, spaced or repeated name are dropped, and a new con
   await r.drop();
   assert.doesNotMatch(json([r.state().commands, r.state().models]), /看改动|甲模型/);
 });
+test('a changed model that the session never reports ends as unknown after 15 s and frees the picker', async (t) => {
+  const r = await rig(t).gui();
+  await catalogs(r);
+  const before = r.state().session.model;
+  await r.do((c) => c.chooseModel('prov-z', 'model-z'));
+  await r.respond(r.commands('set_model')[0], { data: {} });
+  await r.respond(r.commands('get_available_thinking_levels').at(-1), { data: { levels: ['off'] } });
+  const asked = r.commands('get_state').length;
+  await r.advance(14_000);
+  assert.ok(r.state().models.pending, 'still waiting');
+  assert.doesNotMatch(json(r.state().models), /超时/);
+  await r.advance(1_100);
+  assert.equal(r.state().models.pending, null, 'it can be refreshed');
+  assert.match(json(r.state().models), /超时/);
+  assert.deepEqual([r.state().session.model, r.commands('get_state').length, r.commands('set_model').length], [before, asked, 1], 'not shown as chosen, nothing sent again');
+});
 test('settings wait while a message is being confirmed', async (t) => {
   const r = await rig(t, { caps: BASIC }).gui();
   await catalogs(r);
