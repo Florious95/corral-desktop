@@ -225,8 +225,8 @@ export default function AgentsList({
     onPointerDown?.(e, ag, { row, right: column.right, sweep });
   }, [closing, sorted, tops, onPicksChange, onPointerDown]);
 
-  const handleClick = useCallback((key) => {
-    if (!swept.current) onOpen(key);
+  const handleClick = useCallback((key, gesture) => {
+    if (!swept.current) onOpen(key, gesture);
   }, [onOpen]);
 
   const { start, end } = visibleWindow(sorted.length, renderTop, vpH);
