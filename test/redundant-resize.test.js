@@ -28,7 +28,8 @@ test('App does not wire TerminalPane onResize to a second network resize', () =>
 test('TerminalPane requests a same-grid snapshot when delta writes overflow', () => {
   const terminalPane = source('src/components/terminal/TerminalPane.jsx');
   assert.match(terminalPane, /onWriteBackpressure:/);
-  assert.match(terminalPane, /sendIfNeeded\(\{ type: 'subscribe', rows: grid\.rows, cols: grid\.cols \}, 'write_backpressure'/);
+  assert.match(terminalPane, /onWriteBackpressure: \(\) => resubscribe\('write_backpressure'\)/);
+  assert.match(terminalPane, /const resubscribe = \(reason\) => \{\s*const grid = gate\.grid;\s*if \(grid\) sendIfNeeded\(\{ type: 'subscribe', rows: grid\.rows, cols: grid\.cols \}, reason, \{ force: true \}\);/);
   const listenerAttach = terminalPane.indexOf('const off = attach ? attach(handleBinary) : null;');
   const open = terminalPane.indexOf('view.open();');
   assert.ok(listenerAttach >= 0 && listenerAttach < open, 'binary frame listener attaches before initial subscribe');

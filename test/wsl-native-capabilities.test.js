@@ -358,8 +358,8 @@ test('App.jsx integrates fast, idempotent WSL startup and single-flight connecti
   assert.doesNotMatch(appJsx, /}, 1000\)/);
   assert.doesNotMatch(appJsx, /8000\)/);
 
-  // 4. 条件渲染保护：仅在 Windows 且本地未连接且非 idle 时展示引导卡片
-  assert.match(appJsx, /isWindows && !anyDeviceOnline && wslState !== 'idle'/);
+  // 4. 条件渲染保护：仅在 Windows 且本地未连接、没有对话视图在显示且非 idle 时展示引导卡片
+  assert.match(appJsx, /isWindows && !anyDeviceOnline && !conversing && wslState !== 'idle'/);
   assert.match(appJsx, /<WslBootstrapCard/);
 
   // 5. 自动获取并注入 Local 令牌直通认证
