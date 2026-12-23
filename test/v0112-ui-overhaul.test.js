@@ -46,7 +46,7 @@ test('Issue #252: Settings button has dedicated interactive region separated fro
   assert.match(sidebarCss, /\.sidebar-footer\s*\{[^}]*display:\s*flex;/);
   assert.match(sidebarCss, /\.sidebar-settings-btn\s*\{[^}]*width:\s*34px;/);
   assert.match(sidebarCss, /\.sidebar-settings-btn\s*\{[^}]*height:\s*34px;/);
-  assert.match(sidebarCss, /\.sidebar-settings-btn:hover\s*\{[^}]*transform:\s*rotate/);
+  assert.doesNotMatch(sidebarCss, /\.sidebar-settings-btn[^{}]*\{[^}]*rotate/);
 });
 
 test('Issue #254: AgentsList streamlines session row to three core elements without redundant text', async () => {

@@ -53,7 +53,8 @@ test('settings: six font pills expose a single active primary font, including th
     assert.equal((html.match(/aria-pressed="(?:true|false)"/g) || []).length, 6);
     assert.equal((html.match(/aria-pressed="true"/g) || []).length, 1);
     const expected = family.split(',')[0].replaceAll('"', '');
-    assert.ok(html.includes(`aria-pressed="true">${expected}</button>`));
+    const pressed = html.match(/<button[^>]*aria-pressed="true"[^>]*>([\s\S]*?)<\/button>/)[1].replace(/<[^>]+>/g, '').trim();
+    assert.ok(pressed.startsWith(expected), pressed);
   }
 });
 
@@ -74,7 +75,8 @@ test('settings: custom font input stays available without falsely selecting a pr
   const html = render({ 'terminal.fontFamily': 'My Local Font, monospace' });
   assert.match(input(html, 'terminal.fontFamily'), /value="My Local Font, monospace"/);
   assert.doesNotMatch(html, /aria-pressed="true"/);
-  assert.match(html, /使用本机已安装的字体/);
+  // Text cannot be measured here, so nothing is claimed about installed fonts.
+  assert.doesNotMatch(html, /正在使用|未安装/);
 });
 
 test('settings: range, precise text input and preview share the persisted size', () => {
@@ -82,7 +84,7 @@ test('settings: range, precise text input and preview share the persisted size',
   assert.match(html, /type="range" min="10" max="24" step="1"[^>]*value="18"/);
   assert.match(input(html, 'terminal.fontSize'), /type="text" inputMode="numeric"/);
   assert.match(input(html, 'terminal.fontSize'), /value="18"/);
-  assert.match(html, /class="settings-preview-sample" style="font-family:Menlo, monospace;font-size:18px"/);
+  assert.match(html, /class="settings-preview-sample" style="font-family:[^"]*Menlo[^"]*;font-size:18px"/);
   assert.match(html, /Aa Bb 012345 · 清晰可见/);
 });
 

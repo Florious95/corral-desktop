@@ -5,7 +5,6 @@ import { readFile } from 'node:fs/promises';
 import {
   getFontMetrics,
   computeGridDimensions,
-  setCachedFontMetrics,
   clearFontMetricsCache,
 } from '../src/term/fontMetrics.js';
 import { TerminalView } from '../src/term/TerminalView.js';
@@ -46,21 +45,20 @@ class FakeTerminal {
 
 test('fontMetrics: measures, normalizes and caches monospace font width and height', () => {
   clearFontMetricsCache();
-  const m1 = getFontMetrics({ fontFamily: 'monospace', fontSize: 13, lineHeight: 1.25 });
+  const m1 = getFontMetrics({ fontFamily: 'monospace', fontSize: 13, density: 1 });
   assert.ok(m1.cellWidth > 0, 'cellWidth must be greater than 0');
   assert.ok(m1.cellHeight > 0, 'cellHeight must be greater than 0');
   assert.equal(m1.w, m1.cellWidth);
   assert.equal(m1.h, m1.cellHeight);
 
   // Second call must return identical cached reference (0ms cost, zero layout thrashing)
-  const m2 = getFontMetrics({ fontFamily: 'monospace', fontSize: 13, lineHeight: 1.25 });
+  const m2 = getFontMetrics({ fontFamily: 'monospace', fontSize: 13, density: 1 });
   assert.strictEqual(m1, m2, 'subsequent calls must return cached reference');
 
-  // Cache test helper injection works
-  setCachedFontMetrics('custom-mono:14:1.25', { cellWidth: 8.4, cellHeight: 18 });
-  const m3 = getFontMetrics({ fontFamily: 'custom-mono', fontSize: 14, lineHeight: 1.25 });
-  assert.equal(m3.cellWidth, 8.4);
-  assert.equal(m3.cellHeight, 18);
+  // The display density is part of the cache key
+  const m3 = getFontMetrics({ fontFamily: 'monospace', fontSize: 13, density: 2 });
+  assert.notStrictEqual(m3, m1, 'another density must not reuse the entry');
+  assert.strictEqual(getFontMetrics({ fontFamily: 'monospace', fontSize: 13, density: 2 }), m3);
 });
 
 test('fontMetrics: computeGridDimensions performs pure mathematical projection without DOM layout reads', () => {

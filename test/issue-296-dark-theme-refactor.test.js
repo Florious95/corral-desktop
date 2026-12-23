@@ -220,7 +220,7 @@ test('Issue #296: monochrome provider marks follow the theme text colour, not an
   // The old invert filter would also invert a mask painted in --text, so it must be gone.
   assert.doesNotMatch(css, /\.provider-icon\.is-monochrome\s*\{[^}]*filter:/);
   // Dark re-tint now comes from --text itself (Light #3A3835 / Dark #E5E7EB).
-  assert.match(providerIconJsx, /backgroundColor:\s*'var\(--text\)'/);
+  assert.match(providerIconJsx, /backgroundColor:[^,\n]*'var\(--text\)'/);
   assert.match(providerIconJsx, /maskImage:\s*`url\("\$\{src\}"\)`/);
 });
 

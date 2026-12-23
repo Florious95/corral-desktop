@@ -5,7 +5,7 @@ import * as w from '../src/lib/workspaceLayout.js';
 import { setNativeEngineForTests,resetNativeEngineForTests } from '../src/core/nativeCapabilities.js';
 import { DeviceManager } from '../src/core/devices.js';
 import { KEYS } from '../src/core/store.js';
-import { Fragment,loadComponentModules,mount,signals,elements,override,event } from './stage1-v2-component-fixture.js';
+import { Fragment,Portal,loadComponentModules,mount,signals,elements,override,event } from './stage1-v2-component-fixture.js';
 import { MemoryWire,uid,CWD,devices,storage,until } from './stage1-v2-wire-fixture.js';
 
 export const leaf=uid=>({kind:'leaf',uid});
@@ -19,19 +19,24 @@ export const space=(host,cwd=CWD)=>uid(host,cwd);
 
 /** A tolerant stand-in for a mounted DOM node. */
 export const domNode=()=>Object.assign(box(0,0,300,500),signals(),{
-  style:{},scrollTop:0,scrollHeight:500,
+  style:{},children:[],scrollTop:0,scrollHeight:500,
   classList:{add(){},remove(){},toggle(){},contains:()=>false},
   contains:()=>false,closest:()=>null,matches:()=>false,querySelector:()=>null,querySelectorAll:()=>[],
-  getAnimations:()=>[],setAttribute(){},focus(){},blur(){},scrollIntoView(){},
+  getAnimations:()=>[],setAttribute(){},focus(){},blur(){},select(){},setSelectionRange(){},scrollIntoView(){},
 });
-export const fillRef=node=>{if(node.props.ref?.current===null)node.props.ref.current=domNode();};
+/** DOM nodes handed to callback refs, by callback. */
+export const domOf=new WeakMap();
+export const fillRef=({props:{ref}})=>{
+  if(typeof ref==='function'){if(!domOf.has(ref)){domOf.set(ref,domNode());ref(domOf.get(ref));}}
+  else if(ref?.current===null)ref.current=domNode();
+};
 
 /** Render nested components down to host elements: [{type,props,children}] and text. */
 export function expand(node) {
   if(Array.isArray(node))return node.flatMap(expand);
   if(node===null||node===undefined||typeof node==='boolean')return [];
   if(!node.props)return [String(node)];
-  if(node.type===Fragment)return expand(node.props.children);
+  if(node.type===Fragment||node.type===Portal)return expand(node.props.children);
   if(typeof node.type!=='function')return [{type:node.type,props:node.props,children:expand(node.props.children)}];
   const host=mount(node.type,node.props,fillRef);
   const out=expand(host.run());
@@ -83,7 +88,7 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
     requestAnimationFrame:fn=>{raf.set(++lastRaf,fn);return lastRaf;},cancelAnimationFrame:id=>raf.delete(id)});
   setNativeEngineForTests({platform,wsl:{checkEnvironment:async()=>{native.push('checkEnvironment');return {wsl_installed:false,ubuntu_installed:false};},...wsl}});
   t.after(async()=>{
-    await Promise.resolve();
+    await new Promise(setImmediate);
     try {for(const fn of cleanup.reverse())fn();for(const dm of managers)dm.disconnectAll();}
     finally{resetNativeEngineForTests();restore();}
   });
@@ -99,6 +104,7 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
     import('../src/components/chrome/DevicesPopover.jsx'),import('../src/components/chrome/NewAgentDialog.jsx'),import('../src/components/chrome/CloseAgentDialog.jsx'),
     import('../src/components/chrome/ContextMenu.jsx'),import('../src/components/chrome/Toast.jsx'),import('../src/components/chrome/AddDeviceDialog.jsx'),
     import('../src/components/chrome/WslBootstrapCard.jsx'),
+    import('@tauri-apps/api/window'), // the App loads it when it starts; loaded now, that settles before the fixture is gone
   ]);
   const app=mount(App,{seedDevices},nodes?fillRef:e=>{ if(e.props.ref?.current===null) e.props.ref.current={style:{}}; });
   cleanup.push(()=>app.unmount());
@@ -106,7 +112,7 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
   app.run();
   const side=()=>lookup(Sidebar), stage=()=>lookup(SplitPanes), bar=()=>lookup(TabBar);
   const wire=id=>sockets.filter(s=>new URL(s.url).hostname===`${id.toLowerCase()}.qa.invalid`).at(-1);
-  function auth(host,spaces){const socket=wire(host);assert.ok(socket,`expected opened ${host} transport attempt`);socket.open();socket.accept();socket.full(spaces);return socket;}
+  function auth(host,spaces,launchers){const socket=wire(host);assert.ok(socket,`expected opened ${host} transport attempt`);socket.open();socket.accept(launchers);socket.full(spaces);return socket;}
   // The sidebar list is filtered by the followed Space, so read the unfiltered projection.
   async function catalogVisible(key){return until(()=>side().spaces.some(sp=>sp.sessions.some(x=>x.uid===key))&&!side().closing[key]&&stage().agentByKey.get(key),'fresh sidebar listing');}
   // Same hand-over as SplitPanes: a pane gets its size and the stage's directory callback.

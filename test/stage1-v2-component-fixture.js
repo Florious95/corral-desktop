@@ -37,7 +37,10 @@ export const useEffect=(fn,deps)=>effect(fn,deps,false);
 export const useLayoutEffect=(fn,deps)=>effect(fn,deps,true);
 export const memo=fn=>fn;
 export const Fragment=Symbol('Fragment');
-export const jsx=(type,props)=>({type,props});
+export const jsx=(type,props,key)=>({type,props,key});
+export const Portal=Symbol('Portal');
+/** Shows its children inside `container` (live-tree.js); other walkers see them in place. */
+export const createPortal=(children,container,key)=>({type:Portal,props:{children,container},key});
 export const jsxs=jsx;
 export const jsxDEV=jsx;
 export default {createElement:(type,props,...children)=>jsx(type,{...props,...(children.length?{children}: {})}),Fragment};
@@ -48,7 +51,7 @@ export function loadComponentModules(t) {
   const self=import.meta.url;
   const handle=registerHooks({
     resolve(spec,context,next){
-      if (spec==='react'||spec.startsWith('react/jsx-')||spec.endsWith('/term/TerminalView.js')) return {url:self,shortCircuit:true};
+      if (spec==='react'||spec==='react-dom'||spec.startsWith('react/jsx-')||spec.endsWith('/term/TerminalView.js')) return {url:self,shortCircuit:true};
       if (/\.(css|svg|png)$/.test(spec)) return {url:noAsset,shortCircuit:true};
       return next(spec,context);
     },
