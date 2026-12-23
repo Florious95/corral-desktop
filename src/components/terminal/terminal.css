@@ -149,7 +149,7 @@
   color: var(--icon-strong);
 }
 
-.pane-close-btn:active {
+.pane-close-btn:active:where(:hover) {
   background: var(--active-1);
 }
 
@@ -228,8 +228,8 @@
 }
 
 /* 行高由 TerminalView 定；文字自己的 line-height 只用来对齐基线，底色仍铺满整行。
-   全角标点按整格排，浏览器不得把相邻的收紧。 */
-.terminalpane-host .xterm-rows {
+   全角标点按整格排，浏览器不得把相邻的收紧；xterm 在行外量字宽，所以写在根上。 */
+.terminalpane-host .xterm {
   text-spacing-trim: space-all;
   text-autospace: no-autospace;
 }

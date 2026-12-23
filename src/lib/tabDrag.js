@@ -328,6 +328,7 @@ export class TabDragController {
     this.state = 'idle';
     this.pointerId = null;
     this.captureEl = null;
+    this.pressRect = null;
     this.sourceUid = null;
     this.sourceKind = null;
     this.sourceTabId = null;
@@ -409,6 +410,7 @@ export class TabDragController {
       try { this.captureEl.setPointerCapture(this.pointerId); } catch {}
     }
 
+    this.pressRect = this.captureEl?.getBoundingClientRect?.() || null;
     this._cacheGeometry();
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -530,6 +532,12 @@ export class TabDragController {
 
     this.lastX = e.clientX;
     this.lastY = e.clientY;
+    // 捕获期间浏览器一直把按下的元素当作悬停：指针移出后由样式据此回到静止样子。
+    const r = this.pressRect;
+    if (r) {
+      this.captureEl?.toggleAttribute?.('data-press-out',
+        this.lastX < r.left || this.lastX >= r.right || this.lastY < r.top || this.lastY >= r.bottom);
+    }
 
     if (this.state === 'pendingHold') {
       const dist = Math.hypot(this.lastX - this.startX, this.lastY - this.startY);
@@ -906,6 +914,7 @@ export class TabDragController {
   }
 
   _cleanupListeners(captureEl) {
+    captureEl?.removeAttribute?.('data-press-out');
     this.sidebar = null;
     if (this.resizeObserver) {
       try { this.resizeObserver.disconnect(); } catch {}

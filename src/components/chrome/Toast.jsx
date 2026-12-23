@@ -36,8 +36,10 @@ export default function Toast({ message, stamp, onDone, duration = 2500 }) {
       pointer.current = { x: e.clientX, y: e.clientY };
       syncCursor();
     };
-    window.addEventListener('pointermove', track, { capture: true, passive: true });
-    return () => window.removeEventListener('pointermove', track, { capture: true });
+    // 指针不动时没有 pointermove：界面在它下面出现只有 pointerover，直接按下只有 pointerdown。
+    const types = ['pointerover', 'pointermove', 'pointerdown'];
+    for (const type of types) window.addEventListener(type, track, { capture: true, passive: true });
+    return () => { for (const type of types) window.removeEventListener(type, track, { capture: true }); };
   }, []);
   useLayoutEffect(() => {
     syncCursor();
