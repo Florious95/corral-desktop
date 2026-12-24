@@ -592,7 +592,7 @@ export default function TerminalPane({
       if (heldFit) {
         lastWidthRef.current = curW;
         lastHeightRef.current = curH;
-        refitAfterHold();
+        refitAfterHold(curW, curH);
         return;
       }
 
@@ -608,10 +608,10 @@ export default function TerminalPane({
       lastHeightRef.current = curH;
 
       if (currentMode === PRESENCE_MODE.TAKEOVER) {
-        view.fit(); // measures once; a grid that already fits is left alone
+        view.fit({ width: curW, height: curH });
       } else {
         // 避让模式下只测量容器，保持 46x44 网格不向服务端发送桌面 resize
-        view.fit({ immediate: false, sync: true });
+        view.fit({ immediate: false, sync: true, width: curW, height: curH });
       }
     });
     ro.observe(host);
@@ -628,15 +628,15 @@ export default function TerminalPane({
 
       lastWidthRef.current = curW;
       lastHeightRef.current = curH;
-      view.fit({ immediate: true, sync: true });
+      view.fit({ immediate: true, sync: true, width: curW, height: curH });
     };
     const stage = host.closest('.terminal-stage');
     stage?.addEventListener('terminal:layout-settled', handleLayoutSettled);
 
     // Re-fit after a held fit was discarded; a view already at another grid adopts it.
-    function refitAfterHold() {
+    function refitAfterHold(width, height) {
       heldFit = false;
-      view.fit({ immediate: true, sync: true, force: true });
+      view.fit({ immediate: true, sync: true, force: true, width, height });
       const { rows, cols } = view;
       if (Number.isInteger(rows) && Number.isInteger(cols) && gate.grid
           && (rows !== gate.grid.rows || cols !== gate.grid.cols)) {
@@ -661,7 +661,7 @@ export default function TerminalPane({
       const curH = host.clientHeight;
       // Cancelled with nothing moved: no observer callback will come, re-fit now.
       if (phase === 'cancel' && heldFit && curW === lastWidthRef.current && curH === lastHeightRef.current) {
-        refitAfterHold();
+        refitAfterHold(curW, curH);
       }
       if (phase === 'settled' && curW > 0 && curH > 0) {
         const unchanged = curW === lastWidthRef.current && curH === lastHeightRef.current;
@@ -669,11 +669,11 @@ export default function TerminalPane({
         if (heldFit) {
           lastWidthRef.current = curW;
           lastHeightRef.current = curH;
-          refitAfterHold();
+          refitAfterHold(curW, curH);
         } else if (!unchanged) {
           lastWidthRef.current = curW;
           lastHeightRef.current = curH;
-          view.fit({ immediate: true, sync: true });
+          view.fit({ immediate: true, sync: true, width: curW, height: curH });
         }
       }
       const act = gate.nextAction();
