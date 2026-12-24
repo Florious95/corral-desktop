@@ -607,13 +607,11 @@ export default function TerminalPane({
       lastWidthRef.current = curW;
       lastHeightRef.current = curH;
 
-      const size = view.measure(curW, curH);
-      if (view.isFitCurrent?.(size)) return;
       if (currentMode === PRESENCE_MODE.TAKEOVER) {
-        view.fit({ size });
+        view.fit(); // measures once; a grid that already fits is left alone
       } else {
         // 避让模式下只测量容器，保持 46x44 网格不向服务端发送桌面 resize
-        view.fit({ immediate: false, sync: true, size });
+        view.fit({ immediate: false, sync: true });
       }
     });
     ro.observe(host);
