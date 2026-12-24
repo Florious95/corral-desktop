@@ -36,7 +36,9 @@ case "${1:-}" in
     done
     as_user tmux set-option -g status off
     ;;
-  refs) as_user tmux list-panes -a -F '#{session_name} #{socket_path} #{pane_id}' ;;
+  refs) # a cold distro starts its sessions beside the first command
+    for _ in $(seq 100); do [ "$(as_user tmux list-panes -a 2>/dev/null | wc -l)" -ge "$(cat /etc/corral-perf-w1)" ] && break; sleep 0.1; done
+    as_user tmux list-panes -a -F '#{session_name} #{socket_path} #{pane_id}' ;;
   order) printf '%s\n' "$3" > "/run/perf/$2.new"; mv "/run/perf/$2.new" "/run/perf/$2" ;;
   did) cat "/run/perf/$2.did" 2>/dev/null || true ;;
   service)

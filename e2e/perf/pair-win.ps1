@@ -4,6 +4,9 @@ $ErrorActionPreference='Stop'
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class PerfWin {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static IntPtr Find(uint pid) { IntPtr h = IntPtr.Zero; uint p; while ((h = FindWindowEx(IntPtr.Zero, h, "Tauri Window", null)) != IntPtr.Zero) { GetWindowThreadProcessId(h, out p); if (p == pid) return h; } return h; }
   public struct Box { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int n);
@@ -17,7 +20,8 @@ public static class PerfWin {
 [void][PerfWin]::SetProcessDpiAwarenessContext([IntPtr](-4))
 [void][PerfWin]::SetThreadExecutionState([uint32]2147483649)
 function Now { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
-function Window($id) { $p=[Diagnostics.Process]::GetProcessById($id); if($p.MainWindowHandle -eq 0){ throw 'no window' }; $p.MainWindowHandle }
+# By class: with the window minimized, Windows calls a hidden helper window of the app its main one.
+function Window($id) { $h=[PerfWin]::Find($id); if($h -eq [IntPtr]::Zero){ throw 'no window' }; $h }
 function Tree($root) {
   $all=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,KernelModeTime,UserModeTime,ReadTransferCount,WriteTransferCount,PrivatePageCount,CommandLine,CreationDate)
   $by=@{}; foreach($p in $all){ $k=[int]$p.ParentProcessId; if(-not $by[$k]){ $by[$k]=New-Object Collections.ArrayList }; [void]$by[$k].Add($p) }
@@ -42,7 +46,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       }
       'dpi' { [PerfWin]::GetDpiForWindow((Window $d.pid)) }
       'minimize' { $h=Window $d.pid; [void][PerfWin]::ShowWindowAsync($h,6); $end=(Get-Date).AddSeconds(3); while(-not [PerfWin]::IsIconic($h) -and (Get-Date) -lt $end){ Start-Sleep -m 20 }; [PerfWin]::IsIconic($h) }
-      'restore' { $h=Window $d.pid; $t=Now; [void][PerfWin]::ShowWindowAsync($h,4); $t }
+      'restore' { $h=Window $d.pid; [void][PerfWin]::ShowWindowAsync($h,4); $end=(Get-Date).AddSeconds(3); while([PerfWin]::IsIconic($h) -and (Get-Date) -lt $end){ Start-Sleep -m 20 }; -not [PerfWin]::IsIconic($h) }
       'resize' {
         $h=Window $d.pid; $b=New-Object PerfWin+Box; [void][PerfWin]::GetWindowRect($h,[ref]$b); $w=$b.R-$b.L; $t=$b.B-$b.T
         for($i=1;$i -le $d.steps;$i++){ [void][PerfWin]::SetWindowPos($h,[IntPtr]::Zero,0,0,[int]($w+($d.w-$w)*$i/$d.steps),[int]($t+($d.h-$t)*$i/$d.steps),0x16); Start-Sleep -m 15 }
