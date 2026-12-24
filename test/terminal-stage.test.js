@@ -37,10 +37,7 @@ test('TerminalStage (SplitPanes) guarantees same-parent flattened absolute proje
   // Same-parent single DOM container
   assert.match(splitPanesJsx, /className="splitpanes terminal-stage"/);
   assert.match(splitPanesJsx, /previewUid/);
-  assert.match(splitPanesJsx, /residentCandidates = useMemo/);
-  assert.match(splitPanesJsx, /const toAdd = \[\.\.\.residentCandidates\]\.filter/);
-  assert.match(splitPanesJsx, /residentRects = useMemo/);
-  assert.match(splitPanesJsx, /useLayoutEffect/);
+  // How residents are collected is behaviour: perf-w1-panes.test.js opens a ninth session and checks the first commit.
   assert.match(splitPanesJsx, /key=\{uid\}/);
   assert.match(splitPanesJsx, /className=\{`pane-host\$\{isVisible \? '' : ' is-hidden'\}/);
 
@@ -72,12 +69,9 @@ test('TerminalStage (SplitPanes) guarantees same-parent flattened absolute proje
 
 test('resident split activation suppresses redundant fit and layout-settled work', async () => {
   const paneJsx = await readFile(new URL('../src/components/terminal/TerminalPane.jsx', import.meta.url), 'utf8');
-  const terminalView = await readFile(new URL('../src/term/TerminalView.js', import.meta.url), 'utf8');
 
   assert.match(paneJsx, /host\.closest\('\.is-hidden'\)\) return/);
-  assert.match(paneJsx, /view\.isFitCurrent\?\.\(\)/);
-  assert.match(terminalView, /isFitCurrent\(\)/);
-  assert.match(terminalView, /if \(!force && this\.isFitCurrent\(\)\) return/);
+  // That returning to a tab sends nothing is checked on the running App in perf-w1-panes.test.js.
 });
 
 test('App wires TabBar into session header and mounts TerminalStage with am.workspace.v1', async () => {

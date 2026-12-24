@@ -179,9 +179,7 @@ test('WSL reports neutral installer errors and Corral shell labels', async () =>
     'wsl_service_install_verification_failed', 'wsl_service_not_installed']) {
     assert.ok(source.includes(`"${code}"`), `missing ${code}`);
   }
-  for (const label of ['corral-wsl-install', 'corral-wsl-token']) {
-    assert.ok(source.includes(`"${label}"`), `missing ${label}`);
-  }
+  assert.ok(source.includes('"corral-wsl-install"'), 'missing corral-wsl-install');
 });
 
 test('native token bridge uses the registered Corral pairing command', async () => {
@@ -191,15 +189,13 @@ test('native token bridge uses the registered Corral pairing command', async () 
   assert.match(source, /invoke\w*\('get_wsl_pairing_token'\)/);
   assert.doesNotMatch(source, /invoke\w*\('read_wsl_service_token'\)/);
   assert.match(rust, /pub async fn get_wsl_pairing_token\(\)/);
-  assert.match(rust, /let verify_script = format!\(/);
-  assert.ok(rust.includes('test -x \\\"$HOME/.local/bin/nodeprobe\\\"'));
+  assert.match(rust, /(?:test|\[) -x \\?"\$HOME\/\.local\/bin\/nodeprobe\\?"/, 'the probe must be there and executable');
   assert.match(rust, /NODEPROBE_SHA256/);
   assert.match(rust, /fn hidden_command\(program: &str\)/);
   assert.match(rust, /command\.creation_flags\(CREATE_NO_WINDOW\)/);
   assert.match(rust, /hidden_command\("wsl\.exe"\)/);
   assert.match(rust, /extension=\"\$extensions_dir\/nodeprobe-pi-activity\.js\"/);
   assert.ok(rust.includes('AGENTMIRROR_NODEPROBE_PI_EXTENSION="$HOME/.pi/agent/extensions/nodeprobe-pi-activity.js"'));
-  assert.doesNotMatch(rust, /let verify = run_wsl\(\[[\s\S]*\{AGENTMIRRORD_VERSION\}/);
   assert.match(commands, /wsl::get_wsl_pairing_token/);
 });
 

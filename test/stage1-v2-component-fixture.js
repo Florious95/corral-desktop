@@ -52,7 +52,7 @@ export const Portal=Symbol('Portal');
 export const createPortal=(children,container,key)=>({type:Portal,props:{children,container},key});
 export const jsxs=jsx;
 export const jsxDEV=jsx;
-export default {createElement:(type,props,...children)=>jsx(type,{...props,...(children.length?{children}: {})}),Fragment};
+export default {createElement:(type,props,...children)=>jsx(type,{...props,...(children.length?{children}: {})}),Fragment,memo};
 
 /** Only replace platform boundaries: React execution host, opaque assets and xterm fit. */
 export function loadComponentModules(t) {
