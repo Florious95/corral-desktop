@@ -710,7 +710,7 @@ export class TerminalView {
    * 回到原几何时 daemon resize 还是 no-op（不补快照），错乱就钉死。
    * `force` 只用于字体/渲染器或显式手动重排；常驻 pane 恢复时相同容器尺寸必须静默。
    */
-  isFitCurrent(size = this.measure()) {
+  isFitCurrent(size = this._measure()) {
     return Boolean(size && this.lastFit
       && Math.abs(this.lastFit.container_width_px - size.w) <= 1
       && Math.abs(this.lastFit.container_height_px - size.h) <= 1
@@ -718,9 +718,11 @@ export class TerminalView {
       && this.lastFit.derived_rows === size.rows);
   }
 
-  /** The host's size and the grid that fits it, or null while there is none. One size event measures once. */
-  measure(w = this.container?.clientWidth, h = this.container?.clientHeight) {
-    if (this._disposed || !this.container?.isConnected || !w || !h) return null;
+  /** The host's size and the grid that fits it, or null while there is none. */
+  _measure() {
+    if (this._disposed || !this.container?.isConnected) return null;
+    const { clientWidth: w, clientHeight: h } = this.container;
+    if (!w || !h) return null;
     const cell = this._cell();
     return { w, h, cellWidth: cell.w, cols: wholeCells(w, cell.w), rows: wholeCells(h, cell.h) };
   }
@@ -746,14 +748,14 @@ export class TerminalView {
     return deferred;
   }
 
-  fit({ immediate = false, sync = false, force = false, size = null } = {}) {
+  fit({ immediate = false, sync = false, force = false } = {}) {
     const el = this.container;
     if (this._disposed || !el || !el.isConnected) return;
     if (this._gridHeld) {
       this._gridDeferred = true;
       return;
     }
-    const measured = size ?? this.measure();
+    const measured = this._measure();
     if (!measured) return;
     const { w, h, cellWidth, cols: derivedCols, rows: derivedRows } = measured;
     if (!force && this.isFitCurrent(measured)) return;
