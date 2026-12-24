@@ -4,6 +4,7 @@
  *
  *   node e2e/perf/judge.mjs <folder with noise.json, bad.json, pairs.json>   writes verdict.json
  *   node e2e/perf/judge.mjs --table <folder with noise.json, pairs.json>             an edge scene: the numbers only
+ *   node e2e/perf/judge.mjs --kinds <folder with kinds.json>             agents that redraw in ways of their own: the numbers only
  *   node e2e/perf/judge.mjs --self-test
  *
  * A run is summed up by the mean of its actions: a switch takes one or two display
@@ -14,6 +15,10 @@
  * per measure. Better: the middle paired difference is below minus the floor and
  * at least four fifths of the pairs agree. Worse: above both the floor and 5%.
  * Everything between is "unproven", never "better".
+ *
+ * Measures marked "info" came with wave 2. They are shown and never decide: "disk" is what
+ * reached the disk ("io" is everything read and written, pipes and sockets too), and is
+ * "not measured" where the counter did not pass its own check.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,7 +42,14 @@ export const MEASURES = {
   split: { unit: 'ms', least: 16 },
   first: { unit: 'ms', least: 16 },
   echo: { unit: 'ms', least: 16 },
+  'echo.warm': { info: true, unit: 'ms', least: 16 },
+  'disk.app.read': { info: true, unit: 'bytes', least: 1 << 20 },
+  'disk.app.write': { info: true, unit: 'bytes', least: 1 << 20 },
+  'disk.service.read': { info: true, unit: 'bytes', least: 1 << 20 },
+  'disk.service.write': { info: true, unit: 'bytes', least: 1 << 20 },
 };
+/** Opening such a session: its first line, its last line. A new window size: the same two. */
+const KINDS = Object.fromEntries(['marked', 'wrap', 'stages', 'spin', 'deaf'].flatMap((k) => ['open', 'opened', ...(k === 'deaf' ? [] : ['resize', 'resized'])].map((what) => [k + '.' + what, { info: true, unit: 'ms', least: 16 }])));
 const MIN = { pairs: 5, switch: 100, resize: 100 };
 const LAUNCHES = 6;
 
@@ -48,21 +60,21 @@ const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
 const STATS = { mean, middle, p95 };
 
 /** Relative paired differences of one measure and statistic; null when a side has no value. */
-export function differences(pairs, id, stat) {
+export function differences(pairs, id, stat, least) {
   const list = pairs.map(({ a, b }) => {
     const [x, y] = [a, b].map((r) => (r.samples[id]?.length ? STATS[stat](r.samples[id]) : null));
-    return x === null || y === null ? null : (y - x) / Math.max(x, MEASURES[id].least);
+    return x === null || y === null ? null : (y - x) / Math.max(x, least);
   });
   return list.length && list.every((d) => d !== null) ? list : null;
 }
 
-export function compare(noise, pairs) {
+export function compare(noise, pairs, measures = MEASURES) {
   const rows = [];
-  for (const [id, m] of Object.entries(MEASURES)) for (const stat of ['mean', 'middle', 'p95']) {
+  for (const [id, m] of Object.entries(measures)) for (const stat of ['mean', 'middle', 'p95']) {
     const all = (arm) => pairs.flatMap((p) => p[arm].samples[id] ?? []);
     if (stat !== 'mean' && all('a').length <= pairs.length) continue; // one value per run
-    const quiet = differences(noise, id, stat), diff = differences(pairs, id, stat);
-    const row = { id, stat, primary: !!m.primary && stat === 'mean', unit: m.unit, count: [all('a').length, all('b').length] };
+    const quiet = differences(noise, id, stat, m.least), diff = differences(pairs, id, stat, m.least);
+    const row = { id, stat, primary: !!m.primary && stat === 'mean', info: !!m.info, unit: m.unit, count: [all('a').length, all('b').length] };
     if (!quiet || !diff) { rows.push({ ...row, verdict: 'not measured' }); continue; }
     const floor = Math.max(...quiet.map(Math.abs)), mid = middle(diff), agree = diff.filter((d) => Math.sign(d) === Math.sign(mid)).length / diff.length;
     rows.push({ ...row, old: STATS[stat](all('a')), new: STATS[stat](all('b')), worst: [Math.max(...all('a')), Math.max(...all('b'))], floor, diff: mid, each: diff,
@@ -82,7 +94,7 @@ export function judge({ noise, bad, pairs }) {
   if (records.some((r) => r.late)) void_.push('a launch was over before the gauge was in place');
   if (records.some((r) => r.reached9900)) void_.push('port 9900 was reached');
   for (const r of news) for (const f of r.failures) fail.push(f.action + ': ' + f.why);
-  for (const r of rows) if (r.verdict === 'worse') fail.push(r.id + ' ' + r.stat + ' is ' + Math.round(r.diff * 100) + '% worse');
+  for (const r of rows) if (r.verdict === 'worse' && !r.info) fail.push(r.id + ' ' + r.stat + ' is ' + Math.round(r.diff * 100) + '% worse');
   for (const r of news) if (r.launches !== null && r.launches > LAUNCHES) fail.push('a warm start asked WSL ' + r.launches + ' times');
   for (const r of rows) if (r.primary && r.verdict !== 'better' && r.verdict !== 'worse') open.push(r.id + ' ' + r.verdict);
   if (news.some((r) => r.launches === null)) open.push('WSL launches not measured');
@@ -94,7 +106,7 @@ export function judge({ noise, bad, pairs }) {
 
 export function table(rows) {
   const pct = (x) => (x * 100).toFixed(1) + '%', num = (x) => String(Math.round(x * 10) / 10);
-  return rows.map((r) => [(r.primary ? '* ' : '  ') + r.id.padEnd(15), r.stat.padEnd(6), r.verdict.padEnd(12), ...(r.old === undefined ? [] : [num(r.old) + ' -> ' + num(r.new) + ' ' + r.unit, 'diff ' + pct(r.diff), 'floor ' + pct(r.floor), 'max ' + r.worst.map(num).join('/'), 'n ' + r.count.join('/')])].join('  ')).join('\n');
+  return rows.map((r) => [(r.primary ? '* ' : r.info ? 'i ' : '  ') + r.id.padEnd(18), r.stat.padEnd(6), r.verdict.padEnd(12), ...(r.old === undefined ? [] : [num(r.old) + ' -> ' + num(r.new) + ' ' + r.unit, 'diff ' + pct(r.diff), 'floor ' + pct(r.floor), 'max ' + r.worst.map(num).join('/'), 'n ' + r.count.join('/')])].join('  ')).join('\n');
 }
 
 /* ——— the judge itself, on made-up data with a known answer ——— */
@@ -115,6 +127,8 @@ function selfTest() {
     ['no difference is unproven', with_(() => run()), 'unproven'],
     ['one missing measure is unproven', with_(() => { const r = run(faster); delete r.samples['io.app']; return r; }), 'unproven'],
     ['one slower secondary measure fails', with_(() => run({ ...faster, 'cpu.idle': 1.2 })), 'fail'],
+    ['more bytes on disk alone do not fail', with_(() => run({ ...faster, 'disk.app.write': 2, 'echo.warm': 2 })), 'pass'],
+    ['a disk counter that is not there does not count', with_(() => { const r = run(faster); delete r.samples['disk.service.read']; return r; }), 'pass'],
     ['another session on screen once fails', with_((i) => run(faster, i === 2 ? { failures: [{ action: 'switch', why: 'another session' }] } : {})), 'fail'],
     ['seven WSL launches fail', with_(() => run(faster, { launches: 7 })), 'fail'],
     ['an uncaught bad sample voids', { ...base, bad: { cases: [{ name: 'slow', red: false }] } }, 'void'],
@@ -126,12 +140,16 @@ function selfTest() {
   for (const [name, data, want] of cases) { const got = judge(data).verdict; if (got !== want) wrong += 1; console.log((got === want ? 'PASS ' : 'FAIL ') + name + ' (' + got + ')'); }
   const heavy = judge(with_(() => run(faster, { memory: 1.2e8 }))).owner.length === 1;
   console.log((heavy ? 'PASS ' : 'FAIL ') + 'more memory goes to the owner');
-  return wrong || !heavy ? 1 : 0;
+  const kinds = (factor) => ({ samples: Object.fromEntries(Object.keys(KINDS).map((id) => [id, [1000 * wobble() * factor, 1000 * wobble() * factor]])) });
+  const rows = compare(set(() => 0).map(() => ({ a: kinds(1), b: kinds(1) })), set(() => 0).map(() => ({ a: kinds(1), b: kinds(0.5) })), KINDS), table_ = rows.length === 3 * 18 && rows.every((r) => r.verdict === 'better');
+  console.log((table_ ? 'PASS ' : 'FAIL ') + 'the other table has every row');
+  return wrong || !heavy || !table_ ? 1 : 0;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (process.argv[2] === '--self-test') process.exit(selfTest());
   if (process.argv[2] === '--table') { const [n, p] = ['noise', 'pairs'].map((x) => JSON.parse(readFileSync(join(process.argv[3], x + '.json'), 'utf8')).pairs); console.log(table(compare(n, p))); process.exit(0); }
+  if (process.argv[2] === '--kinds') { const { noise, pairs } = JSON.parse(readFileSync(join(process.argv[3], 'kinds.json'), 'utf8')); console.log(table(compare(noise, pairs, KINDS))); process.exit(0); }
   const dir = process.argv[2], file = (n) => join(dir ?? '', n + '.json');
   if (!dir || ['noise', 'bad', 'pairs'].some((n) => !existsSync(file(n)))) { console.error('usage: judge.mjs <folder with noise.json, bad.json, pairs.json> | --self-test'); process.exit(2); }
   const read = (n) => JSON.parse(readFileSync(file(n), 'utf8')), result = judge({ noise: read('noise'), bad: read('bad'), pairs: read('pairs') });

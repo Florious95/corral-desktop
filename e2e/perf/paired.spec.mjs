@@ -2,7 +2,7 @@
 /**
  * Old and new build in turn on one computer (shared:release/paired).
  *
- *   node e2e/perf/paired.spec.mjs --stage noise|bad|pairs|flags --arms <folder with arms.json> --out <folder>
+ *   node e2e/perf/paired.spec.mjs --stage trace|noise|bad|pairs|kinds|flags --arms <folder with arms.json> --out <folder>
  *     [--pairs 5] [--window 60] [--actions 40] [--open 8] [--debug-port 34853]
  *
  * One --out folder holds one benchmark: pair-lab.mjs up, then the stages in this
@@ -13,6 +13,14 @@
  *   bad    late answers, another session's screen, a missing last line: each must be caught
  *   pairs  old against new, order turned every time
  *   flags  new against new without the WebView memory flag; a table of its own
+ *   trace  not scored, may come first: three warm starts of each build told in order (explain.mjs),
+ *          with the service's own times; a scored run never has the tracing on
+ *   kinds  after noise: sessions that redraw in other ways (pair-kinds.py), old against old and
+ *          old against new; judge.mjs --kinds. They exist during this stage only.
+ *
+ * After every start the running service must be the one its build brought, by SHA-256.
+ * "disk" counts only what reached the disk, apart from "io", and only where a known
+ * write was counted right on this computer (facts.disk).
  *
  * One run of a build: cold start, warm start, processor and read/write use while
  * idle, with output in view and with output only behind, then switching, coming
@@ -40,6 +48,7 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import * as real from '../harness.mjs';
+import { explain, tell } from './explain.mjs';
 import { compare } from './judge.mjs';
 
 const { sleep, until } = real;
@@ -48,10 +57,10 @@ const rehearse = process.argv.includes('--rehearse'), stage = arg('stage'), out 
 const count = Number(arg('pairs', '5')), windowS = Number(arg('window', '60')), actions = Number(arg('actions', '40')), debugPort = Number(arg('debug-port', '34853')), open = Number(arg('open', '8'));
 const file = (n) => join(out, n + '.json');
 const stop = (why) => { console.error(why); process.exit(2); };
-if (!out || !['noise', 'bad', 'pairs', 'flags'].includes(stage) || !(folder || rehearse) || !(count >= 1) || !(windowS >= 1) || !(actions >= 2) || ![1, 8, 24].includes(open) || (open !== 8 && !['noise', 'pairs'].includes(stage)) || !(debugPort > 1024) || debugPort === 9900) stop('usage: see the top of this file');
+if (!out || !['trace', 'noise', 'bad', 'pairs', 'kinds', 'flags'].includes(stage) || !(folder || rehearse) || !(count >= 1) || !(windowS >= 1) || !(actions >= 2) || ![1, 8, 24].includes(open) || (open !== 8 && !['noise', 'pairs'].includes(stage)) || !(debugPort > 1024) || debugPort === 9900) stop('usage: see the top of this file');
 if (!rehearse && process.platform !== 'win32') stop('needs Windows, or --rehearse');
 if (existsSync(file(stage))) stop('this folder already has ' + stage + '.json');
-if (stage !== 'noise' && !existsSync(file('noise'))) stop('run --stage noise first: the floor is fixed before the new build is seen');
+if (!['noise', 'trace'].includes(stage) && !existsSync(file('noise'))) stop('run --stage noise first: the floor is fixed before the new build is seen');
 if (open === 8 && ['pairs', 'flags'].includes(stage) && !(existsSync(file('bad')) && JSON.parse(readFileSync(file('bad'), 'utf8')).cases.every((c) => c.red))) stop('run --stage bad first; every bad sample must be caught');
 mkdirSync(out, { recursive: true });
 
@@ -60,7 +69,8 @@ mkdirSync(out, { recursive: true });
 const name = (n) => 'PERF-' + n, range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const TABS = open === 1 ? { 'tab-a': [1] } : { 'tab-a': [1, 2], ...Object.fromEntries(range(1, Math.ceil((open - 2) / 3)).map((i) => ['tab-' + 'abcdefghi'[i], range(3 * i, Math.min(3 * i + 2, open))])) };
 const FRONT = TABS['tab-a'], BEHIND = range(FRONT.length + 1, open);
-const PAGE = readFileSync(new URL('./pair-page.js', import.meta.url), 'utf8');
+const KINDS = { marked: 101, wrap: 102, stages: 103, spin: 104, deaf: 105 };
+const [PAGE, TRACE] = ['./pair-page.js', './pair-trace.js'].map((f) => readFileSync(new URL(f, import.meta.url), 'utf8'));
 
 /* ——— the real computer ——— */
 
@@ -86,6 +96,8 @@ class WindowsApp extends real.App {
     if (!/^corral-perf-/m.test(readFileSync(join(this.dir, 'wsl-proxy.txt'), 'utf8')) || !existsSync(join(this.dir, 'wsl.exe'))) throw new Error('no recording wsl.exe beside the app');
     for (const path of [...this.data, this.profile]) if (existsSync(path)) throw new Error('profile already exists: ' + path);
     this.owned = true;
+    rmSync(join(this.dir, 'service-trace.txt'), { force: true });
+    if (stage === 'trace') writeFileSync(join(this.dir, 'trace.on'), ''); else rmSync(join(this.dir, 'trace.on'), { force: true });
     for (const path of [this.data[0], this.profile]) mkdirSync(path, { recursive: true });
     writeFileSync(join(this.data[0], 'devices.json'), JSON.stringify({ devices: this.devices }));
   }
@@ -107,6 +119,7 @@ class WindowsApp extends real.App {
   async attach(target) {
     this.cdp = new real.Cdp(target.webSocketDebuggerUrl);
     this.cdp.listeners.set('Runtime.exceptionThrown', ({ exceptionDetails: e }) => this.errors.push(e.exception?.description ?? e.text));
+    if (stage === 'trace') await this.eval(TRACE);
     for (const domain of ['Runtime.enable', 'Page.enable']) await this.cdp.send(domain);
     await this.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }); // the desktop may be locked
     await until(() => this.eval("!!document.querySelector('.app-root')"), 'the app shell', 15000);
@@ -117,6 +130,8 @@ class WindowsApp extends real.App {
   async resize(w, h) { const s = await this.size(); return this.probe.ask('resize', { pid: this.child.pid, w: Math.round(w * s), h: Math.round(h * s), steps: 20 }); }
   async minimize() { if (!await this.probe.ask('minimize', { pid: this.child.pid })) throw new Error('the window did not minimize'); }
   async restore() { if (!await this.probe.ask('restore', { pid: this.child.pid })) throw new Error('the window did not come back'); }
+  /** The service's own times since a point. */
+  served(from = 0) { const path = join(this.dir, 'service-trace.txt'); return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').slice(from) : []; }
   /** Kinds and times of the wsl.exe calls since a point. */
   ledger(from = 0) { const path = join(this.dir, 'wsl-ledger.txt'); return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').slice(from).map((l) => { const [at, kind, event] = l.split(' '); return { at: Number(at), kind, event }; }) : []; }
 }
@@ -129,14 +144,19 @@ async function rehearsal() {
   class Lab extends real.Host {
     did = new Map();
     constructor() {
-      super({ id: 'local', name: 'Local', port: HOST, sessions: range(1, Math.max(12, open)).map((n) => real.session(n, name(n), folderOf(n))) });
+      super({ id: 'local', name: 'Local', port: HOST, sessions: [...range(1, Math.max(12, open)), ...(stage === 'kinds' ? Object.values(KINDS) : [])].map((n) => real.session(n, name(n), folderOf(n))) });
       this.shown = new Map(); this.tail = new Map(); this.typed = [];
-      this.screen = (s, rows, cols) => '\x1b[2J\x1b[H' + (this.shown.get(s.name) ?? s.name) + ' ' + rows + 'x' + cols + '\r\n' + (this.tail.get(s.name) ?? '') + '$ ';
+      this.screen = (s, rows, cols) => {
+        const kind = Object.keys(KINDS).find((k) => name(KINDS[k]) === s.name), size = kind === 'deaf' ? '40x120' : rows + 'x' + cols;
+        return '\x1b[2J\x1b[H' + (this.shown.get(s.name) ?? s.name) + ' ' + size + '\r\n' + (this.tail.get(s.name) ?? '') + (kind ? 'end ' + size + '\r\n' : '') + '$ ';
+      };
     }
     reply(conn, type, p) { super.reply(conn, type, p); if (type === 'input' && p.text) this.output(p.ref, p.text); }
     async refs() { return Object.fromEntries(this.sessions.map((s) => [s.name, s.ref])); }
     async cold() {}
     async service() { return null; }
+    async digest() { return null; }
+    async kinds() {}
     async leaked() { return false; }
     async burst(names, serial, lines, rate, { ahead = 0, keep = true } = {}) {
       const start = Date.now() + ahead * 1000;
@@ -153,7 +173,7 @@ async function rehearsal() {
   const lab = new Lab();
   await lab.start();
   class Rehearsed extends chrome.App {
-    constructor({ arm }) { super({ debugPort, bundle: 'x', profile: join(out, 'chrome-' + arm.bundle), devices: [lab.device] }); this.site = arm.site; }
+    constructor({ arm }) { super({ debugPort, bundle: 'x', profile: join(out, 'chrome-' + arm.bundle), devices: [lab.device], scripts: stage === 'trace' ? [TRACE] : [] }); this.site = arm.site; }
     async create() { mkdirSync(this.profile, { recursive: true }); }
     async launch() { const spawned = Date.now(); await super.launch(); await this.view({ width: 1400, height: 860, density: 2 }); return spawned; }
     detach() {}
@@ -166,6 +186,7 @@ async function rehearsal() {
     }
     async resize(w, h) { const from = this.now ?? [1400, 860]; for (let i = 1; i <= 20; i += 1) { await this.view({ width: Math.round(from[0] + (w - from[0]) * i / 20), height: Math.round(from[1] + (h - from[1]) * i / 20), density: 2 }); await sleep(15); } this.now = [w, h]; return Date.now(); }
     ledger() { return null; }
+    served() { return []; }
   }
   const site = process.env.PERF_SITE;
   return { lab, App: Rehearsed, arms: { old: { commit: 'rehearsal', bundle: 'old', site }, new: { commit: 'rehearsal', bundle: 'new', site: process.env.PERF_SITE_NEW ?? site }, flags: { commit: 'rehearsal', bundle: 'flags', site: process.env.PERF_SITE_NEW ?? site } }, facts: { rehearsal: true, node: process.version }, close: () => lab.stop() };
@@ -175,8 +196,8 @@ async function computer() {
   const { WslLab } = await import('./pair-lab.mjs');
   const plan = JSON.parse(readFileSync(join(folder, 'arms.json'), 'utf8')), lab = new WslLab(out), probe = new Probe();
   if (Object.values(plan.arms).some((a) => !a.exe)) stop('the builds are not finished');
-  const facts = { ...await probe.ask('facts'), node: process.version, port: plan.port };
-  return { lab, App: WindowsApp, arms: plan.arms, port: plan.port, probe, facts, close: () => probe.close() };
+  const facts = { ...await probe.ask('facts'), node: process.version, port: plan.port, disk: { app: await probe.ask('disk-check', { path: join(out, 'disk-check.bin') }), service: await lab.diskCheck() } };
+  return { lab, disk: facts.disk, App: WindowsApp, arms: plan.arms, port: plan.port, probe, facts, close: () => probe.close() };
 }
 
 /* ——— one run of one build ——— */
@@ -201,7 +222,8 @@ async function run(world, armName, fault = null) {
       const got = await seen;
       if (got.wrong) fail(id, 'another session in the pane');
       if (!got.t) { fail(id, 'the content did not come: ' + JSON.stringify(got.seen ?? got)); return null; }
-      add(id, got.t - (from ?? (await app.eval('window.__pair.at'))[since]));
+      got.from = from ?? (await app.eval('window.__pair.at'))[since];
+      add(id, got.t - got.from);
       if (got.steps) (r.notes[id] ??= []).push(got.steps.map(([t, ...sizes]) => [t - Math.round(got.stopped), ...sizes].join(' ')));
       return got;
     } catch (error) { fail(id, error.message); return null; }
@@ -215,21 +237,25 @@ async function run(world, armName, fault = null) {
     if (!got?.t) throw new Error(id + ': the first screen never came');
     if (got.wrong) fail(id, 'another session in the pane');
     add(id, got.t - spawned);
-    await echo(1);
+    const typed = await echo(1);
+    if (typed && id === 'launch.warm') add('echo.warm', typed.t - typed.from);
     await sleep(3000); // whatever the start still does belongs to the start
+    await own();
     return from === undefined ? null : app.ledger(from).filter((l) => l.event === 'call');
   }
+  /** The service that answers must be the one this build brought. */
+  async function own() { const got = await lab.digest(); if (arm.service && got !== arm.service) throw new Error('another service is running: ' + got); }
   async function echo(n) {
     const word = 'zq' + ++serial;
     await app.eval("[...document.querySelectorAll('.pane-host')].find((x) => x.dataset.paneUid === " + JSON.stringify(uid(n)) + ").querySelector('.xterm-helper-textarea').focus()");
-    await act('echo', ['watch', [{ ...target(n), text: word }], 5000], () => app.insert(word).then(() => null), 'input');
+    return act('echo', ['watch', [{ ...target(n), text: word }], 5000], () => app.insert(word).then(() => null), 'input');
   }
   const point = (css) => until(() => app.eval("(() => { const el = " + css + "; if (!el) return null; el.scrollIntoView({ block: 'nearest' }); const b = el.getBoundingClientRect(); return b.width ? { x: b.left + Math.min(60, b.width / 2), y: b.top + b.height / 2 } : null; })()"), 'something to click');
   // The random wait keeps presses out of step with the display, or a whole run would sit on the same side of a frame.
   const press = async (p) => { await app.move(p); await sleep(60 + Math.random() * 34); await app.press(p); return null; };
   const tabAt = (id) => point("document.querySelector('.tb-tab[data-tab-uid=\"" + id + "\"]')");
   const go = async (id, tab) => { const p = await tabAt(tab); await app.move(p); return act(id, ['watch', TABS[tab].map(target)], () => press(p), 'pointerdown'); };
-  const totals = async () => { const t = await app.tree(); r.memory = Math.max(r.memory, t.memory); r.reached9900 ||= t.reached9900 > 0; r.notes.browser ??= t.browser; return { ...t, service: await lab.service() }; };
+  const totals = async () => { const t = await app.tree(); r.memory = Math.max(r.memory, t.memory); r.reached9900 ||= t.reached9900 > 0; r.notes.browser ??= t.browser; return { ...t, service: await lab.service(), served: world.disk?.service ? await lab.disk() : null }; };
 
   /** Processor time and bytes over the window, with the debugger gone. */
   async function load(id, busy) {
@@ -255,7 +281,54 @@ async function run(world, armName, fault = null) {
     }
   }
 
+  /** Three warm starts, watched from inside. Between the two words the pane is quiet, so the first word's extra wait is the queue. */
+  async function traced() {
+    r.traces = [];
+    await lab.cold();
+    await start('launch.cold');
+    await app.quit();
+    for (let i = 0; i < 3; i += 1) {
+      const from = app.served().length;
+      await start('launch.warm');
+      await sleep(5000);
+      await echo(1);
+      await sleep(500);
+      const events = await app.eval('window.__trace.events'), lines = app.served(from), told = explain(events, lines);
+      r.traces.push({ told, events, lines });
+      console.log(armName + ', warm start ' + (i + 1) + '\n' + tell(told));
+      await app.quit();
+    }
+    return r;
+  }
+  async function kinds() {
+    const both = async (first, last, act_, since, n) => { const got = await act(first, ['finish', target(n)], act_, since); if (got) add(last, got.final - got.from); };
+    await start('launch.warm');
+    await app.resize(1400, 860);
+    await sleep(1200);
+    for (const [kind, n] of Object.entries(KINDS)) {
+      const p = await listed(n);
+      await sleep(600);
+      await both(kind + '.open', kind + '.opened', () => press(p), 'pointerdown', n);
+      for (let i = 0; i < 4; i += 1) {
+        const [w, h] = i % 2 ? [1400, 860] : [1200, 760];
+        await sleep(400);
+        if (kind !== 'deaf') { await both(kind + '.resize', kind + '.resized', () => app.resize(w, h), null, n); continue; }
+        await app.resize(w, h); // it says nothing new: its picture must only not be lost
+        await sleep(1500);
+        const seen = await page('read', target(n));
+        if (!seen.size || seen.wrong) fail(kind, 'the picture was lost after a new size');
+      }
+    }
+    return r;
+  }
+  async function listed(n) {
+    await press(await point("document.querySelector('.spaces-row[data-space-key=\"all\"]')")); // the list follows the folder in view
+    await sleep(300);
+    return point("[...document.querySelectorAll('.agents-row')].find((x) => x.dataset.agentKey === " + JSON.stringify(uid(n)) + ')');
+  }
+
   try {
+    if (stage === 'kinds') await lab.kinds(true);
     refs = await lab.refs();
     await app.create();
     // The layout goes in through the page's own storage, before the measured starts.
@@ -272,8 +345,11 @@ async function run(world, armName, fault = null) {
     if (!first?.t) throw new Error('the prepared layout never came up');
     await app.cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     await sleep(1500);
+    await own();
     await app.quit();
 
+    if (stage === 'trace') return await traced();
+    if (stage === 'kinds') return await kinds();
     if (!fault) { await lab.cold(); await start('launch.cold'); await app.quit(); }
     const calls = await start('launch.warm');
     if (calls) { r.launches = calls.length; r.notes.calls = calls.map((c) => c.kind); }
@@ -296,9 +372,7 @@ async function run(world, armName, fault = null) {
       await sleep(1200);
       for (let i = 0; i < actions; i += 1) { const [w, h] = i % 2 ? [1400, 860] : [1200, 760]; await act('resize', ['settle', FRONT.map(target), 8000], () => app.resize(w, h)); await sleep(150); }
       if (open === 8) for (const n of range(9, Math.min(12, Object.keys(refs).length))) {
-        await press(await point("document.querySelector('.spaces-row[data-space-key=\"all\"]')")); // the list follows the folder in view
-        await sleep(300);
-        const p = await point("[...document.querySelectorAll('.agents-row')].find((x) => x.dataset.agentKey === " + JSON.stringify(uid(n)) + ')');
+        const p = await listed(n);
         await sleep(600); // two openings must not count as a double click
         await act('open.new', ['watch', [target(n)]], () => press(p), 'pointerdown');
         await echo(n);
@@ -311,9 +385,13 @@ async function run(world, armName, fault = null) {
       }
       const after = await totals();
       if (after.io !== null) add('io.app', after.io - before.io);
+      if (world.disk?.app && !before.disk?.missing && after.disk && !after.disk.missing) for (const k of ['read', 'write']) add('disk.app.' + k, after.disk[k] - before.disk[k]);
+      if (before.served && after.served) for (const k of ['read', 'write']) add('disk.service.' + k, after.served[k] - before.served[k]);
+      if (before.ids) r.notes.endedProcesses = before.ids.filter((id) => !after.ids.includes(id)).length; // what they did is missing from every total
     }
     if (app.errors.length) fail('page', app.errors[0].slice(0, 200));
   } catch (error) { fail('run', error.message); } finally {
+    if (stage === 'kinds') await lab.kinds(false);
     r.calls = app.ledger();
     await app.dispose().catch((e) => fail('clean-up', e.message));
     if (app.profile) rmSync(app.profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -328,7 +406,22 @@ const result = { stage, facts: world.facts, commits: Object.fromEntries(Object.e
 const say = (n, r) => console.log(n + ' ' + r.arm + ': ' + Object.entries(r.samples).map(([k, v]) => k + ' ' + v.length + 'x' + Math.round([...v].sort((a, b) => a - b)[v.length >> 1])).join(', ') + (r.failures.length ? ' · FAILURES ' + r.failures.length : ''));
 let code = 0;
 try {
-  if (stage === 'bad') {
+  if (stage === 'trace') {
+    result.runs = [await run(world, 'old'), await run(world, 'new')];
+    if (result.runs.some((x) => x.failures.length)) code = 1;
+  } else if (stage === 'kinds') {
+    for (const [set, other] of [['noise', 'old'], ['pairs', 'new']]) {
+      result[set] = [];
+      for (let n = 1; n <= count; n += 1) {
+        const turned = n % 2 === 0, one = await run(world, turned ? other : 'old'), two = await run(world, turned ? 'old' : other);
+        const pair = { n, turned, a: turned ? two : one, b: turned ? one : two };
+        say(n, pair.a); say(n, pair.b);
+        if ([pair.a, pair.b].some((x) => x.failures.length)) code = 1;
+        result[set].push(pair);
+        writeFileSync(join(out, stage + '.partial.json'), JSON.stringify(result));
+      }
+    }
+  } else if (stage === 'bad') {
     const clean = await run(world, 'old', 'none'), noise = JSON.parse(readFileSync(file('noise'), 'utf8')).pairs;
     result.cases = [];
     for (const [fault, caught] of [
