@@ -24,8 +24,12 @@ export const tab = (name, root) => ({ id: `tab-${name}`, uid: `tab-${name}`, roo
 export const session = (ref, more = {}) => ({ ref, cwd: CWD, name: `agent-${ref}`, title: '', rows: 24, cols: 80, provider: 'pi', status: 'idle', ...more });
 export const listing = (sessions) => [{ cwd: CWD, session_count: sessions.length, sessions }];
 
-/** hosts: { A: Session[], B: Session[] }; every one is checked, connected and listed before this resolves. */
-export async function openApp(t, { hosts, tabs, active = tabs[0].id, stage = { width: 900, height: 600 } }) {
+/**
+ * hosts: { A: Session[], B: Session[] }; every one is checked, connected and listed before this resolves.
+ * login: how long after the first pane is on the page the hosts answer, or null for right away; beforeLogin runs
+ * just before that. phone: a phone is attached to every session; null leaves it to the test to say.
+ */
+export async function openApp(t, { hosts, tabs, active = tabs[0].id, stage = { width: 900, height: 600 }, login = null, beforeLogin, phone = false }) {
   Object.assign(page.stage, stage);
   const sockets = [];
   globalThis.WebSocket = class extends MemoryWire { constructor(url) { super(url); sockets.push(this); } };
@@ -37,22 +41,34 @@ export async function openApp(t, { hosts, tabs, active = tabs[0].id, stage = { w
   const view = page.show(createElement(App, { seedDevices: devices.filter((d) => hosts[d.id]) }));
   t.after(async () => { view.close(); manager?.disconnectAll(); mocked.mock.restore(); await page.sleep(5); });
   const wire = (id) => sockets.filter((s) => new URL(s.url).hostname === `${id.toLowerCase()}.qa.invalid`).at(-1);
+  const attached = (id, sessions, hasMobile) => {
+    for (const { ref } of sessions) wire(id).receive('presence_update', { ref, has_mobile: hasMobile, mobile_count: hasMobile ? 1 : 0, desktop_count: 1 });
+  };
   const online = async (id, sessions) => {
     const socket = await until(() => wire(id)?.readyState === 0 && wire(id), `${id} is dialled`);
     socket.open();
     socket.accept();
     socket.full(listing(sessions));
-    // No phone is attached, so the desktop owns every grid.
-    for (const { ref } of sessions) socket.receive('presence_update', { ref, has_mobile: false, mobile_count: 0, desktop_count: 1 });
+    // Without a phone the desktop owns every grid.
+    if (phone !== null) attached(id, sessions, phone);
     return socket;
   };
+  if (login !== null) {
+    const end = performance.now() + 1500;
+    while (!view.box.querySelector('.terminalpane-host')) { // closely: a few milliseconds matter
+      if (performance.now() > end) throw new Error('no pane is on the page');
+      await new Promise((r) => setImmediate(r));
+    }
+    await page.sleep(login);
+    await beforeLogin?.();
+  }
   for (const [id, sessions] of Object.entries(hosts)) await online(id, sessions);
   await until(() => view.box.querySelector('.terminal-stage'), 'the stage is on screen');
   await page.sleep(130);
   await page.settle();
   const host = (id) => view.box.querySelector(`[data-pane-uid="${id}"]`);
   return {
-    ...view, wire, online, manager, host, tree: view.box,
+    ...view, wire, online, attached, manager, host, tree: view.box,
     stage: () => page.propsOf(SplitPanes), bar: () => page.propsOf(TabBar), side: () => page.propsOf(Sidebar),
     /** What the page last handed the pane of a session. */
     pane: (id) => page.elements.findLast((e) => e.props?.agent?.key === id && typeof e.props.client?.onBinary === 'function')?.props,
