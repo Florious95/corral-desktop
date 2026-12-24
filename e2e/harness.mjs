@@ -230,7 +230,7 @@ export class Host {
 
 /* ——— WebView2 debug connection ——— */
 
-class Cdp {
+export class Cdp {
   constructor(url) {
     this.ws = new WebSocket(url);
     this.nextId = 0;
