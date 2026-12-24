@@ -4,6 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { TerminalView, withHiddenCursor } from '../src/term/TerminalView.js';
 import { installAtlasMemoryHygiene } from '../src/term/webglRenderer.js';
 import { setNativeEngineForTests, resetNativeEngineForTests } from '../src/core/nativeCapabilities.js';
+import { drawn } from './stage1-v2-component-fixture.js';
+import { fixture, leaf, tab, setup } from './stage1-app-fixture.js';
+import { R, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 
 beforeEach(() => setNativeEngineForTests({ platform: 'macos' }));
 afterEach(() => resetNativeEngineForTests());
@@ -291,27 +294,49 @@ test('MVP M2: TerminalPane & TerminalView source contract verifies Render Sleep 
   assert.doesNotMatch(paneJsx, /if\s*\(!viewRef\.current\?\.isVisible\)\s*return;/);
 });
 
-test('MVP M2: ResizeObserver physical threshold guard suppresses fit and subscribe on tab switch (fit=0, subscribe=0, reset=0)', async () => {
-  const terminalViewJs = await readFile(new URL('../src/term/TerminalView.js', import.meta.url), 'utf8');
-
+test('MVP M2: ResizeObserver physical threshold guard suppresses fit and subscribe on tab switch (fit=0, subscribe=0, reset=0)', () => {
   // That a 1px change of the stage sends nothing is checked on the running App in perf-w1-panes.test.js.
-
-  // TerminalView.isFitCurrent tolerates 1px subpixel jitter when derived cols/rows are identical
-  assert.match(terminalViewJs, /Math\.abs\(this\.lastFit\.container_width_px - w\) <= 1/);
-  assert.match(terminalViewJs, /Math\.abs\(this\.lastFit\.container_height_px - h\) <= 1/);
+  const term = { cols: 100, rows: 25, resizes: 0, resets: 0 };
+  class Term {
+    buffer = { active: { viewportY: 0, getLine: () => null } };
+    element = { querySelector: () => null, setAttribute() {}, style: {} };
+    get cols() { return term.cols; }
+    get rows() { return term.rows; }
+    open() {} write(_, done) { done?.(); } attachCustomKeyEventHandler() {} focus() {} blur() {} scrollToBottom() {} dispose() {}
+    onScroll() { return { dispose() {} }; } onData() { return { dispose() {} }; } onBinary() { return { dispose() {} }; }
+    resize(cols, rows) { Object.assign(term, { cols, rows, resizes: term.resizes + 1 }); }
+    reset() { term.resets += 1; }
+  }
+  const host = { isConnected: true, clientWidth: 804, clientHeight: 408, addEventListener() {}, removeEventListener() {} };
+  const reports = [];
+  const view = new TerminalView(host, { TerminalCtor: Term, cellMetrics: { w: 8, h: 16 }, initialCols: 100, initialRows: 25, disableWebgl: true, onResize: (...grid) => reports.push(grid) });
+  view.open();
+  view.fit({ immediate: true, sync: true });
+  const settled = { ...term };
+  reports.length = 0;
+  for (const [w, h] of [[805, 408], [804, 409], [803, 407], [804, 408]]) {
+    Object.assign(host, { clientWidth: w, clientHeight: h });
+    view.fit({ immediate: true, sync: true });
+  }
+  assert.deepEqual([reports, term], [[], settled], 'a pixel of jitter within the same grid changes nothing');
+  host.clientWidth = 820;
+  view.fit({ immediate: true, sync: true });
+  assert.deepEqual(reports, [[25, 102]], 'a real change is still taken up');
+  view.dispose();
 });
 
-test('MVP M2: TerminalPane props destructuring safely declares isVisible = true and avoids ReferenceError', async () => {
-  const [paneJsx, appJsx] = await Promise.all([
-    readFile(new URL('../src/components/terminal/TerminalPane.jsx', import.meta.url), 'utf8'),
-    readFile(new URL('../src/App.jsx', import.meta.url), 'utf8'),
-  ]);
-
-  // TerminalPane must safely destructure isVisible = true
+test('MVP M2: a pane is visible unless the stage says otherwise', async (t) => {
+  const f = await fixture(t, { layout: setup([tab('one', leaf(uid('A')))]) });
+  f.auth('A', [catalog(rows([R]))]);
+  await f.catalogVisible(uid('A'));
+  const shown = (dimensions) => drawn(f.stage().renderPane(f.stage().agentByKey.get(uid('A')), dimensions), f.TerminalPane)[0].props.isVisible;
+  assert.equal(shown(undefined), true);
+  assert.equal(shown({ containerWidth: 400, containerHeight: 300 }), true);
+  assert.equal(shown({ isVisible: true }), true);
+  assert.equal(shown({ isVisible: false }), false);
+  // A TerminalPane that is told nothing counts as visible too.
+  const paneJsx = await readFile(new URL('../src/components/terminal/TerminalPane.jsx', import.meta.url), 'utf8');
   assert.match(paneJsx, /function TerminalPane\(\{[\s\S]*?isVisible = true,[\s\S]*?\}\)/);
-
-  // App safely forwards isVisible if present or defaults to true
-  assert.match(appJsx, /isVisible=\{dimensions\?\.isVisible !== undefined \? dimensions\.isVisible : true\}/);
 });
 
 test('MVP M2: WebglRenderer.renderRows suppresses GPU submission while terminal is in Render Sleep (hiddenDraws = 0)', () => {

@@ -18,6 +18,8 @@ import {
   deserializeWorkspace,
   dropNode,
 } from '../src/lib/workspaceLayout.js';
+import * as app from './stage1-app-fixture.js';
+import { R, S, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 
 test('Issue #271: SPLIT_GAP_PX is exactly 6 and projectLayout generates gap-exact geometry and resizers', () => {
   assert.equal(SPLIT_GAP_PX, 6, 'Shared split gap must be exactly 6px');
@@ -408,41 +410,58 @@ test('PR #274 终极攻坚 1: 原地点击与轴向正交移动零漂移保护�
   assert.equal(Math.floor((1000 - 6) * realMove.ratio), 507);
 });
 
-test('PR #274 终极攻坚 2 & R4 终审 2: 外部 root 突变即时清理活动手势与预览（取消过期预览）', async () => {
-  const splitPanesJsx = await readFile(
-    new URL('../src/components/terminal/SplitPanes.jsx', import.meta.url),
-    'utf8'
-  );
+for (const [label, disturb, after] of [
+  ['窗口 Resize', (f) => f.win.emit('resize'), 0.5],
+  ['舞台尺寸突变', (f) => { f.stageEl.clientWidth = 800; f.measure(f.stageEl); }, 0.5],
+  ['外部 root 突变', (f) => f.stage().onSplitResize({ tabId: 'tab-one', path: 'root', ratio: 0.3, startRoot: f.stage().root }), 0.3],
+  ['切换标签再切回', (f, s) => { f.bar().onSelectTab('tab-two'); s.render(); f.bar().onSelectTab('tab-one'); }, 0.5],
+  ['打开预览再回到标签', (f, s) => { f.side().onOpenAgent(uid('B', S)); s.render(); assert.equal(f.stage().previewUid, uid('B', S)); f.bar().onSelectTab('tab-one'); }, 0.5],
+  ['舞台报告相同尺寸（不取消）', (f) => f.measure(f.stageEl), null],
+]) {
+  test(`PR #274 终极攻坚 2 & R4 终审 2: ${label}${after === null ? '' : '即时清理活动手势与预览（取消过期预览）'}`, async (t) => {
+    const [A, B] = [uid('A'), uid('B')];
+    const f = await app.fixture(t, { layout: app.setup([app.tab('one', app.split(app.leaf(A), app.leaf(B), 0.5), A), app.tab('two', app.leaf(A))]) });
+    f.auth('A', [catalog(rows([R]))]);
+    f.auth('B', [catalog(rows([R, S]))]);
+    await f.catalogVisible(A);
+    await f.catalogVisible(uid('B', S));
+    const s = app.stageOf(f);
+    const left = () => parseFloat(s.sep().style.left);
+    const [start, idle] = [left(), s.sep().className];
+    const saved = () => f.dataOf().tabs[0].root.ratio;
+    s.sep().onPointerDown(app.evt(start, 180));
+    s.render();
+    s.sep().onPointerMove(app.evt(start + 108, 180));
+    f.flushRaf();
+    s.render();
+    assert.equal(left(), start + 108, 'the preview follows the pointer');
+    assert.notEqual(s.sep().className, idle, 'the held divider looks held');
 
-  // 1. 窗口 Resize 监听取消手势
-  assert.match(splitPanesJsx, /window\.addEventListener\('resize',\s*handleWindowResize\)/);
-
-  // 2. 舞台自身 ResizeObserver 尺寸突变取消手势
-  assert.match(
-    splitPanesJsx,
-    /if\s*\(prev\.w\s*===\s*w\s*&&\s*prev\.h\s*===\s*h\)\s*return\s*prev;\s*if\s*\(resizerDragRef\.current\)\s*\{\s*cancelDrag\(\);\s*\}/
-  );
-
-  // 3. 外部 root / activeTabId / previewUid 变化即时调用 cancelDrag 取消手势
-  assert.match(
-    splitPanesJsx,
-    /useEffect\(\(\)\s*=>\s*\{[\s\S]*?drag\.startRoot\s*&&\s*effectiveRoot\s*&&\s*drag\.startRoot\s*!==\s*effectiveRoot[\s\S]*?cancelDrag\(\);[\s\S]*?\}\s*,\s*\[effectiveRoot,\s*activeTabId,\s*previewUid,\s*tabs,\s*cancelDrag\]\)/
-  );
-
-  // 4. 渲染期同步判定 isDraggingStale，确保 root 变化当帧即刻恢复真实 root，零过期预览残留
-  assert.match(
-    splitPanesJsx,
-    /isDraggingStale\s*=\s*Boolean\([\s\S]*?drag\.startRoot\s*&&\s*effectiveRoot\s*&&\s*drag\.startRoot\s*!==\s*effectiveRoot/
-  );
-  assert.match(
-    splitPanesJsx,
-    /currentTree\s*=\s*\(localPreviewRoot\s*&&\s*!isDraggingStale\)\s*\?\s*localPreviewRoot\s*:\s*effectiveRoot/
-  );
-  assert.match(
-    splitPanesJsx,
-    /activeResizerPath\s*===\s*r\.path\s*&&\s*!isDraggingStale/
-  );
-});
+    disturb(f, s);
+    s.render();
+    if (after === null) {
+      assert.equal(left(), start + 108, 'the same size again leaves the drag alone');
+      s.sep().onPointerUp(app.evt(start + 108, 180));
+      s.render();
+      assert.notEqual(saved(), 0.5);
+      return;
+    }
+    const expected = projectLayout(f.stage().root, { x: 0, y: 0, w: f.stageEl.clientWidth, h: 500 }, SPLIT_GAP_PX).resizers[0].rect.x;
+    assert.equal(left(), expected, 'back on the real layout');
+    assert.equal(s.sep().className, idle);
+    if (after !== 0.5) {
+      // The real root changed: not one commit may still show the preview of the old one.
+      assert.deepEqual([...new Set(s.seps().map((x) => parseFloat(x.style.left)))], [expected]);
+      assert.deepEqual([...new Set(s.seps().map((x) => x.className))], [idle]);
+    }
+    s.sep().onPointerMove(app.evt(start + 150, 180));
+    f.flushRaf();
+    s.sep().onPointerUp(app.evt(start + 150, 180));
+    s.render();
+    assert.equal(left(), expected, 'the abandoned gesture moves nothing more');
+    assert.equal(saved(), after, 'and saves nothing');
+  });
+}
 
 test('PR #274 终极攻坚 3: 拖拽期间根树漂移保护（Root Drift Guard）', () => {
   const initialRoot = {

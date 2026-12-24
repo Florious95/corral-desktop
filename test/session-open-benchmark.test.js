@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 
 import {
   getFontMetrics,
@@ -8,6 +7,9 @@ import {
   clearFontMetricsCache,
 } from '../src/term/fontMetrics.js';
 import { TerminalView } from '../src/term/TerminalView.js';
+import { mount } from './stage1-v2-component-fixture.js';
+import { fixture, stageOf, domNode, leaf, split, tab, setup } from './stage1-app-fixture.js';
+import { R, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 
 class FakeTerminal {
   constructor(opts = {}) {
@@ -146,25 +148,26 @@ test('TerminalView: writeSnapshot writes synchronously and atomically without rA
   view.dispose();
 });
 
-test('Source contract: SplitPanes, App, and TerminalPane forward projected dimensions and eliminate 500ms blind wait', async () => {
-  const [splitPanesJsx, appJsx, terminalPaneJsx] = await Promise.all([
-    readFile(new URL('../src/components/terminal/SplitPanes.jsx', import.meta.url), 'utf8'),
-    readFile(new URL('../src/App.jsx', import.meta.url), 'utf8'),
-    readFile(new URL('../src/components/terminal/TerminalPane.jsx', import.meta.url), 'utf8'),
-  ]);
+test('SplitPanes, App and TerminalPane hand the projected size on: the first grid needs neither a measured host nor a wait', async (t) => {
+  const [A, B] = [uid('A'), uid('B')];
+  const f = await fixture(t, { layout: setup([tab('one', split(leaf(A), leaf(B), 0.5), A)]) });
+  const wire = f.auth('A', [catalog(rows([R]))]);
+  f.auth('B', [catalog(rows([R]))]);
+  await f.catalogVisible(A);
+  await f.catalogVisible(B);
 
-  // 1. SplitPanes forwards containerWidth and containerHeight from projected layout
-  assert.match(splitPanesJsx, /renderPane\(agent,\s*\{\s*containerWidth:\s*currentRect\.w,\s*containerHeight:\s*currentRect\.h\b/);
+  // 1. and 2. the stage's rectangle reaches the pane through SplitPanes and App
+  const panes = stageOf(f).terminals();
+  assert.deepEqual(panes.map((p) => [p.agent.key, p.containerWidth, p.containerHeight]), [[A, 447, 500], [B, 447, 500]]);
 
-  // 2. App renders pane with containerWidth and containerHeight
-  assert.match(appJsx, /containerWidth=\{dimensions\?\.containerWidth\}/);
-  assert.match(appJsx, /containerHeight=\{dimensions\?\.containerHeight\}/);
-
-  // 3. TerminalPane computes initialCols / initialRows via computeGridDimensions and initializes TerminalView directly
-  assert.match(terminalPaneJsx, /computeGridDimensions/);
-  assert.match(terminalPaneJsx, /initialCols:/);
-  assert.match(terminalPaneJsx, /initialRows:/);
-
-  // 4. TerminalPane completely eliminated 500ms takeover timer
-  assert.doesNotMatch(terminalPaneJsx, /takeoverTimer\s*=/);
+  // 3. and 4. the terminal starts with the grid of that rectangle and subscribes with it at once
+  const host = Object.assign(domNode(), { clientWidth: 0, clientHeight: 0, isConnected: true });
+  const pane = mount(f.TerminalPane, panes[0], (el) => { if (el.type === 'div') el.props.ref.current = host; });
+  f.cleanup.push(() => pane.unmount());
+  pane.run();
+  const { initialCols, initialRows } = host.view.opts;
+  const grid = computeGridDimensions({ width: 447 - 10, height: 500, fontFamily: panes[0].fontFamily, fontSize: panes[0].fontSize });
+  assert.equal(initialCols, grid.cols);
+  assert.ok(initialRows > 2 && initialRows <= 500 / 13, `rows of the projected height, got ${initialRows}`);
+  assert.deepEqual(wire.of('subscribe').map((p) => [p.rows, p.cols]), [[initialRows, initialCols]]);
 });

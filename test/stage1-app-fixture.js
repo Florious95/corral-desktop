@@ -5,7 +5,7 @@ import * as w from '../src/lib/workspaceLayout.js';
 import { setNativeEngineForTests,resetNativeEngineForTests } from '../src/core/nativeCapabilities.js';
 import { DeviceManager } from '../src/core/devices.js';
 import { KEYS } from '../src/core/store.js';
-import { Fragment,Portal,loadComponentModules,mount,signals,elements,drawn,override,event } from './stage1-v2-component-fixture.js';
+import { Fragment,Portal,loadComponentModules,mount,signals,elements,find,drawn,override,event } from './stage1-v2-component-fixture.js';
 import { MemoryWire,uid,CWD,devices,storage,until } from './stage1-v2-wire-fixture.js';
 
 export const leaf=uid=>({kind:'leaf',uid});
@@ -69,6 +69,26 @@ export const pick=(items,label)=>{
 
 /** The close item of a session menu, for tests that are not about its wording. */
 export const pickClose=items=>pick(items,items?.find(x=>x.label.startsWith('关闭'))?.label??'关闭 agent-cli');
+
+/** The production stage of a running App: what it lays out, and every render it commits. */
+export function stageOf(f) {
+  const commits=[];
+  const has=name=>x=>typeof x.props.className==='string'&&x.props.className.split(' ').includes(name);
+  const sepIn=tree=>find(tree,x=>x.props.role==='separator')[0]?.props;
+  const stage=mount(f.splitComponent,f.stage(),x=>{if(x.props['data-stage'])x.props.ref.current=f.stageEl;},tree=>commits.push(tree));
+  f.cleanup.push(()=>stage.unmount());
+  const s={
+    render(){commits.length=0;stage.run(f.stage());return s;},
+    tree:()=>commits.at(-1),
+    sep:()=>sepIn(s.tree()),
+    /** The divider in every commit since the last render() began. */
+    seps:()=>commits.map(sepIn),
+    hosts:()=>find(s.tree(),has('pane-host')).map(x=>x.props),
+    closes:host=>find(host.children,has('pane-close-btn')).length,
+    terminals:()=>drawn(s.tree(),f.TerminalPane).map(x=>x.props),
+  };
+  return s.render();
+}
 
 export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fetchImpl,width=900,nodes=false,shell={},seed=[]}={}){
   loadComponentModules(t);

@@ -31,7 +31,8 @@ export const useCallback=(fn,deps)=>useMemo(()=>fn,deps);
 function effect(fn,deps,layout) {
   const s=slot(()=>({}));
   if(same(s.deps,deps)) return;
-  s.deps=deps;(layout?current.layout:current.effects).push(()=>{s.cleanup?.();s.cleanup=fn();});
+  // Taken up only when the render is committed: a render that set its own state never is.
+  (layout?current.layout:current.effects).push(()=>{s.deps=deps;s.cleanup?.();s.cleanup=fn();});
 }
 export const useEffect=(fn,deps)=>effect(fn,deps,false);
 export const useLayoutEffect=(fn,deps)=>effect(fn,deps,true);
@@ -79,15 +80,25 @@ export function elements(x, predicate) {
   if(!x?.props)return [];
   return [...(predicate(x)?[x]:[]),...elements(x.props.children,predicate)];
 }
+/** One render to commit. As in React, a render that sets its own state is thrown away and done again before any effect runs. */
+function render(host,Component,props) {
+  for(let i=0;i<25;i++){
+    Object.assign(host,{index:0,dirty:false,layout:[],effects:[]});
+    const outer=current;
+    current=host;
+    let tree;
+    try{tree=Component(props);}finally{current=outer;}
+    if(!host.dirty)return tree;
+  }
+  assert.fail('component sets its own state on every render');
+}
 export function mount(Component,props={},refs=()=>{},beforeEffects=()=>{}) {
   const host={slots:[],dirty:true};
   let tree;
   function run(next=props) {
     props=next;
     for(let i=0;i<35;i++){
-      Object.assign(host,{index:0,dirty:false,layout:[],effects:[]});
-      current=host;
-      try{tree=Component(props);}finally{current=null;}
+      tree=render(host,Component,props);
       for(const node of elements(tree,x=>x.props.ref)) refs(node);
       beforeEffects(tree);
       for(const f of [...host.layout,...host.effects])f();
@@ -97,14 +108,16 @@ export function mount(Component,props={},refs=()=>{},beforeEffects=()=>{}) {
   }
   return {run,unmount(){for(const x of [...host.slots].reverse())x.cleanup?.();}};
 }
-/** The `type` elements in a tree, also inside a component that gets its children as a function: that one is drawn once. */
-export function drawn(tree,type) {
-  return elements(tree,x=>x.type===type||(typeof x.type==='function'&&typeof x.props.children==='function')).flatMap(x=>{
-    if(x.type===type)return [x];
-    const host=mount(x.type,x.props);
-    try{return drawn(host.run(),type);}finally{host.unmount();}
-  });
+/**
+ * The elements of a tree that match, wherever the components put them: a component that gets its children as a
+ * function is always looked into, any other one only when the match is not in the tree itself.
+ */
+export function find(tree,match) {
+  const inside=x=>{const host=mount(x.type,x.props);try{return find(host.run(),match);}finally{host.unmount();}};
+  const seen=elements(tree,x=>match(x)||(typeof x.type==='function'&&typeof x.props.children==='function')).flatMap(x=>match(x)?[x]:inside(x));
+  return seen.length?seen:elements(tree,x=>typeof x.type==='function'&&typeof x.props.children!=='function').flatMap(inside);
 }
+export const drawn=(tree,type)=>find(tree,x=>x.type===type);
 export function signals() {
   const m=new Map();
   const key=(name,options)=>`${options===true||options?.capture?'capture':'bubble'}:${name}`;
