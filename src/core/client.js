@@ -67,6 +67,8 @@ export class Client extends CoreClient {
     this.liveUrl = opts.url;
     this.race = null; // AbortController of the race in progress
     this.level2Workspace = null;
+    /** A link existed before: the next one is a reconnect. A replacement client inherits it. */
+    this.everReady = false;
     this.presenceByRef = new Map();
     // Core reuses this object across reconnects and installs fresh handlers on
     // each socket. Only the socket currently installed may drive state, frames,
@@ -118,7 +120,8 @@ export class Client extends CoreClient {
     const handleClose = this.handleClose;
     this.handleClose = (event) => {
       this.capabilities = [];
-      const activeRefs = new Set([...this.activeSubscriptions.keys(), ...this.presenceByRef.keys()]);
+      // An attempt that fails before the first link takes nothing away from the panes.
+      const activeRefs = this.everReady ? new Set([...this.activeSubscriptions.keys(), ...this.presenceByRef.keys()]) : [];
       this.presenceByRef.clear();
       for (const ref of activeRefs) {
         this.onFrame('presence_update', {
@@ -284,13 +287,16 @@ export class Client extends CoreClient {
     this.tracingReplay = true;
     try {
       for (const [ref, dims] of this.activeSubscriptions) {
-        // R3: 自动重连重放一律以 46x44 保守尺寸发起，绝不重放旧桌面 120x40 冲毁手机
-        dims.rows = 44;
-        dims.cols = 46;
+        // R3: 自动重连重放一律以 46x44 保守尺寸发起，绝不重放旧桌面 120x40 冲毁手机。
+        // 首次连接没有旧尺寸可放：窗格刚按自己的真实尺寸登记，照发一次即可。
+        if (this.everReady) {
+          dims.rows = 44;
+          dims.cols = 46;
+        }
         this.sendControl('subscribe', {
           ref,
-          rows: 44,
-          cols: 46,
+          rows: dims.rows,
+          cols: dims.cols,
           client_type: dims.client_type || 'desktop',
           retain_pane_size: dims.retain_pane_size !== undefined ? dims.retain_pane_size : true,
         });
@@ -301,6 +307,7 @@ export class Client extends CoreClient {
     } finally {
       this.tracingReplay = false;
     }
+    this.everReady = true;
     if (this.level2Workspace) this.sendControl('level2_subscribe', { workspace: this.level2Workspace });
   }
 
