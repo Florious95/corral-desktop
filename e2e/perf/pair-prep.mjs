@@ -11,7 +11,7 @@
  * listen. The same rule for all arms; what it changed is listed in arms.json.
  *
  * On the test computer, in the folder copied there:
- *   node old/e2e/perf/pair-prep.mjs build --out <folder>     (needs npm, cargo and the MSVC tools)
+ *   node new/e2e/perf/pair-prep.mjs build --out <folder>     (needs npm, cargo and the MSVC tools)
  * builds the arms one after another and puts the recording wsl.exe beside each.
  */
 import { spawnSync } from 'node:child_process';

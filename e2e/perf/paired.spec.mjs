@@ -116,7 +116,7 @@ class WindowsApp extends real.App {
   async size() { this.scale ??= await this.probe.ask('dpi', { pid: this.child.pid }) / 96; return this.scale; }
   async resize(w, h) { const s = await this.size(); return this.probe.ask('resize', { pid: this.child.pid, w: Math.round(w * s), h: Math.round(h * s), steps: 20 }); }
   async minimize() { if (!await this.probe.ask('minimize', { pid: this.child.pid })) throw new Error('the window did not minimize'); }
-  restore() { return this.probe.ask('restore', { pid: this.child.pid }); }
+  async restore() { if (!await this.probe.ask('restore', { pid: this.child.pid })) throw new Error('the window did not come back'); }
   /** Kinds and times of the wsl.exe calls since a point. */
   ledger(from = 0) { const path = join(this.dir, 'wsl-ledger.txt'); return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').slice(from).map((l) => { const [at, kind, event] = l.split(' '); return { at: Number(at), kind, event }; }) : []; }
 }
@@ -290,7 +290,8 @@ async function run(world, armName, fault = null) {
     if (fault !== 'drop' && order.length > 1) for (let i = 0; i < actions; i += 1) { await go('switch', order[i % order.length]); await sleep(250); }
     if (order.length > 1 && (await page('read', target(1))).shown !== true) await go('switch', 'tab-a');
     if (!fault) {
-      if (app.minimize) for (let i = 0; i < 5; i += 1) { await app.minimize(); await sleep(700); await act('return', ['watch', FRONT.map(target)], () => app.restore()); await sleep(300); }
+      // Not timed: WebView2 never tells the page that the window is minimized, so the page cannot see it come back.
+      if (app.minimize) for (let i = 0; i < 5; i += 1) { await app.minimize(); await sleep(700); await app.restore(); await sleep(300); if (!(await Promise.all(FRONT.map((n) => page('read', target(n))))).every((x) => x.size && !x.wrong)) fail('return', 'wrong content after coming back'); }
       await app.resize(1400, 860);
       await sleep(1200);
       for (let i = 0; i < actions; i += 1) { const [w, h] = i % 2 ? [1400, 860] : [1200, 760]; await act('resize', ['settle', FRONT.map(target), 8000], () => app.resize(w, h)); await sleep(150); }
