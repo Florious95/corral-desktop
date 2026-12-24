@@ -608,7 +608,7 @@ export default function TerminalPane({
       lastHeightRef.current = curH;
 
       const size = view.measure(curW, curH);
-      if (view.isFitCurrent(size)) return;
+      if (view.isFitCurrent?.(size)) return;
       if (currentMode === PRESENCE_MODE.TAKEOVER) {
         view.fit({ size });
       } else {
