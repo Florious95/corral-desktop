@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { fixture, stageOf, leaf, split, tab, setup } from './stage1-app-fixture.js';
+import { R, S, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 
 test('TabBar component matches UI-SPEC §4.1.1 and advisor requirements', async () => {
   const tabBarJsx = await readFile(new URL('../src/components/chrome/TabBar.jsx', import.meta.url), 'utf8');
@@ -41,23 +43,8 @@ test('TerminalStage (SplitPanes) guarantees same-parent flattened absolute proje
   assert.match(splitPanesJsx, /key=\{uid\}/);
   assert.match(splitPanesJsx, /className=\{`pane-host\$\{isVisible \? '' : ' is-hidden'\}/);
 
-  // Absolute projection; visible macOS bottom leaves follow the live stage edge.
-  assert.match(splitPanesJsx, /position:\s*'absolute'/);
-  assert.match(splitPanesJsx, /left:\s*`\$\{currentRect\.x\}px`/);
-  assert.match(splitPanesJsx, /top:\s*`\$\{currentRect\.y\}px`/);
-  assert.match(splitPanesJsx, /width:\s*`\$\{currentRect\.w\}px`/);
-  assert.match(splitPanesJsx, /height:\s*anchorBottom \? undefined : `\$\{currentRect\.h\}px`/);
-  assert.match(splitPanesJsx, /bottom:\s*anchorBottom \? 0 : undefined/);
-
-  // Background resident pane retains geometry and receives visibility: hidden + inert + aria-hidden
-  assert.match(splitPanesJsx, /visibility:\s*isVisible \? 'visible' : 'hidden'/);
-  assert.match(splitPanesJsx, /pointerEvents:\s*isVisible \? 'auto' : 'none'/);
-  assert.match(splitPanesJsx, /inert=\{!isVisible\}/);
-  assert.match(splitPanesJsx, /aria-hidden=\{!isVisible \? 'true' : undefined\}/);
-
-  // Pane close button rendered when multiple visible panes exist
-  assert.match(splitPanesJsx, /isVisible && visibleUids\.length > 1/);
-  assert.match(splitPanesJsx, /className="pane-close-btn"/);
+  // Rectangles, visibility, inertness and the close button are checked on the running App:
+  // for Windows in perf-w1-panes.test.js, for macOS in the next test.
 
   // CSS rules for terminal-stage and pane-host
   assert.match(terminalCss, /\.terminal-stage\s*\{[^}]*position:\s*relative;/);
@@ -65,6 +52,29 @@ test('TerminalStage (SplitPanes) guarantees same-parent flattened absolute proje
   assert.match(terminalCss, /\.pane-host\.is-hidden\s*\{[^}]*visibility:\s*hidden;/);
   assert.match(terminalCss, /\.terminal-stage\[data-platform="macos"\] > \.pane-host\.is-hidden\s*\{[^}]*content-visibility:\s*hidden;/);
   assert.match(terminalCss, /\.pane-close-btn\s*\{/);
+});
+
+test('on macOS a visible pane at the bottom follows the live edge of the stage; every other pane has its projected rectangle', async (t) => {
+  const [A, B] = [uid('A'), uid('B')];
+  const f = await fixture(t, { platform: 'macos', layout: setup([tab('one', { ...split(leaf(A), leaf(B), 0.5), axis: 'y' }, A), tab('two', leaf(uid('B', S)))]) });
+  f.auth('A', [catalog(rows([R]))]);
+  f.auth('B', [catalog(rows([R, S]))]);
+  await f.catalogVisible(A);
+  await f.catalogVisible(uid('B', S));
+  const s = stageOf(f);
+  const look = () => Object.fromEntries(s.hosts().map((h) => {
+    const { position, left, top, width, height, bottom, visibility, pointerEvents } = h.style;
+    return [h['data-pane-uid'], { box: [position, left, top, width, height, bottom], shown: [visibility, pointerEvents, h.inert, h['aria-hidden']], closes: s.closes(h) }];
+  }));
+  const shown = ['visible', 'auto', false, undefined], hidden = ['hidden', 'none', true, 'true'];
+  assert.deepEqual(look(), {
+    [A]: { box: ['absolute', '0px', '0px', '900px', '247px', undefined], shown, closes: 1 },
+    [B]: { box: ['absolute', '0px', '253px', '900px', undefined, 0], shown, closes: 1 },
+    [uid('B', S)]: { box: ['absolute', '0px', '0px', '900px', '500px', undefined], shown: hidden, closes: 0 },
+  });
+  f.bar().onSelectTab('tab-two');
+  s.render();
+  assert.deepEqual(look()[uid('B', S)], { box: ['absolute', '0px', '0px', '900px', undefined, 0], shown, closes: 0 }, 'a single pane has no close button');
 });
 
 test('resident split activation suppresses redundant fit and layout-settled work', async () => {
