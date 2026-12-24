@@ -165,6 +165,9 @@ fn run_wsl(args: &[&str]) -> Result<std::process::Output, String> {
 }
 
 #[cfg(any(windows, test))]
+type WslRunner<'a> = dyn FnMut(&[&str]) -> Result<std::process::Output, String> + 'a;
+
+#[cfg(any(windows, test))]
 fn wsl_output(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
@@ -398,11 +401,14 @@ corral_owned_pids() {
 "#;
 
 #[cfg(any(windows, test))]
+const OWNERSHIP_UNKNOWN: &str = "wsl_service_ownership_unknown";
+
+#[cfg(any(windows, test))]
 fn ownership_error(status: Option<i32>) -> Option<&'static str> {
     match status {
         Some(78) => Some("wsl_external_systemd_service"),
         Some(79) => Some("wsl_external_service"),
-        Some(80) => Some("wsl_service_ownership_unknown"),
+        Some(80) => Some(OWNERSHIP_UNKNOWN),
         _ => None,
     }
 }
@@ -473,21 +479,64 @@ fn install_wsl_service_windows(app: &tauri::AppHandle) -> Result<(), String> {
             .unwrap_or("wsl_service_install_failed").to_string());
     }
 
-    if bundled_service_current(&ubuntu.name) {
+    let verify = bundled_service_check();
+    if run_wsl(&["-d", &ubuntu.name, "-e", "sh", "-c", &verify])
+        .is_ok_and(|output| output.status.success())
+    {
         Ok(())
     } else {
         Err("wsl_service_install_verification_failed".to_string())
     }
 }
 
-#[cfg(windows)]
-fn bundled_service_current(distribution: &str) -> bool {
-    let verify_script = format!(
-        "test -x \"$HOME/.local/bin/{AGENTMIRRORD_NAME}\" && test -x \"$HOME/.local/bin/nodeprobe\" && test \"$(sha256sum \"$HOME/.local/bin/nodeprobe\" | awk '{{print $1}}')\" = \"{NODEPROBE_SHA256}\" && test \"$(cat \"$HOME/.local/bin/{AGENTMIRRORD_NAME}.version\" 2>/dev/null)\" = \"{AGENTMIRRORD_VERSION}\" && test -s \"$HOME/tools/nodeprobe/fixtures/providers.tsv\" && test -s \"$HOME/tools/nodeprobe/fixtures/titles.tsv\" && test -s \"$HOME/.pi/agent/extensions/nodeprobe-pi-activity.js\""
+#[cfg(any(windows, test))]
+fn bundled_service_check() -> String {
+    format!(
+        r#"test -x "$HOME/.local/bin/{AGENTMIRRORD_NAME}" &&
+test -x "$HOME/.local/bin/nodeprobe" &&
+test "$(sha256sum "$HOME/.local/bin/nodeprobe" | awk '{{print $1}}')" = "{NODEPROBE_SHA256}" &&
+test "$(cat "$HOME/.local/bin/{AGENTMIRRORD_NAME}.version" 2>/dev/null)" = "{AGENTMIRRORD_VERSION}" &&
+test -s "$HOME/tools/nodeprobe/fixtures/providers.tsv" &&
+test -s "$HOME/tools/nodeprobe/fixtures/titles.tsv" &&
+test -s "$HOME/.pi/agent/extensions/nodeprobe-pi-activity.js""#
+    )
+}
+
+#[cfg(any(windows, test))]
+fn service_query(
+    run: &mut WslRunner<'_>,
+    distribution: &str,
+    checks: &str,
+) -> Result<std::process::Output, String> {
+    let script = format!(
+        r#"{WSL_SERVICE_OWNERSHIP}
+owned=$(corral_owned_pids) || exit $?
+running=0
+installed=0
+test -z "$owned" || running=1
+if {verify}; then installed=1; fi
+printf 'running=%s\ninstalled=%s\n' "$running" "$installed"
+{checks}"#,
+        verify = bundled_service_check()
     );
-    run_wsl(&["-d", distribution, "-e", "sh", "-c", &verify_script])
-        .map(|output| output.status.success())
-        .unwrap_or(false)
+    let output = run(&["-d", distribution, "-e", "sh", "-c", &script])?;
+    if let Some(error) = ownership_error(output.status.code()) {
+        return Err(error.to_string());
+    }
+    Ok(output)
+}
+
+// Consume only the expected fields, in order. Never decode or log an entire
+// response: the start query can end in arbitrary bytes from the token file.
+#[cfg(any(windows, test))]
+fn query_flag(bytes: &mut &[u8], key: &[u8]) -> Result<bool, String> {
+    match bytes.strip_prefix(key) {
+        Some([value @ (b'0' | b'1'), b'\n', rest @ ..]) => {
+            *bytes = rest;
+            Ok(*value == b'1')
+        }
+        _ => Err(OWNERSHIP_UNKNOWN.to_string()),
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -506,9 +555,9 @@ fn normalize_service_token(output: &[u8]) -> Result<String, String> {
     Ok(token.to_string())
 }
 
-#[cfg(windows)]
-fn check_windows_environment() -> Result<WslEnvironmentStatus, String> {
-    let list_output = match run_wsl(&["-l", "-v"]) {
+#[cfg(any(windows, test))]
+fn check_windows_environment(run: &mut WslRunner<'_>) -> Result<WslEnvironmentStatus, String> {
+    let list_output = match run(&["-l", "-v"]) {
         Ok(output) if output.status.success() => output,
         Ok(_) | Err(_) => return Ok(WslEnvironmentStatus::default()),
     };
@@ -525,15 +574,25 @@ fn check_windows_environment() -> Result<WslEnvironmentStatus, String> {
         });
     };
 
-    let tmux_installed = run_wsl(&["-d", &ubuntu.name, "-e", "which", "tmux"])
-        .map(|output| output.status.success())
-        .unwrap_or(false);
-    // Only the bundled runtime satisfies the app contract.
-    let service_running = service_process_ready(&ubuntu.name)?;
-    let service_installed = bundled_service_current(&ubuntu.name);
-    let wsl_ip = run_wsl(&["-d", &ubuntu.name, "-e", "hostname", "-I"])
-        .ok()
-        .and_then(|output| first_ip(&output.stdout));
+    let output = service_query(
+        run,
+        &ubuntu.name,
+        r#"tmux=0
+which tmux >/dev/null && tmux=1
+printf 'tmux=%s\nip=%s\n' "$tmux" "$(hostname -I)""#,
+    )?;
+    if !output.status.success() {
+        return Err(OWNERSHIP_UNKNOWN.to_string());
+    }
+    let mut fields = output.stdout.as_slice();
+    let service_running = query_flag(&mut fields, b"running=")?;
+    let service_installed = query_flag(&mut fields, b"installed=")?;
+    let tmux_installed = query_flag(&mut fields, b"tmux=")?;
+    let addresses = fields
+        .strip_prefix(b"ip=")
+        .and_then(|ip| ip.strip_suffix(b"\n"))
+        .filter(|ip| !ip.contains(&b'\n'))
+        .ok_or(OWNERSHIP_UNKNOWN)?;
 
     Ok(WslEnvironmentStatus {
         wsl_installed: true,
@@ -542,7 +601,7 @@ fn check_windows_environment() -> Result<WslEnvironmentStatus, String> {
         tmux_installed,
         service_installed,
         service_running,
-        wsl_ip,
+        wsl_ip: first_ip(addresses),
     })
 }
 
@@ -574,7 +633,7 @@ pub async fn check_wsl_environment() -> Result<WslEnvironmentStatus, String> {
 fn check_wsl_environment_blocking() -> Result<WslEnvironmentStatus, String> {
     #[cfg(windows)]
     {
-        return check_windows_environment();
+        return check_windows_environment(&mut run_wsl);
     }
 
     #[cfg(not(windows))]
@@ -594,20 +653,24 @@ pub async fn get_wsl_pairing_token() -> Result<String, String> {
 fn read_pairing_token() -> Result<String, String> {
     #[cfg(windows)]
     {
-        let output = run_wsl(&["-l", "-v"]).map_err(|_| "wsl_unavailable".to_string())?;
-        let ubuntu = find_ubuntu_distribution(&output.stdout)
-            .filter(|_| output.status.success())
-            .ok_or_else(|| "ubuntu_not_installed".to_string())?;
-        if !ubuntu.running {
-            return Err("ubuntu_not_running".to_string());
-        }
-        read_wsl_service_token_for_start(&ubuntu.name)?
-            .ok_or_else(|| "token_file_not_found".to_string())
+        read_windows_pairing_token(&mut run_wsl)
     }
     #[cfg(not(windows))]
     {
         Err("unsupported_platform: WSL2 is available on Windows only".to_string())
     }
+}
+
+#[cfg(any(windows, test))]
+fn read_windows_pairing_token(run: &mut WslRunner<'_>) -> Result<String, String> {
+    let output = run(&["-l", "-v"]).map_err(|_| "wsl_unavailable".to_string())?;
+    let ubuntu = find_ubuntu_distribution(&output.stdout)
+        .filter(|_| output.status.success())
+        .ok_or("ubuntu_not_installed")?;
+    if !ubuntu.running {
+        return Err("ubuntu_not_running".to_string());
+    }
+    read_wsl_service_token(run, &ubuntu.name)?.ok_or_else(|| "token_file_not_found".to_string())
 }
 
 #[cfg(any(windows, test))]
@@ -664,7 +727,7 @@ fn service_start_args<'a>(distribution: &'a str, service: &'a str, token: &'a st
 
 #[cfg(any(windows, test))]
 const TOKEN_PATH_GUARD: &str = include_str!("wsl-token-path.sh");
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const TOKEN_REPAIR_SCRIPT: &str = include_str!("wsl-token-repair.py");
 
 #[cfg(any(windows, test))]
@@ -692,15 +755,20 @@ if ! ln -T -- "$tmp" "$path"; then
 fi
 "#;
 
-#[cfg(windows)]
-fn token_command(distribution: &str, body: &str, args: &[&str]) -> Result<std::process::Output, String> {
+#[cfg(any(windows, test))]
+fn token_command(
+    run: &mut WslRunner<'_>,
+    distribution: &str,
+    body: &str,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
     let script = format!("{TOKEN_PATH_GUARD}\n{body}");
     let mut command = vec!["-d", distribution, "-e", "sh", "-c", &script, "corral-wsl-token"];
     command.extend_from_slice(args);
-    run_wsl(&command)
+    run(&command)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn token_path_error(status: Option<i32>, otherwise: &str) -> String {
     match status {
         Some(82) => "token_ownership_repair_required",
@@ -710,32 +778,44 @@ fn token_path_error(status: Option<i32>, otherwise: &str) -> String {
     }.to_string()
 }
 
-#[cfg(windows)]
-fn read_wsl_service_token_for_start(distribution: &str) -> Result<Option<String>, String> {
-    let output = token_command(distribution, TOKEN_READ_SCRIPT, &[])?;
-    match output.status.code() {
-        Some(0) => normalize_service_token(&output.stdout).map(Some),
+#[cfg(any(windows, test))]
+fn token_result(status: Option<i32>, bytes: &[u8]) -> Result<Option<String>, String> {
+    match status {
+        Some(0) => normalize_service_token(bytes).map(Some),
         Some(81) => Ok(None),
         code => Err(token_path_error(code, "token_file_unavailable")),
     }
 }
 
-#[cfg(windows)]
-fn write_wsl_service_token(distribution: &str, token: &str) -> Result<(), String> {
-    let output = token_command(distribution, TOKEN_WRITE_SCRIPT, &[token])?;
+#[cfg(any(windows, test))]
+fn read_wsl_service_token(
+    run: &mut WslRunner<'_>,
+    distribution: &str,
+) -> Result<Option<String>, String> {
+    let output = token_command(run, distribution, TOKEN_READ_SCRIPT, &[])?;
+    token_result(output.status.code(), &output.stdout)
+}
+
+#[cfg(any(windows, test))]
+fn write_wsl_service_token(
+    run: &mut WslRunner<'_>,
+    distribution: &str,
+    token: &str,
+) -> Result<(), String> {
+    let output = token_command(run, distribution, TOKEN_WRITE_SCRIPT, &[token])?;
     match output.status.code() {
         Some(0 | 86) => Ok(()),
         code => Err(token_path_error(code, "token_file_write_failed")),
     }
 }
 
-#[cfg(windows)]
-fn repair_wsl_token_ownership(distribution: &str) -> Result<(), String> {
+#[cfg(any(windows, test))]
+fn repair_wsl_token_ownership(run: &mut WslRunner<'_>, distribution: &str) -> Result<(), String> {
     const REPAIR_FAILED: &str = "token_ownership_repair_failed";
-    if !run_wsl(&["-d", distribution, "-e", "/usr/bin/test", "-x", "/usr/bin/python3"])?.status.success() {
+    if !run(&["-d", distribution, "-e", "/usr/bin/test", "-x", "/usr/bin/python3"])?.status.success() {
         return Err("token_repair_python_unavailable".to_string());
     }
-    let output = run_wsl(&["-d", distribution, "-e", "sh", "-c", r#"printf '%s\n' "$(id -u)" "$(id -g)" "$HOME""#])?;
+    let output = run(&["-d", distribution, "-e", "sh", "-c", r#"printf '%s\n' "$(id -u)" "$(id -g)" "$HOME""#])?;
     let identity = std::str::from_utf8(&output.stdout).map_err(|_| REPAIR_FAILED.to_string())?;
     let fields: Vec<_> = identity.lines().collect();
     let [uid, gid, home] = fields.as_slice() else { return Err(REPAIR_FAILED.to_string()); };
@@ -745,7 +825,7 @@ fn repair_wsl_token_ownership(distribution: &str) -> Result<(), String> {
     }
     // No login shell or user code under root. The helper independently checks
     // the passwd home and chowns only pinned, verified Corral inodes.
-    let repaired = run_wsl(&[
+    let repaired = run(&[
         "-d", distribution, "-u", "root", "-e", "/usr/bin/python3", "-I", "-S", "-c",
         TOKEN_REPAIR_SCRIPT, uid, gid, home,
     ])?;
@@ -756,12 +836,16 @@ fn repair_wsl_token_ownership(distribution: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(windows)]
-fn ensure_wsl_service_token(distribution: &str, managed_running: bool) -> Result<String, String> {
-    let mut existing = read_wsl_service_token_for_start(distribution);
+#[cfg(any(windows, test))]
+fn ensure_wsl_service_token(
+    run: &mut WslRunner<'_>,
+    distribution: &str,
+    managed_running: bool,
+    mut existing: Result<Option<String>, String>,
+) -> Result<String, String> {
     if matches!(&existing, Err(error) if error == "token_ownership_repair_required") {
-        repair_wsl_token_ownership(distribution)?;
-        existing = read_wsl_service_token_for_start(distribution);
+        repair_wsl_token_ownership(run, distribution)?;
+        existing = read_wsl_service_token(run, distribution);
     }
     if let Some(token) = existing? {
         return Ok(token);
@@ -770,8 +854,8 @@ fn ensure_wsl_service_token(distribution: &str, managed_running: bool) -> Result
         // A live daemon still holds its original token, not a newly written one.
         return Err("token_file_not_found".to_string());
     }
-    write_wsl_service_token(distribution, &generate_service_token()?)?;
-    read_wsl_service_token_for_start(distribution)?.ok_or_else(|| "token_file_write_failed".to_string())
+    write_wsl_service_token(run, distribution, &generate_service_token()?)?;
+    read_wsl_service_token(run, distribution)?.ok_or_else(|| "token_file_write_failed".to_string())
 }
 
 #[cfg(windows)]
@@ -780,7 +864,7 @@ fn service_process_ready(distribution: &str) -> Result<bool, String> {
     let output = run_wsl(&["-d", distribution, "-e", "sh", "-c", &script])?;
     if !output.status.success() {
         return Err(ownership_error(output.status.code())
-            .unwrap_or("wsl_service_ownership_unknown").to_string());
+            .unwrap_or(OWNERSHIP_UNKNOWN).to_string());
     }
     Ok(!output.stdout.is_empty())
 }
@@ -861,11 +945,66 @@ fn wait_for_service_ready(
 
 #[cfg(windows)]
 fn verify_service_token(distribution: &str, expected: &str) -> Result<(), String> {
-    if read_wsl_service_token_for_start(distribution)?.as_deref() == Some(expected) {
+    if read_wsl_service_token(&mut run_wsl, distribution)?.as_deref() == Some(expected) {
         Ok(())
     } else {
         Err("service_token_not_ready".to_string())
     }
+}
+
+#[cfg(any(windows, test))]
+struct PendingServiceStart {
+    ubuntu: UbuntuDistribution,
+    service: &'static str,
+    managed_running: bool,
+    token: String,
+}
+
+#[cfg(any(windows, test))]
+fn prepare_wsl_service(
+    run: &mut WslRunner<'_>,
+    service_cmd: Option<&str>,
+    http_status: impl FnOnce() -> Option<u16>,
+) -> Result<Option<PendingServiceStart>, String> {
+    let service = service_binary(service_cmd).ok_or("unsupported_service_command")?;
+    let ubuntu = run(&["-l", "-v"])
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| find_ubuntu_distribution(&output.stdout))
+        .ok_or("ubuntu_not_installed")?;
+
+    // The token reader runs last. Its exit code and all remaining bytes belong
+    // to that read, even if a malformed token contains newlines or field names.
+    let checks = format!(
+        r#"test "$installed" = 1 || exit 0
+printf 'token='
+{TOKEN_PATH_GUARD}
+{TOKEN_READ_SCRIPT}"#
+    );
+    let output = service_query(run, &ubuntu.name, &checks)?;
+    let mut fields = output.stdout.as_slice();
+    let managed_running = query_flag(&mut fields, b"running=")?;
+    if !query_flag(&mut fields, b"installed=")? {
+        return Err("wsl_service_not_installed".to_string());
+    }
+    let status = http_status();
+    match status {
+        Some(502) => return Err("service_port_occupied_502".to_string()),
+        Some(_) if !managed_running => return Err("service_port_occupied".to_string()),
+        _ => {}
+    }
+    let bytes = fields.strip_prefix(b"token=").ok_or(OWNERSHIP_UNKNOWN)?;
+    let existing = token_result(output.status.code(), bytes);
+    let token = ensure_wsl_service_token(run, &ubuntu.name, managed_running, existing)?;
+    if status == Some(200) {
+        return Ok(None);
+    }
+    Ok(Some(PendingServiceStart {
+        ubuntu,
+        service,
+        managed_running,
+        token,
+    }))
 }
 
 /// Start a whitelisted session service in the Ubuntu WSL distribution.
@@ -885,30 +1024,15 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
     #[cfg(windows)]
     {
         let _ = app;
-        let Some(service) = service_binary(service_cmd.as_deref()) else {
-            return Err("unsupported_service_command".to_string());
-        };
-        let list_output = match run_wsl(&["-l", "-v"]) {
-            Ok(output) if output.status.success() => output,
-            Ok(_) | Err(_) => return Err("ubuntu_not_installed".to_string()),
-        };
-        let Some(ubuntu) = find_ubuntu_distribution(&list_output.stdout) else {
-            return Err("ubuntu_not_installed".to_string());
-        };
-        let managed_running = service_process_ready(&ubuntu.name)?;
-        if !bundled_service_current(&ubuntu.name) {
-            return Err("wsl_service_not_installed".to_string());
-        }
-        let http_status = service_http_status();
-        match http_status {
-            Some(502) => return Err("service_port_occupied_502".to_string()),
-            Some(_) if !managed_running => return Err("service_port_occupied".to_string()),
-            _ => {}
-        }
-        let token = ensure_wsl_service_token(&ubuntu.name, managed_running)?;
-        if http_status == Some(200) {
+        let Some(PendingServiceStart {
+            ubuntu,
+            service,
+            managed_running,
+            token,
+        }) = prepare_wsl_service(&mut run_wsl, service_cmd.as_deref(), service_http_status)?
+        else {
             return Ok(());
-        }
+        };
 
         // Reuse the managed process while it is coming up.
         let mut launcher = None;
@@ -968,6 +1092,276 @@ mod tests {
         PI_PROBE_SOURCE, SERVICE_START_SCRIPT, TITLES_TSV, TOKEN_PATH_GUARD, TOKEN_READ_SCRIPT,
         TOKEN_WRITE_SCRIPT,
     };
+
+    const UBUNTU: &[u8] = b"NAME STATE VERSION\nUbuntu Running 2\n";
+
+    fn replies<const N: usize>(
+        outputs: [(i32, &[u8]); N],
+    ) -> impl FnMut(&[&str]) -> Result<std::process::Output, String> + '_ {
+        let mut outputs = outputs.into_iter();
+        move |_| {
+            let (code, bytes) = outputs.next().expect("unexpected WSL launch");
+            #[cfg(unix)]
+            let status = std::os::unix::process::ExitStatusExt::from_raw(code << 8);
+            #[cfg(windows)]
+            let status = std::os::windows::process::ExitStatusExt::from_raw(code as u32);
+            Ok(std::process::Output {
+                status,
+                stdout: bytes.to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn warm_start_uses_one_list_and_one_query_per_command() {
+        let mut respond = replies([
+            (0, UBUNTU),
+            (0, b"running=1\ninstalled=1\ntmux=1\nip=bad 10.0.0.2 ::1\n"),
+            (0, UBUNTU),
+            (0, b"running=1\ninstalled=1\ntoken=ABC\n"),
+            (0, UBUNTU),
+            (0, b"ABC\n"),
+        ]);
+        let mut launches = Vec::new();
+        let mut run = |args: &[&str]| {
+            launches.push(match args {
+                ["-l", "-v"] => "list",
+                ["-d", "Ubuntu", "-e", "sh", "-c", _, ..] => "query",
+                _ => panic!("unexpected WSL arguments"),
+            });
+            respond(args)
+        };
+        let snapshot = super::check_windows_environment(&mut run).unwrap();
+        assert!(snapshot.ubuntu_running && snapshot.service_running && snapshot.service_installed);
+        assert!(snapshot.tmux_installed);
+        assert_eq!(snapshot.wsl_ip.as_deref(), Some("10.0.0.2"));
+        assert!(super::prepare_wsl_service(&mut run, None, || Some(200))
+            .unwrap()
+            .is_none());
+        assert_eq!(super::read_windows_pairing_token(&mut run).unwrap(), "ABC");
+        assert_eq!(launches, ["list", "query", "list", "query", "list", "query"]);
+    }
+
+    #[test]
+    fn list_failures_keep_command_specific_results_but_query_timeouts_propagate() {
+        let mut timeout = |_: &[&str]| Err("wsl_timeout".to_string());
+        assert_eq!(
+            super::check_windows_environment(&mut timeout).unwrap(),
+            WslEnvironmentStatus::default()
+        );
+        let start = super::prepare_wsl_service(&mut timeout, None, || panic!("early probe"));
+        assert_eq!(start.err().as_deref(), Some("ubuntu_not_installed"));
+        assert_eq!(
+            super::read_windows_pairing_token(&mut timeout).unwrap_err(),
+            "wsl_unavailable"
+        );
+        let mut run = |args: &[&str]| {
+            if args == ["-l", "-v"] {
+                replies([(0, UBUNTU)])(args)
+            } else {
+                Err("wsl_timeout".to_string())
+            }
+        };
+        assert_eq!(
+            super::check_windows_environment(&mut run).unwrap_err(),
+            "wsl_timeout"
+        );
+        let start = super::prepare_wsl_service(&mut run, None, || panic!("early probe"));
+        assert_eq!(start.err().as_deref(), Some("wsl_timeout"));
+        assert_eq!(
+            super::read_windows_pairing_token(&mut run).unwrap_err(),
+            "wsl_timeout"
+        );
+    }
+
+    #[test]
+    fn snapshot_rejects_incomplete_duplicate_unknown_and_failed_queries() {
+        let complete = b"running=0\ninstalled=0\ntmux=1\nip=\n";
+        for (code, bytes) in [
+            (0, &complete[..complete.len() - 1]),
+            (0, b"running=0\ninstalled=0\nip=\n"),
+            (0, b"running=1\nrunning=0\ninstalled=0\ntmux=1\nip=\n"),
+            (0, b"running=0\ninstalled=0\ntmux=1\nip=\nextra=1\n"),
+            (0, b"running=2\ninstalled=0\ntmux=1\nip=\n"),
+            (1, complete),
+        ] {
+            let mut run = replies([(0, UBUNTU), (code, bytes)]);
+            assert_eq!(
+                super::check_windows_environment(&mut run).unwrap_err(),
+                super::OWNERSHIP_UNKNOWN
+            );
+        }
+        let mut run = replies([(0, b"NAME STATE VERSION\nUbuntu Stopped 2\n"), (0, complete)]);
+        let snapshot = super::check_windows_environment(&mut run).unwrap();
+        assert!(snapshot.ubuntu_installed && snapshot.tmux_installed);
+        assert!(!snapshot.ubuntu_running && !snapshot.service_installed && !snapshot.service_running);
+        assert!(snapshot.wsl_ip.is_none());
+
+        let mut run = replies([(0, UBUNTU), (0, b"running=1\ninstalled=1\ntmux=0\nip=::1\n")]);
+        let snapshot = super::check_windows_environment(&mut run).unwrap();
+        assert!(snapshot.ubuntu_running && snapshot.service_installed && snapshot.service_running);
+        assert!(!snapshot.tmux_installed);
+        assert_eq!(snapshot.wsl_ip.as_deref(), Some("::1"));
+    }
+
+    #[test]
+    fn start_refuses_ownership_and_installation_before_probing_or_handling_tokens() {
+        for (code, reason) in [
+            (78, "wsl_external_systemd_service"),
+            (79, "wsl_external_service"),
+            (80, "wsl_service_ownership_unknown"),
+            (1, "wsl_service_ownership_unknown"),
+        ] {
+            let mut run = replies([(0, UBUNTU), (code, b"token=unsafe")]);
+            let start = super::prepare_wsl_service(&mut run, None, || panic!("early probe"));
+            assert_eq!(start.err().as_deref(), Some(reason));
+            let mut run = replies([(0, UBUNTU), (code, b"")]);
+            assert_eq!(super::check_windows_environment(&mut run).unwrap_err(), reason);
+        }
+        let mut run = replies([(0, UBUNTU), (0, b"running=0\ninstalled=0\n")]);
+        let start = super::prepare_wsl_service(&mut run, None, || panic!("early probe"));
+        assert_eq!(start.err().as_deref(), Some("wsl_service_not_installed"));
+    }
+
+    #[test]
+    fn port_refusals_precede_token_errors_and_token_bytes_cannot_set_flags() {
+        let managed = b"running=1\ninstalled=1\ntoken=".as_slice();
+        for (code, bytes, status, reason) in [
+            (81, managed, 502, "service_port_occupied_502"),
+            (82, managed, 502, "service_port_occupied_502"),
+            (
+                83,
+                b"running=0\ninstalled=1\ntoken=",
+                200,
+                "service_port_occupied",
+            ),
+            (81, managed, 200, "token_file_not_found"),
+            (83, managed, 200, "token_file_unsafe"),
+            (84, managed, 200, "token_file_permission_denied"),
+            (1, managed, 200, "token_file_unavailable"),
+            (
+                0,
+                b"running=1\ninstalled=1\ntoken=\xff",
+                200,
+                "token_file_invalid",
+            ),
+            (
+                0,
+                b"running=1\ninstalled=1\ntoken=ABC\nrunning=0\n",
+                200,
+                "token_file_invalid",
+            ),
+        ] {
+            let mut run = replies([(0, UBUNTU), (code, bytes)]);
+            let start = super::prepare_wsl_service(&mut run, None, || Some(status));
+            assert_eq!(start.err().as_deref(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn token_writes_and_repairs_are_separate_and_reread_the_winning_file() {
+        let mut run = replies([
+            (0, UBUNTU),
+            (81, b"running=0\ninstalled=1\ntoken="),
+            (86, b""),
+            (0, b"CONCURRENT"),
+        ]);
+        let pending = super::prepare_wsl_service(&mut run, None, || None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.ubuntu.name, "Ubuntu");
+        assert_eq!(pending.service, "agentmirrord");
+        assert!(!pending.managed_running);
+        assert_eq!(pending.token, "CONCURRENT");
+        let mut run = replies([
+            (0, UBUNTU),
+            (82, b"running=1\ninstalled=1\ntoken="),
+            (0, b""),
+            (0, b"1000\n1000\n/home/default\n"),
+            (0, b""),
+            (0, b"REPAIRED"),
+        ]);
+        let pending = super::prepare_wsl_service(&mut run, None, || None)
+            .unwrap()
+            .unwrap();
+        assert!(pending.managed_running);
+        assert_eq!(pending.token, "REPAIRED");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn merged_shell_queries_use_the_guarded_token_only_after_installation() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let home = tempfile::tempdir().unwrap();
+        let write = |name: &str, contents: &str, mode| {
+            let path = home.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        write(".local/bin/agentmirrord", "service", 0o755);
+        write(".local/bin/nodeprobe", "probe", 0o755);
+        write("tools/nodeprobe/fixtures/providers.tsv", "provider", 0o600);
+        write("tools/nodeprobe/fixtures/titles.tsv", "title", 0o600);
+        write(
+            ".pi/agent/extensions/nodeprobe-pi-activity.js",
+            "extension",
+            0o644,
+        );
+        write(".config/corral/token", "ABC\n", 0o600);
+
+        // Replace the Linux tools, keeping the actual shell, file guards,
+        // reads and exit statuses in the path exercised by the commands.
+        let mut run = |args: &[&str]| {
+            if args == ["-l", "-v"] {
+                return replies([(0, UBUNTU)])(args);
+            }
+            let ["-d", "Ubuntu", "-e", "sh", "-c", script, ..] = args else {
+                panic!("unexpected WSL command");
+            };
+            let script = format!(
+                r#"systemctl() {{ echo not-found; }}
+pgrep() {{ return 1; }}
+sha256sum() {{ echo {NODEPROBE_SHA256}; }}
+which() {{ return 1; }}
+hostname() {{ echo '10.0.0.1 ::1'; }}
+{script}"#
+            );
+            super::wsl_output(
+                hidden_command("sh")
+                    .env_clear()
+                    .env("HOME", home.path())
+                    .args(["-c", &script]),
+                std::time::Duration::from_secs(2),
+            )
+        };
+        let start = super::prepare_wsl_service(&mut run, None, || panic!("early probe"));
+        assert_eq!(start.err().as_deref(), Some("wsl_service_not_installed"));
+        write(
+            ".local/bin/agentmirrord.version",
+            super::AGENTMIRRORD_VERSION,
+            0o600,
+        );
+        let snapshot = super::check_windows_environment(&mut run).unwrap();
+        assert!(snapshot.service_installed && !snapshot.service_running && !snapshot.tmux_installed);
+        assert_eq!(snapshot.wsl_ip.as_deref(), Some("10.0.0.1"));
+        let start = super::prepare_wsl_service(&mut run, None, || None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(start.token, "ABC");
+        let token = home.path().join(".config/corral/token");
+        fs::remove_file(&token).unwrap();
+        assert_eq!(
+            super::read_windows_pairing_token(&mut run).unwrap_err(),
+            "token_file_not_found"
+        );
+        symlink(home.path().join(".local/bin/nodeprobe"), token).unwrap();
+        let start = super::prepare_wsl_service(&mut run, None, || None);
+        assert_eq!(start.err().as_deref(), Some("token_file_unsafe"));
+    }
 
     #[test]
     fn blocking_wsl_work_yields_to_the_caller_until_completion() {
