@@ -255,12 +255,14 @@ export class DeviceManager {
     this._persistDevices();
     if (reconnect) {
       // The replacement connection keeps mirroring what the open panes show.
-      const subscriptions = [...(this._clients.get(id)?.activeSubscriptions || [])];
+      const previous = this._clients.get(id);
+      const subscriptions = [...(previous?.activeSubscriptions || [])];
       this._kill(id);
       this._status.delete(id);
       if (this._connected) this._spawn(id);
       const next = this._clients.get(id);
       for (const [ref, dims] of next ? subscriptions : []) next.activeSubscriptions.set(ref, { ...dims });
+      if (next && previous) next.everReady = previous.everReady;
     }
     this._emitDevices();
     this._scheduleModel();
@@ -981,7 +983,8 @@ export class DeviceManager {
       for (const key of [...this._creates.keys()]) if (key.startsWith(`${deviceId}::`)) this._retireCreate(key);
       this._listingFresh.set(deviceId, false);
       const client = this._clients.get(deviceId);
-      if (client) {
+      // Before the first link there was nothing to lose: panes keep the size they registered.
+      if (client?.everReady) {
         const subKeys = client.activeSubscriptions?.keys ? [...client.activeSubscriptions.keys()] : [];
         const presKeys = client.presenceByRef?.keys ? [...client.presenceByRef.keys()] : [];
         const activeRefs = new Set([...subKeys, ...presKeys]);

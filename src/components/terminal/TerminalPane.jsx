@@ -127,6 +127,7 @@ export default function TerminalPane({
   const lastHeightRef = useRef(0);
   const syncRenderSleepRef = useRef(null);
   const resubscribeRef = useRef(null);
+  const releaseRef = useRef(null);
   onTextRef.current = onText;
   onKeyRef.current = onKey;
   onBytesRef.current = onBytes;
@@ -262,7 +263,17 @@ export default function TerminalPane({
     // receive grid keeps painting deltas), so the view is re-fitted once the hold ends.
     let heldFit = false;
     let view;
+    // Registered before the link was ready: the first connection sends this size without knowing
+    // whether a phone is watching.
+    let sizedBeforeLink = false;
+    let released = false;
+    releaseRef.current = () => {
+      if (released) return;
+      released = true;
+      clientRef.current?.unsubscribe(target);
+    };
     const sendIfNeeded = (act, reason, { force = false } = {}) => {
+      if (released) return;
       const tracing = isGeomTraceEnabled();
       const fit = view?.lastFit || {};
       if (tracing) geomTrace('derived', {
@@ -336,6 +347,7 @@ export default function TerminalPane({
         retain_pane_size: true,
       });
       if (sent === false) return;
+      if (!ready) sizedBeforeLink = true;
       lastSubscribe = subscribeKey;
       gate.noteSent(act.rows, act.cols);
     };
@@ -552,7 +564,8 @@ export default function TerminalPane({
             } finally {
               isManualReflowing = false;
             }
-            if (gate.grid?.rows !== MOBILE_GRID.rows || gate.grid?.cols !== MOBILE_GRID.cols) {
+            const phoneSizeOwed = sizedBeforeLink && (gate.sent?.rows !== MOBILE_GRID.rows || gate.sent?.cols !== MOBILE_GRID.cols);
+            if (phoneSizeOwed || gate.grid?.rows !== MOBILE_GRID.rows || gate.grid?.cols !== MOBILE_GRID.cols) {
               gate.settle(MOBILE_GRID.rows, MOBILE_GRID.cols);
               sendIfNeeded({ type: 'subscribe', rows: MOBILE_GRID.rows, cols: MOBILE_GRID.cols }, 'presence_avoidance', { force: true });
               firstSub = false;
@@ -766,10 +779,14 @@ export default function TerminalPane({
       resubscribeRef.current = null;
       gRef.current = null;
       pendingFocusRef.current = false;
-      clientRef.current?.unsubscribe(target);
+      releaseRef.current?.();
     };
     // client / subscribeBinary 走 ref，身份变化不重挂；要换连接实例请由 App 用 React key 强制重挂。
   }, [agent.key, agent.ref, target, loadHistory]);
+
+  // Unsubscribe in the commit that removes the pane. The cleanup above runs after paint, and a link
+  // that becomes ready in between would replay a subscription whose pane is already gone.
+  useLayoutEffect(() => () => releaseRef.current?.(), [agent.key, agent.ref, target, loadHistory]);
 
   const streamRunRef = useRef(streamRun);
   useEffect(() => {
