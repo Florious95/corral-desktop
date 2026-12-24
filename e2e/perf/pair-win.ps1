@@ -17,6 +17,33 @@ public static class PerfWin {
   [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);
 }
 '@
+# Bytes that Windows itself booked to each process for disk work: no pipes, no network, nothing answered from memory.
+# The extension of the full process list (class 148, administrators only). "disk-check" proves on this computer that it counts.
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class PerfDisk {
+  [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int what, IntPtr buffer, int size, out int need);
+  public static long[] Of(int[] pids) {
+    int size = 1 << 21, need;
+    while (true) {
+      IntPtr list = Marshal.AllocHGlobal(size);
+      try {
+        int status = NtQuerySystemInformation(148, list, size, out need);
+        if (status == unchecked((int)0xC0000004)) { size = Math.Max(size, need) + (1 << 20); continue; }
+        if (status != 0) throw new Exception("process list refused: " + status.ToString("X8"));
+        long[] sum = new long[3];
+        for (IntPtr p = list; ; ) {
+          int next = Marshal.ReadInt32(p), counters = 0x100 + Marshal.ReadInt32(p, 4) * 0x88;
+          if (Array.IndexOf(pids, (int)Marshal.ReadInt64(p, 0x50)) >= 0) { sum[0] += Marshal.ReadInt64(p, counters); sum[1] += Marshal.ReadInt64(p, counters + 8); sum[2]++; }
+          if (next == 0) return sum;
+          p = IntPtr.Add(p, next);
+        }
+      } finally { Marshal.FreeHGlobal(list); }
+    }
+  }
+}
+'@
+function Disk($ids) { try { $s=[PerfDisk]::Of([int[]]$ids); @{ read=$s[0]; write=$s[1]; missing=$ids.Count-$s[2] } } catch { $null } }
 [void][PerfWin]::SetProcessDpiAwarenessContext([IntPtr](-4))
 [void][PerfWin]::SetThreadExecutionState([uint32]2147483649)
 function Now { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
@@ -40,9 +67,17 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
       'tree' {
         $t=@(Tree $d.pid); $ids=@($t|ForEach-Object { [int]$_.ProcessId })
         $m=$t|Measure-Object -Sum KernelModeTime,UserModeTime,ReadTransferCount,WriteTransferCount,PrivatePageCount
-        @{ at=Now; count=$t.Count; cpu=($m[0].Sum+$m[1].Sum)/10000; io=$m[2].Sum+$m[3].Sum; memory=$m[4].Sum
+        @{ at=Now; count=$t.Count; cpu=($m[0].Sum+$m[1].Sum)/10000; io=$m[2].Sum+$m[3].Sum; memory=$m[4].Sum; ids=$ids; disk=(Disk $ids)
            reached9900=@(Get-NetTCPConnection -RemotePort 9900 -EA SilentlyContinue|Where-Object { $ids -contains $_.OwningProcess }).Count
            browser=($t|Where-Object { $_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -notmatch '--type=' }|Select-Object -First 1).CommandLine }
+      }
+      # Writes 8 MiB past the cache: they must show up as this process's own, and not many more.
+      'disk-check' {
+        $a=Disk @($PID); if(-not $a){ $false } else {
+          $f=New-Object IO.FileStream($d.path,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::None,1048576,[IO.FileOptions]::WriteThrough)
+          try { $b=New-Object byte[] 1048576; (New-Object Random 7).NextBytes($b); for($i=0;$i -lt 8;$i++){ $f.Write($b,0,$b.Length) }; $f.Flush($true) } finally { $f.Close(); Remove-Item -LiteralPath $d.path }
+          $z=Disk @($PID); $n=$z.write-$a.write; ($n -ge 8MB) -and ($n -lt 32MB)
+        }
       }
       'dpi' { [PerfWin]::GetDpiForWindow((Window $d.pid)) }
       'minimize' { $h=Window $d.pid; [void][PerfWin]::ShowWindowAsync($h,6); $end=(Get-Date).AddSeconds(3); while(-not [PerfWin]::IsIconic($h) -and (Get-Date) -lt $end){ Start-Sleep -m 20 }; [PerfWin]::IsIconic($h) }

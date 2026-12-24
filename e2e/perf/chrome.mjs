@@ -30,6 +30,17 @@ process.env.LOCALAPPDATA ??= process.env.APPDATA;
 
 let current, pendingSave = null, held = false;
 
+/* A letter font that comes when the test wants it (App option "font"), in place of the one
+   Windows has: { mode, asked, sent }. ready: it is there before any program of the page runs.
+   late: 100 ms after the first pane is in the page, and never later than 250 ms after it was
+   asked for. never: no answer. */
+const LATE_FONT = '/System/Library/Fonts/Supplemental/Courier New.ttf';
+const LATE = {
+  ready: "(async () => { for (const weight of [400, 700]) while (!(await document.fonts.load(weight + \" 16px 'Corral Mono'\", 'x').catch(() => [])).length) await new Promise((next) => setTimeout(next, 10)); fetch('/late-go'); })();",
+  late: "{ const seen = new MutationObserver(() => { if (!document.querySelector('.pane-host')) return; seen.disconnect(); setTimeout(() => fetch('/late-font'), 100); }); seen.observe(document, { childList: true, subtree: true }); }",
+};
+const lateCss = (css) => css.replace(/@font-face\s*{[^}]*}/g, (face) => (/font-family:\s*["']?Corral Mono/.test(face) ? face.replace(/src:[^;}]*/, () => 'src:url(/late.ttf);size-adjust:120%') : face));
+
 /* ——— the page, and native commands that need more than the page ——— */
 
 const native = {
@@ -49,6 +60,19 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 const server = createServer(async (req, res) => {
   if (req.method === 'GET') {
     const path = join(current?.site ?? SITE, normalize('/' + decodeURIComponent(req.url.split('?')[0])).replace(/\/$/, '/index.html'));
+    const font = current?.font;
+    if (font && req.url === '/late-go') { res.end(); font.go(); return; }
+    if (font && req.url === '/late-font') { res.end(); font.go(); return; }
+    if (font && req.url === '/late.ttf') {
+      font.asked ??= Date.now();
+      if (font.mode === 'never') return;
+      if (font.mode === 'late') await Promise.race([font.gate, real.sleep(250)]);
+      font.sent ??= Date.now();
+      res.writeHead(200, { 'content-type': 'font/ttf', 'cache-control': 'no-store' }).end(readFileSync(LATE_FONT));
+      return;
+    }
+    if (font?.mode === 'ready' && extname(path) === '.js') await font.gate;
+    if (font && extname(path) === '.css') { res.writeHead(200, { 'content-type': TYPES['.css'] }).end(lateCss(readFileSync(path, 'utf8'))); return; }
     if (!existsSync(path)) { res.writeHead(404).end(); return; }
     res.writeHead(200, { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream' }).end(readFileSync(path));
     return;
@@ -80,7 +104,7 @@ export const desktop = {
 
 /** scripts: page scripts that run before the app, on every load. */
 export class App extends real.App {
-  constructor(o) { super({ ...o, exe: 'x' }); this.scripts = o.scripts ?? []; current = this; }
+  constructor(o) { super({ ...o, exe: 'x' }); this.scripts = o.scripts ?? []; if (o.font) { this.font = { mode: o.font, asked: null, sent: null }; this.font.gate = new Promise((go) => { this.font.go = go; }); this.scripts = [...this.scripts, LATE[o.font] ?? '']; } current = this; }
   savedDevices() { return this.eval('window.__saved()'); }
   async start() { mkdirSync(this.profile, { recursive: true }); await this.launch(); }
 

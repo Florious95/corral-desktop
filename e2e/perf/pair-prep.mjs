@@ -3,16 +3,19 @@
  * Two builds that differ only by the wave (shared:release/paired).
  *
  * On a computer with the repository:
- *   node e2e/perf/pair-prep.mjs cut --old <sha> --new <sha> --core <corral-core checkout> --out <new folder> [--port 39900]
- * writes old/, new/ and flags/ (new without the WebView memory flag), as plain
- * sources, and arms.json. The app always talks to its own WSL service on 9900,
+ *   node e2e/perf/pair-prep.mjs cut --old <sha> --new <sha> --core <corral-core checkout> --out <new folder> [--port 39900] [--flags]
+ * writes old/, new/ and, if asked for, flags/ (new without the WebView memory flag), as
+ * plain sources, and arms.json. upgrade/ gets the unchanged service resources of 0.1.18,
+ * wave 1 and the new build, for "pair-lab.mjs service". The app always talks to its own WSL service on 9900,
  * which on the test computer may be the owner's. So in every arm, and only in
  * these copies, 9900 becomes the private port in the three files that dial or
  * listen. The same rule for all arms; what it changed is listed in arms.json.
  *
  * On the test computer, in the folder copied there:
  *   node new/e2e/perf/pair-prep.mjs build --out <folder>     (needs npm, cargo and the MSVC tools)
- * builds the arms one after another and puts the recording wsl.exe beside each.
+ * builds the arms one after another and puts the recording wsl.exe beside each. Every build
+ * brings the service of its own commit; arms.json holds its SHA-256. "installers" (part of
+ * "build", runs anywhere with rustc) prints each shipped install script to upgrade/<name>/install.sh.
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,6 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { NAME, REAL_WSL } from './pair-lab.mjs';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
+/** The packages people upgrade from. */
+const BEFORE = { v0118: '85d562336f250ec6c6e328e3ebee0f74b2f028c4', w1: 'ad9190364c6b63638dd56e1fa531da701f4cab41' };
 const DIAL = ['src-tauri/src/wsl.rs', 'src/core/local.js', 'src/core/devices.js'];
 const arg = (n, d) => { const i = process.argv.indexOf('--' + n); return i < 0 ? d : process.argv[i + 1]; };
 const out = arg('out') && resolve(arg('out')), sha256 = (x) => createHash('sha256').update(x).digest('hex');
@@ -39,7 +44,7 @@ function cut() {
   const port = Number(arg('port', '39900')), commits = { old: arg('old'), new: arg('new') }, core = arg('core');
   if (!out || existsSync(out) || !core || Object.values(commits).some((c) => !/^[0-9a-f]{40}$/.test(c ?? '')) || !Number.isInteger(port) || port < 10000 || port > 65535) throw new Error('see the top of this file');
   const arms = {};
-  for (const [name, commit] of [['old', commits.old], ['new', commits.new], ['flags', commits.new]]) {
+  for (const [name, commit] of [['old', commits.old], ['new', commits.new], ...(process.argv.includes('--flags') ? [['flags', commits.new]] : [])]) {
     const dir = join(out, name);
     copy(REPO, commit, dir);
     const pinned = run('git', ['-C', REPO, 'rev-parse', commit + ':deps/corral-core']).trim();
@@ -65,13 +70,43 @@ function cut() {
     writeFileSync(join(dir, 'perf.conf.json'), JSON.stringify(own));
     arms[name] = { commit, core: pinned, bundle, changed };
   }
-  writeFileSync(join(out, 'arms.json'), JSON.stringify({ port, distro: NAME, rule: '9900 -> ' + port + ' in ' + DIAL.join(', '), arms }, null, 2) + '\n');
+  const upgrade = {};
+  for (const [name, commit] of Object.entries({ ...BEFORE, new: commits.new })) {
+    copy(REPO, commit, join(out, 'upgrade', name), ['src-tauri/src/wsl.rs', 'src-tauri/Cargo.toml', 'src-tauri/resources']);
+    upgrade[name] = { commit, marker: marker(join(out, 'upgrade', name)) };
+  }
+  writeFileSync(join(out, 'arms.json'), JSON.stringify({ port, distro: NAME, upgrade, rule: '9900 -> ' + port + ' in ' + DIAL.join(', '), arms }, null, 2) + '\n');
   console.log(readFileSync(join(out, 'arms.json'), 'utf8'));
+}
+
+const wslSource = (dir) => readFileSync(join(dir, 'src-tauri/src/wsl.rs'), 'utf8').replaceAll('\r', '');
+const packageVersion = (dir) => /^version = "([^"]+)"/m.exec(readFileSync(join(dir, 'src-tauri/Cargo.toml'), 'utf8'))[1];
+function marker(dir) {
+  const found = wslSource(dir).match(/\+wsl-[\w-]+/g);
+  if (found?.length !== 1) throw new Error(dir + ': not exactly one service marker: ' + found);
+  return packageVersion(dir) + found[0];
+}
+
+/** The product's own install script, printed by the product's own function. */
+function installers() {
+  const plan = JSON.parse(readFileSync(join(out, 'arms.json'), 'utf8'));
+  for (const name of Object.keys(plan.upgrade)) {
+    const dir = join(out, 'upgrade', name), text = wslSource(dir), start = text.indexOf('fn install_script()'), end = text.indexOf('#[cfg(windows)]\nfn install_wsl_service_windows', start);
+    if (start < 0 || end < start) throw new Error(name + ': no install script in wsl.rs');
+    const constants = text.match(/^const (?:AGENTMIRRORD_NAME|AGENTMIRRORD_VERSION|\w*SHA256|PROVIDERS_TSV|TITLES_TSV|PI_PROBE_SOURCE): &str = [^\n]+$/gm).join('\n');
+    const file = join(dir, 'src-tauri/src/print-install.rs'), exe = join(dir, 'print-install.exe'); // beside wsl.rs: it reads the resources by relative path
+    writeFileSync(file, constants + '\n' + text.slice(start, end).replaceAll('#[cfg(any(windows, test))]\n', '') + '\nfn main() { print!("{}", install_script()); }\n');
+    run('rustc', ['--edition', '2021', '-A', 'dead_code', '-o', exe, file], { stdio: 'inherit', env: { ...process.env, CARGO_PKG_VERSION: packageVersion(dir) } });
+    const script = run(exe, []);
+    if (!script.includes(plan.upgrade[name].marker)) throw new Error(name + ': the install script does not carry its marker');
+    writeFileSync(join(dir, 'install.sh'), script);
+  }
 }
 
 function build() {
   if (process.platform !== 'win32' || !out) throw new Error('see the top of this file');
   const plan = JSON.parse(readFileSync(join(out, 'arms.json'), 'utf8')), shell = { shell: true, stdio: ['ignore', 'inherit', 'inherit'] };
+  installers();
   for (const [name, arm] of Object.entries(plan.arms)) {
     const dir = join(out, name), app = join(out, 'app-' + name), exe = join(app, 'corral-desktop.exe');
     mkdirSync(app);
@@ -86,11 +121,11 @@ function build() {
       if (/(127\.0\.0\.1|localhost)[:/]9900/.test(text)) throw new Error(name + ': ' + what + ' still dials 9900');
       if (!text.includes('127.0.0.1:' + plan.port)) throw new Error(name + ': the private port is not in ' + what);
     }
-    Object.assign(arm, { exe, sha256: sha256(bytes) });
+    Object.assign(arm, { exe, sha256: sha256(bytes), service: sha256(readFileSync(join(app, 'resources/agentmirrord-linux-amd64'))) });
     writeFileSync(join(out, 'arms.json'), JSON.stringify(plan, null, 2) + '\n');
   }
 }
 
-const verb = { cut, build }[process.argv[2]];
+const verb = { cut, installers, build }[process.argv[2]];
 if (!verb) { console.error('see the top of this file'); process.exit(2); }
 verb();

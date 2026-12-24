@@ -3,7 +3,7 @@
  * Counts the work the Windows page does and should not do (shared:release/counts).
  *
  *   PERF_SITE=<built page> node e2e/perf/counts.spec.mjs --commit <sha> --out <new folder> \
- *     [--expect red|green] [--rounds 5] [--only hidden,columns,split,catalog,open,storage,load] \
+ *     [--expect red|green] [--rounds 5] [--only hidden,columns,split,catalog,open,storage,fonts,load] \
  *     [--debug-port 34843] [--host-port 34845]
  *
  * Real Chrome, headless, saying it is Windows; a scripted host on a private
@@ -29,7 +29,7 @@ import { App, Host, session, sleep, until } from './chrome.mjs';
 const arg = (name, fallback) => { const i = process.argv.indexOf('--' + name); return i < 0 ? fallback : process.argv[i + 1]; };
 const out = arg('out') && resolve(arg('out')), commit = arg('commit'), wanted = arg('expect', 'green');
 const rounds = Number(arg('rounds', '5')), debugPort = Number(arg('debug-port', '34843')), hostPort = Number(arg('host-port', '34845'));
-const CASES = ['hidden', 'columns', 'split', 'catalog', 'open', 'storage', 'load'];
+const CASES = ['hidden', 'columns', 'split', 'catalog', 'open', 'storage', 'fonts', 'load'];
 const only = arg('only', CASES.join(',')).split(',');
 if (!out || existsSync(out) || !/^[0-9a-f]{40}$/.test(commit ?? '') || !['red', 'green'].includes(wanted) || !(rounds >= 1)
     || only.some((c) => !CASES.includes(c)) || [debugPort, hostPort].some((p) => !Number.isInteger(p) || p < 1025 || p === 9900)) {
@@ -74,11 +74,13 @@ class QuietHost extends Host {
 }
 
 let serial = 0, refused = 0;
+// The default letter fonts include ones a Mac has; with none of them the page is left with its own "Corral Mono".
+const NO_FONT = "localStorage.setItem('terminal.fontFamily', 'Corral Test None');";
 /** One fresh browser profile and host; the body gets both once all eight terminals are subscribed. */
-async function scene(body, { probe = true } = {}) {
+async function scene(body, { probe = true, font } = {}) {
   const host = new QuietHost({ id: 'local', name: 'Perf host', port: hostPort, sessions: names.map((name, i) => session(i + 1, name, CWD)) });
   await host.start();
-  const app = new App({ debugPort, bundle: 'perf', profile: join(out, 'profile-' + ++serial), devices: [host.device], scripts: [SEED, ...(probe ? [PROBE] : [])] });
+  const app = new App({ debugPort, bundle: 'perf', profile: join(out, 'profile-' + ++serial), devices: [host.device], font, scripts: [SEED, ...(font ? [NO_FONT] : []), ...(probe ? [PROBE] : [])] });
   try {
     await app.start();
     await until(() => new Set(host.since(0, 'subscribe').map((f) => f.payload.ref)).size === 8, 'eight subscriptions', 15000);
@@ -340,6 +342,29 @@ const cases = {
       check('guard', 'G16', 'the layout is the same after a restart', same, same, 'true');
       void host;
     });
+  },
+
+  /* wave 2: a letter font that comes late must not make eight panes ask for their size twice */
+  async fonts() {
+    const seen = {};
+    for (const font of ['ready', 'late', 'never']) await scene(async function fonts(app, host) {
+      const r = await read(app), of = (type) => Object.fromEntries(names.slice(0, 8).map((_, i) => [uid(i + 1), r.sends.filter((s) => s.type === type && s.ref === refOf(uid(i + 1)))]));
+      const asks = Object.values(of('subscribe')), host0 = host.since(0, 'subscribe').length;
+      seen[font] = {
+        subscribes: asks.map((a) => a.length), resizes: Object.values(of('resize')).map((a) => a.length), grids: asks.map((a) => a[0]?.rows + 'x' + a[0]?.cols), ends: r.terminals.map((t) => t.rows + 'x' + t.cols),
+        opened: round(Math.min(...asks.map((a) => a[0]?.t))), font: app.font.sent && app.font.asked ? app.font.sent - app.font.asked : null, asked: !!app.font.asked, host: host0,
+        shown: (await Promise.all(VISIBLE.map((id) => text(app, id)))).every((t, i) => t.includes(names[i])),
+      };
+    }, { font });
+    writeFileSync(join(out, 'fonts.json'), JSON.stringify(seen, null, 2));
+    const { ready, late, never } = seen, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    check('control', 'C12', 'the font was asked for, and came late', [ready.asked, late.asked, never.asked, late.font], ready.asked && late.asked && never.asked && late.font > 20, 'yes, and more than 20 ms');
+    check('control', 'C13', 'first sizes with and without the font', [ready.grids[0], never.grids[0]], ready.grids[0] !== never.grids[0], 'different');
+    check('guard', 'G17', 'subscriptions and size changes per pane, font there from the start', [ready.subscribes, ready.resizes], ready.subscribes.every((n) => n === 1) && ready.resizes.every((n) => n === 0), '1 and 0 each');
+    check('guard', 'G18', 'subscriptions per pane, font late', late.subscribes, late.subscribes.every((n) => n === 1), '1 each');
+    check('target', 'F1', 'size changes per pane, font late', late.resizes, late.resizes.every((n) => n === 0), '0 each');
+    check('target', 'F2', 'first sizes with a late font are the final ones', [late.grids, ready.grids], same(late.grids, ready.grids), 'equal');
+    check('guard', 'G19', 'without the font the sessions still open', [never.subscribes, never.shown], never.subscribes.every((n) => n === 1) && never.shown, '1 each, shown');
   },
 
   /* cost of background output on this machine, with the counters left out; information, no verdict */

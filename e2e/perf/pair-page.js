@@ -49,6 +49,22 @@
         return now > end ? { t: null, wrong, first, sizes } : null;
       });
     },
+    /** Until the last line of the finished screen names the new size as well, and stays for 500 ms. t: the first new line, final: the last. */
+    finish(target, ms = 8000) {
+      const end = performance.now() + ms, before = look(target).size ?? null;
+      let first = null, t = null, size = null, done = null, final = null, wrong = false;
+      return frames((now) => {
+        const s = look(target);
+        wrong ||= !!s.wrong;
+        if (first !== null && t === null) t = epoch(now);
+        if (done !== null && final === null) final = epoch(now);
+        if (s.size && s.size !== before) first ??= now;
+        const whole = s.size && s.size !== before && s.lines.includes('end ' + s.size) ? s.size : null;
+        if (whole !== size) { size = whole; done = whole ? now : null; final = null; }
+        if (done !== null && now - done > 500) return { t, final, wrong, size };
+        return now > end ? { t: null, wrong, before, size: s.size } : null;
+      });
+    },
     /** A bad sample: every click is answered late. */
     slow(ms) { addEventListener('click', () => { const end = performance.now() + ms; while (performance.now() < end); }, true); },
   };
