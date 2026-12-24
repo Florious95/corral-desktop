@@ -708,6 +708,7 @@ export class TerminalView {
    * 按容器像素重算 rows/cols。首帧立刻落到格子并上报订阅；之后 120ms 内的抖动只记目标，
    * 落定后再 term.resize + 上报。否则频繁切列会把旧 snapshot 按过渡宽度本地 reflow，
    * 回到原几何时 daemon resize 还是 no-op（不补快照），错乱就钉死。
+   * 调用方刚读过容器尺寸时用 `width` / `height` 传入，不再读一次布局。
    * `force` 只用于字体/渲染器或显式手动重排；常驻 pane 恢复时相同容器尺寸必须静默。
    */
   isFitCurrent(size = this._measure()) {
@@ -719,10 +720,8 @@ export class TerminalView {
   }
 
   /** The host's size and the grid that fits it, or null while there is none. */
-  _measure() {
-    if (this._disposed || !this.container?.isConnected) return null;
-    const { clientWidth: w, clientHeight: h } = this.container;
-    if (!w || !h) return null;
+  _measure(w = this.container?.clientWidth, h = this.container?.clientHeight) {
+    if (this._disposed || !this.container?.isConnected || !w || !h) return null;
     const cell = this._cell();
     return { w, h, cellWidth: cell.w, cols: wholeCells(w, cell.w), rows: wholeCells(h, cell.h) };
   }
@@ -748,14 +747,14 @@ export class TerminalView {
     return deferred;
   }
 
-  fit({ immediate = false, sync = false, force = false } = {}) {
+  fit({ immediate = false, sync = false, force = false, width, height } = {}) {
     const el = this.container;
     if (this._disposed || !el || !el.isConnected) return;
     if (this._gridHeld) {
       this._gridDeferred = true;
       return;
     }
-    const measured = this._measure();
+    const measured = this._measure(width, height);
     if (!measured) return;
     const { w, h, cellWidth, cols: derivedCols, rows: derivedRows } = measured;
     if (!force && this.isFitCurrent(measured)) return;
