@@ -293,15 +293,17 @@ export default function App({ seedDevices } = {}) {
   const [picks, setPicks] = useState([]);
   const [pendingOpen, setPendingOpen] = useState(null);
   // The window width only sizes the sidebar: a width giving the same columns and cards renders nothing.
-  const [windowWidth, setWindowWidth] = useState(() => globalThis.innerWidth ?? 1100);
+  const readWindowWidth = () => globalThis.innerWidth ?? 1100;
+  const [windowWidth, setWindowWidth] = useState(readWindowWidth);
   const windowWidthRef = useRef(windowWidth);
   const { columns, cardWidth } = sidebarColumns(windowWidth, sidebarLayout);
   useLayoutEffect(() => {
     const onResize = () => {
+      const now = readWindowWidth();
       const before = sidebarColumns(windowWidthRef.current, sidebarLayout);
-      if (keepSame(before, sidebarColumns(window.innerWidth, sidebarLayout)) === before) return;
-      windowWidthRef.current = window.innerWidth;
-      setWindowWidth(window.innerWidth);
+      if (keepSame(before, sidebarColumns(now, sidebarLayout)) === before) return;
+      windowWidthRef.current = now;
+      setWindowWidth(now);
     };
     onResize(); // another layout may size this width differently
     window.addEventListener('resize', onResize);
