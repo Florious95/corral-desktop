@@ -102,11 +102,12 @@ test('level2 replays only latest workspace alongside core subscriptions and trac
   client.handleMessage(wire('auth_ack', { ok: true }));
   assert.deepEqual(sent.map(f => f.type), ['list', 'subscribe', 'subscribe', 'overlay_subscribe', 'level2_subscribe']);
   assert.deepEqual(sent.at(-1).payload, { workspace: '/b' });
+  assert.deepEqual(sent.slice(1, 3).map(({ payload: p }) => [p.ref, p.rows, p.cols]), [['a', 24, 80], ['b', 30, 100]]);
   assert.equal(dumpGeomTrace().filter(e => e.reason === 'reconnect').length, 2);
   client.handleMessage(wire('level2_frame', { workspace: '/b', seq: 1, sessions: [] }));
   assert.equal(frames.at(-1)[0], 'level2_frame');
   client.resize('a', 25, 81);
-  assert.deepEqual(client.activeSubscriptions.get('a'), { rows: 44, cols: 46, client_type: 'desktop', retain_pane_size: true }, 'replayed subscriptions reset to conservative 44x46 mobile geometry');
+  assert.deepEqual(client.activeSubscriptions.get('a'), { rows: 24, cols: 80, client_type: 'desktop', retain_pane_size: true }, 'the first connection keeps the size that was asked for');
   client.unsubscribe('a');
   client.unsubscribeLevel2();
   sent.length = 0;

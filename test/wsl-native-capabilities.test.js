@@ -143,9 +143,24 @@ test('the runtime is built from the agreed core and probe, and its version mark 
   const [build, manifest, installer] = [await bundledJson('agentmirrord-build.json'), await bundledJson('agentmirrord-nodeprobe-manifest.json'), await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8')];
   assert.equal(build.base_commit, 'cef138affef5f6da3c5f6390ea95d3b8be23c7fc');
   assert.equal(manifest.source_commit, '8fabc9cc29172a39b0f4c9c3d1484c9dde9151be');
-  assert.match(installer, /const AGENTMIRRORD_VERSION: &str = concat!\(env!\("CARGO_PKG_VERSION"\), "\+wsl-cef138af-v1"\);/);
+  assert.match(installer, /const AGENTMIRRORD_VERSION: &str = concat!\(env!\("CARGO_PKG_VERSION"\), "\+wsl-cef138af-v2"\);/);
+  assert.equal(installer.match(/\+wsl-/g).length, 1, 'one mark in the installer');
   const daemon = await bundled('agentmirrord-linux-amd64');
   assert.deepEqual([daemon.byteLength, sha256(daemon)], [build.size, build.sha256]);
+});
+
+// win:diff/wsl/payload: one mark stands for one daemon, and this revision changes only the daemon.
+test('the second revision ships another daemon and leaves the probe, its manifest, the extension and both tables as they were', async () => {
+  const digest = async (name) => sha256(await bundled(name));
+  assert.notEqual(await digest('agentmirrord-linux-amd64'), '251587cf7f62e14b6db4b1d8bcff5d2a4c2b3360b83c3d069584bddc5c1bf5f6', 'still the daemon of +wsl-cef138af-v1');
+  const kept = {
+    'nodeprobe-linux-amd64': '7af5fca2d1a04b359634335203d382b59ac1c2fcc6592f01ef14cab64622432c',
+    'agentmirrord-nodeprobe-manifest.json': 'b4a43bb757ad997ed2ed0e0e34bc6e3f468940ef1c5490a8ddb8c927881656f5',
+    'nodeprobe-pi-activity.js': 'c28855ea4ac6f411044fb9a8066c2e5c3e5580197c1ae412e88d23d07467b714',
+    'nodeprobe-providers.tsv': '63d568d25c7f330db4f8f32623a99e21aebae7b114955cbe96dad2bc89c702ad',
+    'nodeprobe-titles.tsv': '2db3cd7c0ff7ba968bbc13655e16040ced2189f8588cb28cab7ba4921112ec12',
+  };
+  for (const [name, was] of Object.entries(kept)) assert.equal(await digest(name), was, name);
 });
 
 test('bundled daemon embeds the Linux nodeprobe capability exactly', async () => {
