@@ -1112,7 +1112,9 @@ export class TerminalView {
     };
     try {
       if (kind === 'snapshot') {
-        this.term.reset();
+        // xterm still holding an earlier write would draw it after a reset made now: reset behind it.
+        if (this._parsedSequence < writeSequence - 1) this.term.write('', () => this.term.reset());
+        else this.term.reset();
         this._hasPainted = true;
       }
       // 游标与写流零拷贝优化（MVP Phase M2）：
@@ -1496,6 +1498,12 @@ export class TerminalView {
         const win = debouncer._coreBrowserService?.window || globalThis.window || globalThis;
         try { win.cancelAnimationFrame?.(debouncer._animationFrame); } catch {}
         debouncer._animationFrame = undefined;
+      }
+      // The rows that frame was to draw would go out with xterm's next one, hidden or not: draw them on resume.
+      if (debouncer?._rowStart !== undefined) {
+        debouncer._rowStart = undefined;
+        debouncer._rowEnd = undefined;
+        renderService._needsFullRefresh = true;
       }
       if (renderService._animationFrame) {
         const win = renderService._coreBrowserService?.window || globalThis.window || globalThis;
