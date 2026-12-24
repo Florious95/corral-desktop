@@ -36,6 +36,11 @@ const SCROLLBACK_TIMEOUT_MS = 10000;
  */
 const RESIZE_SNAPSHOT_GRACE_MS = 1000;
 
+/** A pane starts in takeover unless a phone is already watching the session. */
+const initialPresenceMode = (client) => (
+  client?.getPresence?.()?.hasMobile === true ? PRESENCE_MODE.AVOIDANCE : PRESENCE_MODE.TAKEOVER
+);
+
 /** 当前显示密度；缩放改变或窗口移到另一块屏幕时更新。 */
 function useDisplayDensity() {
   const [density, setDensity] = useState(displayDensity);
@@ -104,7 +109,8 @@ export default function TerminalPane({
   const [history, setHistory] = useState(null);   // { fromLine, lineCount, text }
   const [hint, setHint] = useState('');
   const [, setGridShown] = useState('');         // re-render when the grid (data-cols / data-rows) changes
-  const [presenceMode, setPresenceMode] = useState(PRESENCE_MODE.UNKNOWN);
+  // The mode sets the body's padding, so it must be right before the first measurement.
+  const [presenceMode, setPresenceMode] = useState(() => initialPresenceMode(client));
   const onTextRef = useRef(onText);
   const onKeyRef = useRef(onKey);
   const onBytesRef = useRef(onBytes);
@@ -239,9 +245,8 @@ export default function TerminalPane({
     let heldDeltas = [];
 
     // 默认进入 TAKEOVER 模式，首订携带最终真实尺寸，彻底消除 500ms 盲等与二次弹跳
-    const initialPresence = clientRef.current?.getPresence?.();
-    const isMobileActive = initialPresence && initialPresence.hasMobile === true;
-    let currentMode = isMobileActive ? PRESENCE_MODE.AVOIDANCE : PRESENCE_MODE.TAKEOVER;
+    let currentMode = initialPresenceMode(clientRef.current);
+    const isMobileActive = currentMode === PRESENCE_MODE.AVOIDANCE;
     setPresenceMode(currentMode);
     if (!isMobileActive && initialCols && initialRows) {
       gate.settle(initialRows, initialCols);
