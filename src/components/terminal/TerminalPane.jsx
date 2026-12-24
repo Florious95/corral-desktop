@@ -5,7 +5,7 @@ import './terminal.css';
 import { TerminalIcon } from '../../lib/icons.jsx';
 import { TerminalView } from '../../term/TerminalView.js';
 import { SameWidthController } from '../../term/sameWidth.js';
-import { geomTrace, bookOf } from '../../term/geomTrace.js';
+import { geomTrace, bookOf, isGeomTraceEnabled } from '../../term/geomTrace.js';
 import { NativeInputPump } from '../../term/nativeInput.js';
 import { WheelAccumulator } from '../../term/wheelScroll.js';
 import { BINARY_KIND } from '../../core/binary.js';
@@ -103,6 +103,7 @@ export default function TerminalPane({
   const [renderDiag, setRenderDiag] = useState({ rendered: false, renderer: 'dom', canvasCount: 0 });
   const [history, setHistory] = useState(null);   // { fromLine, lineCount, text }
   const [hint, setHint] = useState('');
+  const [, setGridShown] = useState('');         // re-render when the grid (data-cols / data-rows) changes
   const [presenceMode, setPresenceMode] = useState(PRESENCE_MODE.UNKNOWN);
   const onTextRef = useRef(onText);
   const onKeyRef = useRef(onKey);
@@ -257,8 +258,9 @@ export default function TerminalPane({
     let heldFit = false;
     let view;
     const sendIfNeeded = (act, reason, { force = false } = {}) => {
+      const tracing = isGeomTraceEnabled();
       const fit = view?.lastFit || {};
-      geomTrace('derived', {
+      if (tracing) geomTrace('derived', {
         ref: target,
         container_width_px: fit.container_width_px ?? null,
         cell_width_px: fit.cell_width_px ?? null,
@@ -268,7 +270,7 @@ export default function TerminalPane({
         last_sent_rows: gate.sent ? gate.sent.rows : null,
       });
       if (!act || act.type !== 'subscribe') {
-        geomTrace('subscribe', {
+        if (tracing) geomTrace('subscribe', {
           ref: target,
           rows: gate.grid ? gate.grid.rows : null,
           cols: gate.grid ? gate.grid.cols : null,
@@ -313,7 +315,7 @@ export default function TerminalPane({
         return;
       }
       if (!force && lastSubscribe === subscribeKey) {
-        geomTrace('subscribe', {
+        if (tracing) geomTrace('subscribe', {
           ref: target,
           rows: act.rows,
           cols: act.cols,
@@ -357,6 +359,7 @@ export default function TerminalPane({
         });
       },
       onResize: (rows, cols) => {
+        setGridShown(`${rows}x${cols}`);
         if (dividerPhase === 'preview') {
           heldFit = true;
           return;
@@ -438,7 +441,7 @@ export default function TerminalPane({
       switch (frame.kind) {
         case BINARY_KIND.SNAPSHOT: {
           const painted = gate.acceptSnapshot();
-          geomTrace('snapshot', {
+          if (isGeomTraceEnabled()) geomTrace('snapshot', {
             ref: frame.ref || target,
             frame_cols: agent.cols ?? null,
             frame_rows: agent.rows ?? null,
@@ -459,11 +462,11 @@ export default function TerminalPane({
         case BINARY_KIND.DELTA: {
           if (resizeGraceTimer && gate.awaitingSnapshot) {
             heldDeltas.push(frame.data);
-            geomTrace('delta', { ref: frame.ref || target, painted: false, skipped: 'held_for_reflow' });
+            if (isGeomTraceEnabled()) geomTrace('delta', { ref: frame.ref || target, painted: false, skipped: 'held_for_reflow' });
             return;
           }
           const painted = gate.acceptDelta();
-          geomTrace('delta', {
+          if (isGeomTraceEnabled()) geomTrace('delta', {
             ref: frame.ref || target,
             frame_cols: agent.cols ?? null,
             grid_cols: gate.grid ? gate.grid.cols : (view.cols ?? null),
@@ -604,18 +607,19 @@ export default function TerminalPane({
       lastWidthRef.current = curW;
       lastHeightRef.current = curH;
 
-      if (view.isFitCurrent?.()) return;
+      const size = view.measure(curW, curH);
+      if (view.isFitCurrent(size)) return;
       if (currentMode === PRESENCE_MODE.TAKEOVER) {
-        view.fit();
+        view.fit({ size });
       } else {
         // 避让模式下只测量容器，保持 46x44 网格不向服务端发送桌面 resize
-        view.fit({ immediate: false, sync: true });
+        view.fit({ immediate: false, sync: true, size });
       }
     });
     ro.observe(host);
 
     const handleLayoutSettled = () => {
-      if (nativeCapabilities.platform !== 'macos' || currentMode !== PRESENCE_MODE.TAKEOVER
+      if (!['macos', 'windows'].includes(nativeCapabilities.platform) || currentMode !== PRESENCE_MODE.TAKEOVER
           || host.closest('.is-hidden')) return;
       const curW = host.clientWidth;
       const curH = host.clientHeight;
@@ -626,7 +630,6 @@ export default function TerminalPane({
 
       lastWidthRef.current = curW;
       lastHeightRef.current = curH;
-      if (view.isFitCurrent?.()) return;
       view.fit({ immediate: true, sync: true });
     };
     const stage = host.closest('.terminal-stage');
@@ -672,7 +675,7 @@ export default function TerminalPane({
         } else if (!unchanged) {
           lastWidthRef.current = curW;
           lastHeightRef.current = curH;
-          if (!view.isFitCurrent?.()) view.fit({ immediate: true, sync: true });
+          view.fit({ immediate: true, sync: true });
         }
       }
       const act = gate.nextAction();

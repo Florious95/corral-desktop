@@ -21,7 +21,7 @@ import { attachWebglRenderer, webglSurfaceOk } from './webglRenderer.js';
 import { resolveTerminalTheme, detectDarkMode, terminalMinimumContrastRatio, DARK_TERMINAL_THEME, LIGHT_TERMINAL_THEME } from './theme.js';
 import { isCtrlV, isCtrlShiftV, isCtrlC, isCtrlShiftC, isCmdV } from './clipboard.js';
 import { nativeCapabilities } from '../core/nativeCapabilities.js';
-import { displayDensity, getFontMetrics, terminalLineHeight, terminalRowPixels, terminalTextLineHeight, wholeCells } from './fontMetrics.js';
+import { displayDensity, forgetMeasurementsBefore, getFontMetrics, terminalLineHeight, terminalRowPixels, terminalTextLineHeight, wholeCells } from './fontMetrics.js';
 import { terminalFontFamily } from './terminalFont.js';
 import { geomTrace, isGeomTraceEnabled } from './geomTrace.js';
 
@@ -517,9 +517,12 @@ export class TerminalView {
   open() {
     this.term.open(this.container);
     this._useFixedRows();
+    this._keepAsleep();
     if (this._renderSleeping) {
+      // Opening queued a first frame: drop it, and draw once when first shown.
+      this.pauseRendering();
       const renderService = this.term._core?._renderService;
-      if (renderService) renderService._isPaused = true;
+      if (renderService) renderService._needsFullRefresh = true;
     }
     this._traceRenderDisposable = this.term.onRender?.(({ start, end }) => {
       this._markFirstPaint();
@@ -534,7 +537,7 @@ export class TerminalView {
       this._renderDisposable = this.term.onRender?.(() => this._syncCursorAnchor());
     }
     this._dataDisposable = this.term.onData((data) => {
-      geomTrace('input', { ref: this.traceRef, units: data.length });
+      if (isGeomTraceEnabled()) geomTrace('input', { ref: this.traceRef, units: data.length });
       if (nativeCapabilities.platform === 'macos') this._inputEchoPending = true;
       this.onData(data);
     });
@@ -607,10 +610,10 @@ export class TerminalView {
       this._webglAddon = addon;
       // addon 换渲染器后必须再 fit 一次：探针 T1 70x29 → T3 73x23。
       if (addon) this.fit({ immediate: true, force: true });
-      if (typeof document !== 'undefined' && document.fonts?.status === 'loaded') {
+      if (addon && typeof document !== 'undefined' && document.fonts?.status === 'loaded') {
         try {
           if (typeof this.term.clearTextureAtlas === 'function') this.term.clearTextureAtlas();
-          else addon?.clearTextureAtlas?.();
+          else addon.clearTextureAtlas?.();
           this.term.refresh?.(0, this.term.rows - 1);
         } catch {}
       }
@@ -620,8 +623,9 @@ export class TerminalView {
 
     // 监听 Web 字体加载完成：强制清理 WebGL 纹理图集缓存并重绘，防止首帧未命中字体时将豆腐块永久缓存在 Texture Atlas 中
     if (typeof document !== 'undefined' && document.fonts) {
-      const handleFontsLoaded = () => {
+      const handleFontsLoaded = (load) => {
         if (this._disposed || !this.term) return;
+        forgetMeasurementsBefore(load);
         try {
           if (typeof this.term.clearTextureAtlas === 'function') {
             this.term.clearTextureAtlas();
@@ -637,7 +641,10 @@ export class TerminalView {
         } catch {}
       };
 
-      document.fonts.ready?.then(handleFontsLoaded).catch(() => {});
+      // Without a graphics addon, fonts already loaded when it opened were measured and drawn right.
+      const { ready } = document.fonts;
+      const settled = document.fonts.status === 'loaded';
+      ready?.then(() => { if (!settled || this._webglAddon) handleFontsLoaded(ready); }).catch(() => {});
       document.fonts.addEventListener?.('loadingdone', handleFontsLoaded);
       this._fontLoadingListener = handleFontsLoaded;
     }
@@ -652,6 +659,20 @@ export class TerminalView {
     const core = this.term._core;
     const renderer = core?._renderService?._renderer?.value;
     if (!renderer?._rowElements || typeof renderer._updateDimensions !== 'function') return;
+    // xterm writes the same dimensions rule on every resize; each write would rebuild the stylesheet.
+    const sheet = renderer._dimensionsStyleElement;
+    if (sheet) {
+      let css = sheet.textContent;
+      Object.defineProperty(sheet, 'textContent', {
+        configurable: true,
+        get: () => css,
+        set: (value) => {
+          if (value === css) return;
+          css = value;
+          sheet.replaceChildren(value);
+        },
+      });
+    }
     const update = renderer._updateDimensions;
     renderer._updateDimensions = () => {
       update.call(renderer);
@@ -689,20 +710,19 @@ export class TerminalView {
    * 回到原几何时 daemon resize 还是 no-op（不补快照），错乱就钉死。
    * `force` 只用于字体/渲染器或显式手动重排；常驻 pane 恢复时相同容器尺寸必须静默。
    */
-  isFitCurrent() {
-    const el = this.container;
-    if (this._disposed || !el || !el.isConnected) return false;
-    const w = el.clientWidth;
-    const h = el.clientHeight;
-    if (w === 0 || h === 0) return false;
+  isFitCurrent(size = this.measure()) {
+    return Boolean(size && this.lastFit
+      && Math.abs(this.lastFit.container_width_px - size.w) <= 1
+      && Math.abs(this.lastFit.container_height_px - size.h) <= 1
+      && this.lastFit.derived_cols === size.cols
+      && this.lastFit.derived_rows === size.rows);
+  }
+
+  /** The host's size and the grid that fits it, or null while there is none. One size event measures once. */
+  measure(w = this.container?.clientWidth, h = this.container?.clientHeight) {
+    if (this._disposed || !this.container?.isConnected || !w || !h) return null;
     const cell = this._cell();
-    const derivedCols = wholeCells(w, cell.w);
-    const derivedRows = wholeCells(h, cell.h);
-    return Boolean(this.lastFit
-      && Math.abs(this.lastFit.container_width_px - w) <= 1
-      && Math.abs(this.lastFit.container_height_px - h) <= 1
-      && this.lastFit.derived_cols === derivedCols
-      && this.lastFit.derived_rows === derivedRows);
+    return { w, h, cellWidth: cell.w, cols: wholeCells(w, cell.w), rows: wholeCells(h, cell.h) };
   }
 
   /**
@@ -726,28 +746,25 @@ export class TerminalView {
     return deferred;
   }
 
-  fit({ immediate = false, sync = false, force = false } = {}) {
+  fit({ immediate = false, sync = false, force = false, size = null } = {}) {
     const el = this.container;
     if (this._disposed || !el || !el.isConnected) return;
     if (this._gridHeld) {
       this._gridDeferred = true;
       return;
     }
-    const w = el.clientWidth;
-    const h = el.clientHeight;
-    if (w === 0 || h === 0) return;
-    const cell = this._cell();
-    const derivedCols = wholeCells(w, cell.w);
-    const derivedRows = wholeCells(h, cell.h);
-    if (!force && this.isFitCurrent()) return;
+    const measured = size ?? this.measure();
+    if (!measured) return;
+    const { w, h, cellWidth, cols: derivedCols, rows: derivedRows } = measured;
+    if (!force && this.isFitCurrent(measured)) return;
     this.lastFit = {
       container_width_px: w,
       container_height_px: h,
-      cell_width_px: cell.w,
+      cell_width_px: cellWidth,
       derived_cols: derivedCols,
       derived_rows: derivedRows,
     };
-    geomTrace('fit', { ref: this.traceRef, rows: derivedRows, cols: derivedCols, immediate, sync });
+    if (isGeomTraceEnabled()) geomTrace('fit', { ref: this.traceRef, rows: derivedRows, cols: derivedCols, immediate, sync });
     const cols = this._fixedGrid ? this._fixedGrid.cols : derivedCols;
     const rows = this._fixedGrid ? this._fixedGrid.rows : derivedRows;
     this._pendingCols = cols;
@@ -947,7 +964,9 @@ export class TerminalView {
     const buffers = [term.buffer?.normal, term.buffer?.alternate].filter(Boolean);
     // Each buffer's cursor, by line and column, before xterm clamps it to the new width.
     const cursors = buffers.map((b) => ({ line: b.getLine(b.baseY + b.cursorY)?._line, x: b.cursorX }));
-    const options = term.options;
+    // Written past the option setter where possible: its change event refreshes the screen and
+    // rebuilds the renderer's stylesheet, twice per resize. xterm reads this option from here.
+    const options = term._core?.optionsService?.rawOptions ?? term.options;
     const windowsPty = options?.windowsPty;
     if (options) options.windowsPty = { backend: 'winpty', buildNumber: 1 };
     try {
@@ -1008,7 +1027,7 @@ export class TerminalView {
   }
 
   _commitGrid(cols, rows, { reportDelay = true } = {}) {
-    geomTrace('grid_commit', { ref: this.traceRef, rows, cols, report_delay: reportDelay });
+    if (isGeomTraceEnabled()) geomTrace('grid_commit', { ref: this.traceRef, rows, cols, report_delay: reportDelay });
     if (cols !== this.term.cols || rows !== this.term.rows) {
       // D1/W4: a local size change keeps the painted rows. A host pane that really reflows
       // answers with a snapshot that replaces the screen; one already at this grid answers
@@ -1081,13 +1100,13 @@ export class TerminalView {
   _write(kind, data) {
     this._writeInFlight = true;
     const writeSequence = ++this._writeSequence;
-    geomTrace('parse_start', { ref: this.traceRef, kind, write_seq: writeSequence });
+    if (isGeomTraceEnabled()) geomTrace('parse_start', { ref: this.traceRef, kind, write_seq: writeSequence });
     let finished = false;
     const done = () => {
       if (finished) return;
       finished = true;
       this._parsedSequence = writeSequence;
-      geomTrace('parse_done', { ref: this.traceRef, kind, write_seq: writeSequence });
+      if (isGeomTraceEnabled()) geomTrace('parse_done', { ref: this.traceRef, kind, write_seq: writeSequence });
       this._writeInFlight = false;
       if (!this._disposed && !this._recovering) this._scheduleWrite();
     };
@@ -1450,6 +1469,19 @@ export class TerminalView {
   }
 
   /**
+   * xterm's own IntersectionObserver un-pauses a terminal whose box is on screen, and a hidden pane
+   * keeps its box. While asleep, only resumeRendering may start drawing again.
+   */
+  _keepAsleep() {
+    const renderService = this.term._core?._renderService;
+    const handle = renderService?._handleIntersectionChange;
+    if (typeof handle !== 'function') return;
+    renderService._handleIntersectionChange = (entry) => {
+      if (!this._renderSleeping) handle.call(renderService, entry);
+    };
+  }
+
+  /**
    * 即时暂停 WebGL GPU 绘制提交循环（MVP Phase M2）：
    * 挂起 xterm 的 _renderService 绘制提交循环，取消排队的 rAF 回调，跳过游标 DOM 扫描，彻底消除后台 GPU 空转。
    */
@@ -1485,6 +1517,8 @@ export class TerminalView {
     const renderService = this.term?._core?._renderService;
     if (renderService) {
       renderService._isPaused = false;
+      const charSize = renderService._charSizeService;
+      if (charSize?.hasValidSize === false) charSize.measure?.();
       renderService._pausedResizeTask?.flush?.();
       if (renderService._needsFullRefresh) {
         renderService._needsFullRefresh = false;

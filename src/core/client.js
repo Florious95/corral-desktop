@@ -4,7 +4,7 @@ import { isLocalUrl } from './local.js';
 import { CONVERSATION_CAPABILITIES, encodeControl, decodeControl, isConversationFrame, isExtension } from './protocol.js';
 import { routeKind } from './hostIdentity.js';
 import { raceRoutes } from './routeRace.js';
-import { bookkeep, unbook, bookOf, geomTrace } from '../term/geomTrace.js';
+import { bookkeep, unbook, bookOf, geomTrace, isGeomTraceEnabled } from '../term/geomTrace.js';
 export { ClientState } from '../../deps/corral-core/web/js/client.js';
 
 /** Desktop extensions only; core owns transport, listing, replay and pending. */
@@ -133,17 +133,19 @@ export class Client extends CoreClient {
     };
     const onBinary = this.onBinary;
     this.onBinary = (frame) => {
-      const session = this.session(frame.ref);
-      geomTrace(frame.kind === 1 ? 'snapshot' : frame.kind === 2 ? 'delta' : 'scrollback', {
-        ref: frame.ref, kind: frame.kind,
-        frame_cols: session?.cols ?? null, frame_rows: session?.rows ?? null,
-        bytes_len: frame.data?.byteLength || frame.data?.length || 0,
-      });
+      if (isGeomTraceEnabled()) {
+        const session = this.session(frame.ref);
+        geomTrace(frame.kind === 1 ? 'snapshot' : frame.kind === 2 ? 'delta' : 'scrollback', {
+          ref: frame.ref, kind: frame.kind,
+          frame_cols: session?.cols ?? null, frame_rows: session?.rows ?? null,
+          bytes_len: frame.data?.byteLength || frame.data?.length || 0,
+        });
+      }
       onBinary(frame);
     };
     const onFrame = this.onFrame;
     this.onFrame = (type, payload) => {
-      if (type === 'input_ack') geomTrace('input_ack', { req_id: payload.req_id, ok: payload.ok, reason: payload.reason });
+      if (type === 'input_ack' && isGeomTraceEnabled()) geomTrace('input_ack', { req_id: payload.req_id, ok: payload.ok, reason: payload.reason });
       if (type === 'presence_update' && payload?.ref) {
         if (payload.disconnected) {
           this.presenceByRef.delete(payload.ref);
@@ -275,7 +277,7 @@ export class Client extends CoreClient {
   }
 
   traceGeometry(event, p, reason, ok, ready = true) {
-    geomTrace(event, { ...p, reason, ok, skipped: !ready ? 'not_ready' : ok ? null : 'send_failed', ...bookOf(p.ref) });
+    if (isGeomTraceEnabled()) geomTrace(event, { ...p, reason, ok, skipped: !ready ? 'not_ready' : ok ? null : 'send_failed', ...bookOf(p.ref) });
   }
 
   replaySubscriptions() {

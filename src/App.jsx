@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED } from './core/devices.js';
 import { isLocalUrl } from './core/local.js';
+import { createUidListeners } from './core/uidListeners.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
   CloseLeftIcon, CloseRightIcon, PlusIcon, StarIcon, StarOutline, TerminalIcon, XIcon, PinIcon, SidebarIcon, ReflowIcon,
@@ -76,6 +77,7 @@ import { projectLayoutAgents, focusedAgent } from './lib/layoutAgents.js';
 import { getAgentFavKey, isAgentFav, toggleAgentFav } from './lib/favorites.js';
 import { isSameSpaceKey } from './lib/wslPath.js';
 import { directoryOf, mergeWorkspaceRows } from './lib/workspaceRows.js';
+import { keepSame } from './lib/keepSame.js';
 import { nativeCapabilities } from './core/nativeCapabilities.js';
 import {
   readCtrlV,
@@ -123,10 +125,55 @@ function deviceSub(url) {
   try { return `${new URL(url).host} · WebSocket` } catch { return 'WebSocket' }
 }
 
+/**
+ * One resident pane: its terminal, under its conversation. Renders again only for its own changes;
+ * `io` holds stable handlers taking this pane's uid first.
+ */
+const PaneView = memo(function PaneView({
+  agent, conversation, client, live, focused, containerWidth, containerHeight, isVisible,
+  fontFamily, fontSize, historyDock, onDirectory, io,
+}) {
+  const uid = agent.key;
+  return (
+    <ConversationHost
+      conversation={conversation}
+      agent={agent}
+      active={focused}
+      onNotice={io.onNotice}
+    >
+      {(covered, streamRun) => (
+        <TerminalPane
+          agent={agent}
+          client={client}
+          containerWidth={containerWidth}
+          containerHeight={containerHeight}
+          isVisible={isVisible}
+          fontFamily={fontFamily}
+          fontSize={fontSize}
+          focused={focused && !covered}
+          interactive={live}
+          onText={(text, epoch) => io.onText(uid, text, epoch)}
+          onKey={(key, epoch) => io.onKey(uid, key, epoch)}
+          onBytes={(bytes, epoch) => io.onBytes(uid, bytes, epoch)}
+          onEnter={(epoch) => io.onEnter(uid, epoch)}
+          onCtrlV={() => io.onCtrlV(uid)}
+          onPaste={(event) => io.onPaste(uid, event)}
+          onForceTextPaste={() => io.onForceTextPaste(uid)}
+          onDirectory={onDirectory}
+          historyDock={historyDock}
+          onShowHistory={io.onShowHistory}
+          onHideHistory={io.onHideHistory}
+          streamRun={streamRun}
+        />
+      )}
+    </ConversationHost>
+  );
+});
+
 export default function App({ seedDevices } = {}) {
   /* ——— 协议层：DeviceManager 是 UI 与 Client 之间的唯一边界 ——— */
-  const binaryListeners = useRef(new Set());
-  const presenceListeners = useRef(new Set());
+  const [binaryListeners] = useState(createUidListeners);
+  const [presenceListeners] = useState(createUidListeners);
   const ackGate = useRef(null);
   if (ackGate.current === null) ackGate.current = createInputAckGate();
   const prevDevState = useRef(new Map());
@@ -167,12 +214,16 @@ export default function App({ seedDevices } = {}) {
   // current link's catalog is in a published model.
   const listedRef = useRef(new Set()); // deviceIds with a catalog on the current link
   const modelledRef = useRef(new Set()); // those of them in the last published model
+  // Bumped when a host's catalog first reaches the model on its current link. That catalog may equal
+  // the one before the drop, so what waits for it cannot go by the model's identity.
+  const [relisted, setRelisted] = useState(0);
 
   if (dmRef.current === null) {
     dmRef.current = new DeviceManager({
       seedDevices,
       autoLocal: true,
       onModelChange: (ws) => {
+        if ([...listedRef.current].some((id) => !modelledRef.current.has(id))) setRelisted((n) => n + 1);
         modelledRef.current = new Set(listedRef.current);
         setWorkspaces(ws);
         const stale = [...reportedRef.current].filter(([, r]) => r.stale);
@@ -201,8 +252,8 @@ export default function App({ seedDevices } = {}) {
         }
         setDevices(ds);
       },
-      onBinary: (evt) => { for (const fn of binaryListeners.current) fn(evt) },
-      onPresenceUpdate: (evt) => { for (const fn of presenceListeners.current) fn(evt); },
+      onBinary: (evt) => binaryListeners.emit(evt.uid, evt.frame),
+      onPresenceUpdate: (evt) => presenceListeners.emit(evt.uid, evt),
       onInputResult: (r) => {
         ackGate.current.onInputResult(r);
         // ack 一到就要让用户看见失败（C-077 / R-54）；超时/清场文案由 submitPaneEnter 发
@@ -241,13 +292,21 @@ export default function App({ seedDevices } = {}) {
   const [pins, setPins] = useState(() => normalizePins(LS.read(PINS_KEY)));
   const [picks, setPicks] = useState([]);
   const [pendingOpen, setPendingOpen] = useState(null);
+  // The window width only sizes the sidebar: a width giving the same columns and cards renders nothing.
   const [windowWidth, setWindowWidth] = useState(() => globalThis.innerWidth ?? 1100);
+  const windowWidthRef = useRef(windowWidth);
   const { columns, cardWidth } = sidebarColumns(windowWidth, sidebarLayout);
-  useEffect(() => {
-    const onResize = () => setWindowWidth(window.innerWidth);
+  useLayoutEffect(() => {
+    const onResize = () => {
+      const before = sidebarColumns(windowWidthRef.current, sidebarLayout);
+      if (keepSame(before, sidebarColumns(window.innerWidth, sidebarLayout)) === before) return;
+      windowWidthRef.current = window.innerWidth;
+      setWindowWidth(window.innerWidth);
+    };
+    onResize(); // another layout may size this width differently
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [sidebarLayout]);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [spacesOpen, setSpacesOpen] = useState(() => LS.read('corral.spacesOpen', true));
   const [agentsOpen, setAgentsOpen] = useState(() => LS.read('corral.agentsOpen', true));
@@ -500,7 +559,9 @@ export default function App({ seedDevices } = {}) {
 
   const favSet = useMemo(() => new Set(favs), [favs]);
 
+  const lastAgents = useRef([]);
   const allAgents = useMemo(() => {
+    const last = new Map(lastAgents.current.map((a) => [a.key, a]));
     const out = [];
     for (const w of workspaces) {
       for (const s of w.sessions || []) {
@@ -509,7 +570,7 @@ export default function App({ seedDevices } = {}) {
         const sessionName = s.name || s.title || '';
         const curStatus = s.state || s.status || 'unknown';
         const favSpaceKey = s.homeSpaceKey || w.spaceKey;
-        out.push({
+        out.push(keepSame(last.get(s.uid), {
           key: s.uid,
           ref: s.ref,
           uid: s.uid,
@@ -530,10 +591,11 @@ export default function App({ seedDevices } = {}) {
           status: curStatus,
           fav: isAgentFav(favSpaceKey, s, favSet),
           conversation: s.conversation === true,
-        });
+        }));
       }
     }
-    return out;
+    lastAgents.current = keepSame(lastAgents.current, out);
+    return lastAgents.current;
   }, [workspaces, urlById, favSet]);
 
   const agentByKey = useMemo(() => new Map(allAgents.map((a) => [a.key, a])), [allAgents]);
@@ -549,10 +611,8 @@ export default function App({ seedDevices } = {}) {
     () => new Set(devices.filter((d) => d.checked && d.state === 'ready').map((d) => d.id)),
     [devices],
   );
-  const liveUids = useMemo(
-    () => new Set(allAgents.filter((a) => readyDeviceIds.has(a.deviceId)).map((a) => a.key)),
-    [allAgents, readyDeviceIds],
-  );
+  const liveSig = allAgents.filter((a) => readyDeviceIds.has(a.deviceId)).map((a) => a.key).join('\n');
+  const liveUids = useMemo(() => new Set(liveSig.split('\n').filter(Boolean)), [liveSig]);
 
   const activeAgentSpace = activeKey && agentByKey.get(activeKey)?.spaceKey;
   const activeDirectory = activeAgentSpace ? directoryOf(activeAgentSpace) : null;
@@ -635,7 +695,7 @@ export default function App({ seedDevices } = {}) {
     const next = resolveSidebarSelection({ spaceKey: selected, agentUid: sidebarAgentUid }, spaceKeys, visible);
     if (next.spaceKey !== selected) setSelected(next.spaceKey);
     if (next.agentUid !== sidebarAgentUid) setSidebarAgentUid(next.agentUid);
-  }, [dm, spaces, allAgents, selected, sidebarAgentUid, checkedDevices, readyDeviceIds]);
+  }, [dm, spaces, allAgents, selected, sidebarAgentUid, checkedDevices, readyDeviceIds, relisted]);
 
   // The sidebar always follows the visible session: once per Tab switch, session change or move of
   // that session to another directory (a cold start waits for its Space). Refreshes, renames and the
@@ -665,7 +725,7 @@ export default function App({ seedDevices } = {}) {
   }, []);
 
   const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
-  const { conversations, onFrame } = useConversations({ dm, devices, agentByKey, openKeys, visibleKeys: visibleLeaves });
+  const { conversations, onFrame } = useConversations({ dm, devices, agentByKey, relisted, openKeys, visibleKeys: visibleLeaves });
   onConversationRef.current = onFrame;
   // B1/B3: an ownership change learns exact bindings from the last trusted catalogs.
   // Every owner is passed as pending, so this never rebinds and never auto-opens.
@@ -981,7 +1041,7 @@ export default function App({ seedDevices } = {}) {
     for (const [uid, r] of reportedRef.current) if (deviceOfUid(uid) === deviceId) r.stale = true;
     const armed = sessions.length > 0 && autoOpenArmedRef.current.delete(deviceId);
     const selectedDeviceIds = new Set(dm.devices.filter((d) => d.checked).map((d) => d.id));
-    const live = new Set(dm.workspaces.flatMap((w) => (dm.isReady(w.deviceId) ? w.sessions.map((x) => x.uid) : [])));
+    const live = dm.liveUids;
     setWorkspace((prev) => {
       const { state, autoOpenUid } = reconcileWorkspaceListing(prev, deviceId, sessions, {
         selectedDeviceIds,
@@ -1212,22 +1272,14 @@ export default function App({ seedDevices } = {}) {
         liveEpoch: () => dm.liveEpoch(uid),
         sessionGrid: () => dm.sessionGrid(uid),
         /** 监听本会话的 presence 变化（是否有手机在线等） */
-        onPresence: (fn) => {
-          const handler = (evt) => { if (evt.uid === uid) fn(evt); };
-          presenceListeners.current.add(handler);
-          return () => presenceListeners.current.delete(handler);
-        },
+        onPresence: (fn) => presenceListeners.add(uid, fn),
         /** 只投递本列的二进制帧；返回退订函数 */
-        onBinary: (fn) => {
-          const handler = (evt) => { if (evt.uid === uid) fn(evt.frame) };
-          binaryListeners.current.add(handler);
-          return () => binaryListeners.current.delete(handler);
-        },
+        onBinary: (fn) => binaryListeners.add(uid, fn),
       };
       shims.current.set(agent.key, shim);
     }
     return shim;
-  }, [dm]);
+  }, [dm, binaryListeners, presenceListeners]);
 
   /* ——— 原生输入：xterm onData → 该列 uid ——— */
   // H1/H2: input goes only to a session its own checked, ready host lists in its current
@@ -1371,43 +1423,38 @@ export default function App({ seedDevices } = {}) {
     return pendingPaste;
   }, [dm, handleAttachment, handlePaneText, paneCanSend]);
 
-  const renderPane = useCallback((agent, dimensions) => {
-    const focused = activeAgent ? agent.key === activeAgent.key && liveUids.has(agent.key) : false;
-    return (
-      <ConversationHost
-        conversation={conversations.get(agent.key)}
-        agent={agent}
-        active={focused}
-        onNotice={setToastMsg}
-      >
-        {(covered, streamRun) => (
-          <TerminalPane
-            agent={agent}
-            client={clientFor(agent)}
-            containerWidth={dimensions?.containerWidth}
-            containerHeight={dimensions?.containerHeight}
-            isVisible={dimensions?.isVisible !== undefined ? dimensions.isVisible : true}
-            fontFamily={settings['terminal.fontFamily']}
-            fontSize={settings['terminal.fontSize']}
-            focused={focused && !covered}
-            interactive={liveUids.has(agent.key)}
-            onText={(text, epoch) => handlePaneText(agent.key, text, epoch)}
-            onKey={(key, epoch) => handlePaneKey(agent.key, key, epoch)}
-            onBytes={(bytes, epoch) => handlePaneBytes(agent.key, bytes, epoch)}
-            onEnter={(epoch) => handlePaneEnter(agent.key, epoch)}
-            onCtrlV={() => handlePaneCtrlV(agent.key)}
-            onPaste={(event) => handlePanePaste(agent.key, event)}
-            onForceTextPaste={() => handlePaneForceText(agent.key)}
-            onDirectory={dimensions?.onDirectory}
-            historyDock={agent.key === historyUid ? historyDock : null}
-            onShowHistory={showHistory}
-            onHideHistory={hideHistory}
-            streamRun={streamRun}
-          />
-        )}
-      </ConversationHost>
-    );
-  }, [conversations, setToastMsg, historyUid, historyDock, showHistory, hideHistory, clientFor, activeAgent, liveUids, settings, dm, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText]);
+  const paneIo = useMemo(() => ({
+    onNotice: setToastMsg,
+    onText: handlePaneText,
+    onKey: handlePaneKey,
+    onBytes: handlePaneBytes,
+    onEnter: handlePaneEnter,
+    onCtrlV: handlePaneCtrlV,
+    onPaste: handlePanePaste,
+    onForceTextPaste: handlePaneForceText,
+    onShowHistory: showHistory,
+    onHideHistory: hideHistory,
+  }), [setToastMsg, handlePaneText, handlePaneKey, handlePaneBytes, handlePaneEnter, handlePaneCtrlV, handlePanePaste, handlePaneForceText, showHistory, hideHistory]);
+  const focusedUid = activeAgent && liveUids.has(activeAgent.key) ? activeAgent.key : null;
+  const terminalFont = settings['terminal.fontFamily'];
+  const terminalFontSize = settings['terminal.fontSize'];
+  const renderPane = useCallback((agent, dimensions) => (
+    <PaneView
+      agent={agent}
+      conversation={conversations.get(agent.key)}
+      client={clientFor(agent)}
+      live={liveUids.has(agent.key)}
+      focused={agent.key === focusedUid}
+      containerWidth={dimensions?.containerWidth}
+      containerHeight={dimensions?.containerHeight}
+      isVisible={dimensions?.isVisible ?? true}
+      fontFamily={terminalFont}
+      fontSize={terminalFontSize}
+      historyDock={agent.key === historyUid ? historyDock : null}
+      onDirectory={dimensions?.onDirectory}
+      io={paneIo}
+    />
+  ), [conversations, clientFor, liveUids, focusedUid, terminalFont, terminalFontSize, historyUid, historyDock, paneIo]);
 
   /* ——— 设备 ——— */
   const handleAddDevice = useCallback(({ name, url, token, hostId, routes }) => {
@@ -1739,6 +1786,7 @@ export default function App({ seedDevices } = {}) {
     spaces,
     agentByKey,
     liveUids,
+    relisted,
     acceptsStage,
     handleAddToActiveTab,
     workspace,

@@ -45,9 +45,10 @@ export function useConversationState(conversation) {
 
 /**
  * Keeps one conversation per open pane whose host offers it, at most eight a host.
+ * `relisted` changes when a host's catalog is back on a new link, even one equal to the last.
  * @returns {{conversations:Map<string,Object>, onFrame:(e:{uid:string,type:string,payload:Object})=>void}}
  */
-export function useConversations({ dm, devices, agentByKey, openKeys, visibleKeys }) {
+export function useConversations({ dm, devices, agentByKey, relisted, openKeys, visibleKeys }) {
   const [conversations, setConversations] = useState(() => new Map());
   const current = useRef(conversations);
 
@@ -87,7 +88,7 @@ export function useConversations({ dm, devices, agentByKey, openKeys, visibleKey
     if (!changed) return;
     current.current = next;
     setConversations(next);
-  }, [dm, devices, agentByKey, openKeys, visibleKeys]);
+  }, [dm, devices, agentByKey, relisted, openKeys, visibleKeys]);
 
   useEffect(() => () => {
     for (const { controller } of current.current.values()) controller.dispose();

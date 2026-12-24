@@ -29,12 +29,16 @@ export function terminalRowPixels(fontSize, density) {
   return Math.round(positive(fontSize, 13) * ROW_RATIO * positive(density, 1));
 }
 
+const lineCache = new Map(); // same key as metricsCache → measured line-height
+
 /**
  * 文字自己的 line-height（网页像素）：让基线到行底的距离在各款字体下相同。
  * 半行距 = (line-height − 上伸 − 下伸) / 2，所以取 2×基线 − 上伸 + 下伸 就把字体自带的度量抵消掉。
  * 量不到字体时返回 null，文字按行高居中。
  */
 export function terminalTextLineHeight({ fontFamily, fontSize, density } = {}) {
+  const key = cacheKey(fontFamily, positive(fontSize, 13), positive(density, 1));
+  if (lineCache.has(key)) return lineCache.get(key);
   const scale = positive(density, 1);
   const size = positive(fontSize, 13) * scale;
   const row = terminalRowPixels(fontSize, density);
@@ -45,7 +49,9 @@ export function terminalTextLineHeight({ fontFamily, fontSize, density } = {}) {
     const { fontBoundingBoxAscent, fontBoundingBoxDescent } = ctx.measureText('x');
     const line = 2 * baseline - Math.round(fontBoundingBoxAscent) + Math.round(fontBoundingBoxDescent);
     // 半个物理像素的余量：除以密度再乘回来的误差不会让浏览器向下取整时少一个像素。
-    return line > 0 ? (line + 0.5) / scale : null;
+    const measured = line > 0 ? (line + 0.5) / scale : null;
+    lineCache.set(key, measured);
+    return measured;
   } catch {
     return null;
   }
@@ -189,4 +195,17 @@ export function setCachedFontMetrics(keyOrMetrics, metrics) {
 
 export function clearFontMetricsCache() {
   metricsCache.clear();
+  lineCache.clear();
+}
+
+let lastFontLoad = null;
+
+/**
+ * Fonts finished loading: what was measured before may be a fallback font's. `load` identifies the
+ * batch (its event), so the first of several terminals told of it drops the measurements.
+ */
+export function forgetMeasurementsBefore(load) {
+  if (load === lastFontLoad) return;
+  lastFontLoad = load;
+  clearFontMetricsCache();
 }

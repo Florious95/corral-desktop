@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
+import React, { memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import './terminal.css';
 import { XIcon } from '../../lib/icons.jsx';
 import {
@@ -16,6 +16,72 @@ import {
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 
 export { SPLIT_GAP_PX, MIN_PANE_W, MIN_PANE_H };
+
+/** `mounted` without the uids nobody references any more, new ones last; the same array if nothing changed. */
+function mergeResidents(mounted, candidates) {
+  const kept = mounted.filter((uid) => candidates.has(uid));
+  const added = [...candidates].filter((uid) => !mounted.includes(uid));
+  return added.length === 0 && kept.length === mounted.length ? mounted : [...kept, ...added];
+}
+
+/**
+ * One resident pane's box. Renders again only when its own agent, rectangle, visibility, focus or
+ * `renderPane` changes; `actions` is a ref, so its handlers always act on the current stage.
+ */
+const PaneHost = memo(function PaneHost({
+  uid, agent, x, y, w, h, isVisible, isActive, anchorBottom, closable, renderPane, onDirectory, actions,
+}) {
+  const shown = useMemo(() => agent || {
+    key: uid,
+    ref: uid.includes('::') ? uid.split('::')[1] : uid,
+    title: uid,
+  }, [agent, uid]);
+
+  return (
+    <div
+      data-pane-uid={uid}
+      className={`pane-host${isVisible ? '' : ' is-hidden'}${isActive ? ' is-active' : ''}`}
+      style={{
+        position: 'absolute',
+        left: `${x}px`,
+        top: `${y}px`,
+        width: `${w}px`,
+        height: anchorBottom ? undefined : `${h}px`,
+        bottom: anchorBottom ? 0 : undefined,
+        visibility: isVisible ? 'visible' : 'hidden',
+        pointerEvents: isVisible ? 'auto' : 'none',
+      }}
+      inert={!isVisible}
+      aria-hidden={!isVisible ? 'true' : undefined}
+      onMouseDown={(e) => {
+        if (e.target?.closest?.('.pane-close-btn, [data-no-focus="true"]')) {
+          return;
+        }
+        const { previewUid, onFocusPane } = actions.current;
+        if (uid !== previewUid && onFocusPane) {
+          onFocusPane(uid);
+        }
+      }}
+      onContextMenu={(e) => actions.current.onPaneMenu?.(e, uid)}
+    >
+      {renderPane ? renderPane(shown, { containerWidth: w, containerHeight: h, isVisible, onDirectory }) : null}
+      {closable && (
+        <button
+          type="button"
+          className="pane-close-btn"
+          title="关闭此分屏"
+          aria-label="关闭此分屏"
+          onClick={(e) => {
+            e.stopPropagation();
+            actions.current.onClosePane?.(uid);
+          }}
+        >
+          <XIcon size={12} strokeWidth={2.2} />
+        </button>
+      )}
+    </div>
+  );
+});
 
 /**
  * 同父平铺常驻分屏舞台（TerminalStage / SplitPanes，UI-SPEC §6.1，2026-09-15 裁定）
@@ -57,7 +123,7 @@ export default function SplitPanes({
 }) {
   const localStageRef = useRef(null);
   const stageRef = externalStageRef || localStageRef;
-  const [rect, setRect] = useState(() => ({ x: 0, y: 0, w: 0, h: 0 }));
+  const [rect, setRect] = useState(() => ({ x: 0, y: 0, w: 0, h: 0, measured: false }));
 
   // 局部 60fps 拖拽暂态树与手柄交互状态 (Issue #272)
   const [localPreviewRoot, setLocalPreviewRoot] = useState(null);
@@ -96,11 +162,11 @@ export default function SplitPanes({
       const w = el.clientWidth || el.offsetWidth || 0;
       const h = el.clientHeight || el.offsetHeight || 0;
       setRect((prev) => {
-        if (prev.w === w && prev.h === h) return prev;
+        if (prev.measured && prev.w === w && prev.h === h) return prev;
         if (resizerDragRef.current) {
           cancelDrag();
         }
-        return { x: 0, y: 0, w, h };
+        return { x: 0, y: 0, w, h, measured: true };
       });
     };
 
@@ -148,9 +214,10 @@ export default function SplitPanes({
   // a resident pane temporarily inherits the active tab's full-size fallback
   // and emits a needless resize when its split tab becomes active.
   // Visible rect wins; otherwise the first owning Tab in presentation order (W4).
+  // From the committed tree: a divider preview moves only visible panes, which `layout` places.
   const residentRects = useMemo(
-    () => projectResidentRects(tabs, currentTree, effectiveRect),
-    [tabs, currentTree, effectiveRect]
+    () => projectResidentRects(tabs, effectiveRoot, effectiveRect),
+    [tabs, effectiveRoot, effectiveRect]
   );
 
   // A committed split tree is final. Viewport changes retain their observer
@@ -159,7 +226,7 @@ export default function SplitPanes({
   useLayoutEffect(() => {
     const committed = previousRoot.current !== effectiveRoot;
     previousRoot.current = effectiveRoot;
-    if (committed && nativeCapabilities.platform === 'macos') {
+    if (committed && ['macos', 'windows'].includes(nativeCapabilities.platform)) {
       stageRef.current?.dispatchEvent(new Event('terminal:layout-settled'));
     }
   }, [effectiveRoot, rect]);
@@ -179,20 +246,12 @@ export default function SplitPanes({
     if (previewUid) candidates.add(previewUid);
     return candidates;
   }, [tabs, panes, previewUid, visibleUids]);
-  const [residentUids, setResidentUids] = useState([]);
+  const [mountedUids, setMountedUids] = useState([]);
   const lastRects = useRef(new Map());
-
-  useEffect(() => {
-    setResidentUids((prev) => {
-      const filtered = prev.filter((uid) => residentCandidates.has(uid));
-      const existing = new Set(filtered);
-      const toAdd = [...residentCandidates].filter((uid) => !existing.has(uid));
-      if (toAdd.length === 0 && filtered.length === prev.length) {
-        return prev;
-      }
-      return [...filtered, ...toAdd];
-    });
-  }, [residentCandidates]);
+  // Decided while rendering, so a new pane is in the first commit that shows its layout. The stage
+  // is measured first: a pane mounted on the fallback size would subscribe with a wrong grid.
+  const residentUids = rect.measured ? mergeResidents(mountedUids, residentCandidates) : mountedUids;
+  if (residentUids !== mountedUids) setMountedUids(residentUids);
 
   // 记录每个可见窗格的最新非零矩形（供移入后台时保持尺寸，避免坍缩为 0 或 display:none）
   for (const uid of visibleUids) {
@@ -425,6 +484,8 @@ export default function SplitPanes({
   }, [cancelDrag]);
 
   const isEmpty = visibleUids.length === 0;
+  const actions = useRef(null);
+  actions.current = { previewUid, onFocusPane, onPaneMenu, onClosePane };
 
   return (
     <div
@@ -454,56 +515,23 @@ export default function SplitPanes({
         // projection. Keep the outer bottom edge anchored during that interval.
         const anchorBottom = isVisible && nativeCapabilities.platform === 'macos'
           && currentRect.y + currentRect.h === effectiveRect.h;
-        const isActive = uid === activeUid;
-        const agent = agentByKey?.get?.(uid) || (panes && panes.find((p) => p.key === uid)) || {
-          key: uid,
-          ref: uid.includes('::') ? uid.split('::')[1] : uid,
-          title: uid,
-        };
-
         return (
-          <div
+          <PaneHost
             key={uid}
-            data-pane-uid={uid}
-            className={`pane-host${isVisible ? '' : ' is-hidden'}${isActive ? ' is-active' : ''}`}
-            style={{
-              position: 'absolute',
-              left: `${currentRect.x}px`,
-              top: `${currentRect.y}px`,
-              width: `${currentRect.w}px`,
-              height: anchorBottom ? undefined : `${currentRect.h}px`,
-              bottom: anchorBottom ? 0 : undefined,
-              visibility: isVisible ? 'visible' : 'hidden',
-              pointerEvents: isVisible ? 'auto' : 'none',
-            }}
-            inert={!isVisible}
-            aria-hidden={!isVisible ? 'true' : undefined}
-            onMouseDown={(e) => {
-              if (e.target?.closest?.('.pane-close-btn, [data-no-focus="true"]')) {
-                return;
-              }
-              if (uid !== previewUid && onFocusPane) {
-                onFocusPane(uid);
-              }
-            }}
-            onContextMenu={(e) => onPaneMenu && onPaneMenu(e, uid)}
-          >
-            {renderPane ? renderPane(agent, { containerWidth: currentRect.w, containerHeight: currentRect.h, isVisible, onDirectory }) : null}
-            {isVisible && visibleUids.length > 1 && onClosePane && (
-              <button
-                type="button"
-                className="pane-close-btn"
-                title="关闭此分屏"
-                aria-label="关闭此分屏"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClosePane(uid);
-                }}
-              >
-                <XIcon size={12} strokeWidth={2.2} />
-              </button>
-            )}
-          </div>
+            uid={uid}
+            agent={agentByKey?.get?.(uid) || panes?.find((p) => p.key === uid) || null}
+            x={currentRect.x}
+            y={currentRect.y}
+            w={currentRect.w}
+            h={currentRect.h}
+            isVisible={isVisible}
+            isActive={uid === activeUid}
+            anchorBottom={anchorBottom}
+            closable={isVisible && visibleUids.length > 1 && Boolean(onClosePane)}
+            renderPane={renderPane}
+            onDirectory={onDirectory}
+            actions={actions}
+          />
         );
       })}
 

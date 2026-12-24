@@ -1170,6 +1170,16 @@ export function loadWorkspaceFromStorage(storage = (typeof localStorage !== 'und
 }
 
 
+/** 与现存内容相同就不写；读不出现存值时照常写。上次没写成的键因此会在下次保存时再试。 */
+function writeIfChanged(storage, key, value) {
+  try {
+    if (storage.getItem(key) === value) return;
+  } catch {
+    // 照常写
+  }
+  storage.setItem(key, value);
+}
+
 /**
  * 持久化到 Storage
  */
@@ -1179,9 +1189,9 @@ export function saveWorkspaceToStorage(state, storage = (typeof localStorage !==
     const serialized = serializeWorkspace(state);
     if (serialized) {
       if (state.version === 2) {
-        storage.setItem(MULTI_WORKSPACE_STORAGE_KEY, serialized);
+        writeIfChanged(storage, MULTI_WORKSPACE_STORAGE_KEY, serialized);
       }
-      storage.setItem(STORAGE_KEY, serialized);
+      writeIfChanged(storage, STORAGE_KEY, serialized);
     }
   } catch {
     // 隐私模式或配额满时静默忽略
@@ -1304,6 +1314,9 @@ export function switchWorkspaceTab(state, tabId) {
   if (!tabId) return state;
   const target = (state.tabs || []).find((t) => (t.id || t.uid) === tabId);
   if (!target) return state;
+  // Already shown, with no preview over it: the same object, so nothing re-renders or is saved.
+  if (!state.previewUid && state.activeTabId === (target.id || target.uid)
+    && state.root === target.root && state.activeUid === target.activeUid) return state;
   return syncActiveTabFields({
     ...state,
     previewUid: null,

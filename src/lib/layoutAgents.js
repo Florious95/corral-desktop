@@ -1,3 +1,5 @@
+import { keepSame } from './keepSame.js';
+
 /**
  * Agents shown by saved panes (Tab titles, pane hosts, keyboard focus).
  *
@@ -16,10 +18,13 @@ export function projectLayoutAgents(live, owned, previous) {
   const byKey = new Map(live);
   const known = new Map();
   for (const uid of owned) {
-    const agent = live.get(uid) || previous.get(uid);
+    let agent = live.get(uid) || previous.get(uid);
     if (!agent) continue;
+    if (!live.has(uid)) {
+      agent = keepSame(agent, { ...agent, state: 'unknown', status: 'unknown' });
+      byKey.set(uid, agent);
+    }
     known.set(uid, agent);
-    if (!live.has(uid)) byKey.set(uid, { ...agent, state: 'unknown', status: 'unknown' });
   }
   return { byKey, known };
 }

@@ -22,6 +22,7 @@ import { buildPairingPayload } from './pairing.js';
 import { normalizeCwd, isSameSpaceKey, windowsToWsl } from '../lib/wslPath.js';
 import { safeRandomUUID } from '../lib/uuid.js';
 import { directoryLabels } from '../lib/workspaceRows.js';
+import { keepSame } from '../lib/keepSame.js';
 import { isConversationFrame } from './protocol.js';
 import * as store from './store.js';
 
@@ -191,6 +192,7 @@ export class DeviceManager {
     this._connected = false;
     this._deferTokenlessLocal = false;
     this._modelTimer = null;
+    this._model = [];            // last aggregated model; its unchanged objects are used again
   }
 
   // ---- devices ----
@@ -596,7 +598,31 @@ export class DeviceManager {
     }
     out.sort((a, b) => (a.deviceName < b.deviceName ? -1 : a.deviceName > b.deviceName ? 1
       : a.cwd < b.cwd ? -1 : a.cwd > b.cwd ? 1 : 0));
-    return labelSpaces(out);
+    return this._reuseModel(labelSpaces(out));
+  }
+
+  /** The model just built, with every session, workspace and list equal to the last one's kept as is. */
+  _reuseModel(built) {
+    const spaces = new Map(this._model.map((w) => [w.spaceKey, w]));
+    const sessions = new Map(this._model.flatMap((w) => w.sessions.map((s) => [s.uid, s])));
+    this._model = keepSame(this._model, built.map((w) => {
+      const prev = spaces.get(w.spaceKey);
+      return keepSame(prev, {
+        ...w,
+        sessions: keepSame(prev?.sessions, w.sessions.map((s) => keepSame(sessions.get(s.uid), s))),
+      });
+    }));
+    return this._model;
+  }
+
+  /** Uids in the current accepted catalog of every checked, ready host; builds no model. */
+  get liveUids() {
+    const uids = new Set();
+    for (const d of this._devices) {
+      if (!d.checked || !this.hasCatalog(d.id)) continue;
+      for (const ref of this._clients.get(d.id).sessionsByRef.keys()) uids.add(`${d.id}::${ref}`);
+    }
+    return uids;
   }
 
   space(spaceKey) {

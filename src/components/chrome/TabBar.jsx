@@ -3,6 +3,7 @@ import ProviderIcon from '../sidebar/ProviderIcon.jsx';
 import { XIcon, PlusIcon, TerminalIcon } from '../../lib/icons.jsx';
 import { getLeaves, isBlankTab } from '../../lib/workspaceLayout.js';
 import { automaticTabTitle } from '../../lib/tabTitle.js';
+import { keepSame } from '../../lib/keepSame.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 
 const useIsomorphicLayoutEffect =
@@ -242,12 +243,8 @@ export default function TabBar({
     const width = targetRect.width;
 
     if (width > 0) {
-      setCapsuleStyle({
-        left: Math.round(left),
-        width: Math.round(width),
-        scaleX: 1,
-        opacity: 1,
-      });
+      const next = { left: Math.round(left), width: Math.round(width), scaleX: 1, opacity: 1 };
+      setCapsuleStyle((prev) => keepSame(prev, next));
     }
   }, [activeTabId, activeUid, regularTabs, lockedTabWidth]);
 
