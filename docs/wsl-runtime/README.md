@@ -1,12 +1,12 @@
 # Corral Windows WSL runtime
 
 The Windows bundle installs a static Linux/amd64 daemon and probe. Desktop
-0.1.18 uses the revision marker `0.1.18+wsl-cef138af-v1`. The Web codec at
+0.1.18 uses the revision marker `0.1.18+wsl-cef138af-v2`. The Web codec at
 `deps/corral-core` and the Darwin capability retain their own independent pins.
 
 | Source | Base commit in [corral-core](https://github.com/Florious95/corral-core) | Patch | Staged tree after patch |
 | --- | --- | --- | --- |
-| Core | `cef138affef5f6da3c5f6390ea95d3b8be23c7fc` | `core-linux-amd64.patch` | `e450036edd7d66e7eca2e90a2274b492746fa737` |
+| Core | `cef138affef5f6da3c5f6390ea95d3b8be23c7fc` | `core-linux-amd64.patch` | `a978fba5f8c513d466ae933e00f84220ca7593a2` |
 | Nodeprobe | `8fabc9cc29172a39b0f4c9c3d1484c9dde9151be` | `nodeprobe-linux-amd64.patch` | `4ddb014fa82e1bb94ad16aea05011e2e484ddc86` |
 
 `agentmirrord-build.json` records both local build commits and trees. The
@@ -14,20 +14,64 @@ Linux manifest names the upstream probe commit and tree. Its file hashes
 cover the patched sources, including the Linux `agy` alias. The table above
 and the patches suffice to reconstruct the inputs without those local commits.
 
+Revision v2 changes only the WSL daemon. A resize releases input for that pane
+or a known sibling when tmux confirms the requested size. An opening session
+still holds input until its first picture and subscription are ready. Waiting
+for a redraw frees a pane job slot. Captures reclaim slots ahead of new jobs
+under the existing limits of two per connection and eight extra per host.
+
+An unmarked redraw may publish after visible text and 150 ms without any bytes.
+Control sequences alone cannot qualify. A wrapped row, out-of-grid cursor or
+concurrent output invalidates an early capture. Further output can qualify
+again before the original 800 ms deadline. Synchronized output still follows
+DEC 2026. When a program pauses mid-redraw, the rest arrives as ordered deltas.
+
 ## Rebuild and verify
 
-Use separate checkouts at the two base commits. Set `D`, `S`, and `N` to
-absolute Desktop, Core and Nodeprobe roots and `OUT` to an empty staging
-directory. On macmini use an isolated Go 1.27.1 darwin/arm64 installation,
-Rust 1.95.0 with the `x86_64-unknown-linux-musl` target, and private
-`GOMODCACHE`, `RUSTUP_HOME` and `CARGO_HOME` directories.
+For v2 keep the v1 probe, Pi extension, both tables and capability manifest
+byte-for-byte. Set `D` to the Desktop root, `S` to the local Core repository
+and `OUT` to an empty staging directory, all absolute paths. Use an isolated
+Go 1.27.1 darwin/arm64 toolchain and private module cache on macmini.
+
+```sh
+set -eu
+base=cef138affef5f6da3c5f6390ea95d3b8be23c7fc
+tree=a978fba5f8c513d466ae933e00f84220ca7593a2
+export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
+test "$(go version)" = 'go version go1.27.1 darwin/arm64'
+(cd "$D/src-tauri/resources" && awk '$2 ~ /^nodeprobe-/ || $2 ~ /-manifest[.]json$/' "$D/docs/wsl-runtime/SHA256SUMS" | shasum -a 256 -c -)
+for pass in 1 2; do
+  work="$OUT/core-$pass"
+  git clone --no-checkout "$S" "$work"
+  git -C "$work" checkout --detach "$base"
+  git -C "$work" apply --index "$D/docs/wsl-runtime/core-linux-amd64.patch"
+  test "$(git -C "$work" write-tree)" = "$tree"
+  cmp "$work/server/internal/nodeprobe/accepted-source-linux-amd64.json" \
+    "$D/src-tauri/resources/agentmirrord-nodeprobe-manifest.json"
+  export GOCACHE="$OUT/go-build-$pass"
+  (cd "$work/server" && go build -p 5 -mod=readonly -trimpath -buildvcs=false \
+    -ldflags='-s -w' -o "$OUT/service-$pass" ./cmd/agentmirrord && go mod verify)
+done
+cmp "$OUT/service-1" "$OUT/service-2"
+cp "$OUT/service-1" "$OUT/agentmirrord-linux-amd64"
+(cd "$OUT" && awk '$2 ~ /^agentmirrord-linux-/' "$D/docs/wsl-runtime/SHA256SUMS" | shasum -a 256 -c -)
+(cd "$D/src-tauri/resources" && shasum -a 256 -c "$D/docs/wsl-runtime/SHA256SUMS")
+(cd "$D" && node scripts/verify-agentmirrord-resource.mjs)
+```
+
+The installer checks the packaged daemon and probe hashes before stopping
+the incumbent. The installed-version check is unchanged. The v2 daemon pin
+inside `install_script` must equal the build record's `sha256`.
+
+### Reproducing the retained probe separately
+
+Use a clean Nodeprobe checkout `N` at the commit above, private `RUSTUP_HOME`
+and `CARGO_HOME`, and Rust 1.95.0 with `x86_64-unknown-linux-musl`.
 
 ```sh
 set -eu
 git -C "$N" apply --index "$D/docs/wsl-runtime/nodeprobe-linux-amd64.patch"
-git -C "$S" apply --index "$D/docs/wsl-runtime/core-linux-amd64.patch"
 test "$(git -C "$N" write-tree)" = 4ddb014fa82e1bb94ad16aea05011e2e484ddc86
-test "$(git -C "$S" write-tree)" = e450036edd7d66e7eca2e90a2274b492746fa737
 
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 export RUSTFLAGS='-C target-feature=+crt-static -C link-self-contained=yes'
@@ -38,36 +82,26 @@ for pass in 1 2; do
 done
 cmp "$OUT/probe-1" "$OUT/probe-2"
 cp "$OUT/probe-1" "$OUT/nodeprobe-linux-amd64"
-cp "$S/server/internal/nodeprobe/accepted-source-linux-amd64.json" "$OUT/agentmirrord-nodeprobe-manifest.json"
-cp "$S/tools/nodeprobe/fixtures/providers.tsv" "$OUT/nodeprobe-providers.tsv"
-cp "$S/tools/nodeprobe/fixtures/titles.tsv" "$OUT/nodeprobe-titles.tsv"
+cp "$OUT/core-1/server/internal/nodeprobe/accepted-source-linux-amd64.json" "$OUT/agentmirrord-nodeprobe-manifest.json"
+cp "$OUT/core-1/tools/nodeprobe/fixtures/providers.tsv" "$OUT/nodeprobe-providers.tsv"
+cp "$OUT/core-1/tools/nodeprobe/fixtures/titles.tsv" "$OUT/nodeprobe-titles.tsv"
 cp "$D/src-tauri/resources/nodeprobe-pi-activity.js" "$OUT/"
 (cd "$OUT" && awk '$2 ~ /^nodeprobe-/ || $2 ~ /-manifest[.]json$/' "$D/docs/wsl-runtime/SHA256SUMS" | shasum -a 256 -c -)
-
-export CGO_ENABLED=0 GOOS=linux GOARCH=amd64
-for pass in 1 2; do
-  export GOCACHE="$OUT/go-build-$pass"
-  (cd "$S/server" && go build -p 5 -mod=readonly -trimpath -buildvcs=false \
-    -ldflags='-s -w' -o "$OUT/service-$pass" ./cmd/agentmirrord && go mod verify)
-done
-cmp "$OUT/service-1" "$OUT/service-2"
-cp "$OUT/service-1" "$OUT/agentmirrord-linux-amd64"
-(cd "$OUT" && awk '$2 ~ /^agentmirrord-linux-/' "$D/docs/wsl-runtime/SHA256SUMS" | shasum -a 256 -c -)
-(cd "$D/src-tauri/resources" && shasum -a 256 -c "$D/docs/wsl-runtime/SHA256SUMS")
-(cd "$D" && node scripts/verify-agentmirrord-resource.mjs)
 ```
 
-For this revision both clean builds produced the same bytes for each executable.
-The probe is 1,147,720 bytes and the daemon is 28,577,952 bytes. The daemon
-embeds the exact Linux manifest in the patch. A changed input requires a new
-manifest, daemon rebuild, installer pin, revision and runtime checks.
+### Build results and notices
+
+Both clean daemon builds produced 28,594,336 identical bytes. The probe remains
+1,147,720 bytes. The daemon embeds the exact Linux manifest in the patch.
+Changing a probe input requires a new manifest, daemon rebuild, installer pin,
+revision and runtime checks.
 `collect-notices.py` uses the linked Go modules, locked Rust crates, compiler
-licenses and Debian musl/GCC notice files. Cross-build collection retained the
-Debian license texts from the preceding bundle. The regenerated notice was
+licenses and Debian musl/GCC notice files. The v2 build regenerated the Go
+notices and retained the probe and Debian texts. The combined notice remained
 byte-identical. On Debian with the same toolchain inputs run
 
 ```sh
-python3 "$D/docs/wsl-runtime/collect-notices.py" "$S" "$N" \
+python3 "$D/docs/wsl-runtime/collect-notices.py" "$OUT/core-1" "$N" \
   "$OUT/agentmirrord-linux-amd64" > "$OUT/Corral-WSL-ThirdPartyNotices.txt"
 cmp "$OUT/Corral-WSL-ThirdPartyNotices.txt" "$D/src-tauri/resources/Corral-WSL-ThirdPartyNotices.txt"
 ```
@@ -79,10 +113,10 @@ isolated Linux/amd64 environment. For the 5090 upgrade check use the disposable,
 non-default WSL distribution `corral-parity-s4` with Windows interop and drive
 automount disabled. Preinstall tmux, procps, iproute2, a C compiler, rustc,
 Python 3.11+ with websockets and the official Pi CLI in /usr/local/bin or
-/usr/bin. Stage the checkouts, offline dependencies and both resource sets
+/usr/bin. Stage the checkouts, offline dependencies and all three resource sets
 inside that distribution. Set `BASELINE` to the resource directory at Desktop
-`85d562336f250ec6c6e328e3ebee0f74b2f028c4` (0.1.18). Keep older baselines
-available by passing their exact version markers as the fifth installer argument.
+`85d562336f250ec6c6e328e3ebee0f74b2f028c4` (0.1.18) and `WAVE1` to the
+resource directory at `ad9190364c6b63638dd56e1fa531da701f4cab41`.
 
 WSL distributions share a network. Enter a private network and PID namespace
 with a fresh procfs before declaring isolation. The installer check runs the
@@ -92,21 +126,24 @@ forwarded ports, also satisfies the two scripts' isolation guard. The scripts
 check the active network interfaces and require loopback alone.
 
 ```sh
-# Inside corral-parity-s4 with D, S, N and BASELINE exported
+# Inside corral-parity-s4 with D, BASELINE and WAVE1 exported
 unshare --net --pid --fork --mount-proc sh -eu <<'ISOLATED'
 ip link set lo up
 export CORRAL_WSL_PRIVATE_NAMESPACE=1
 python3 "$D/scripts/verify-wsl-runtime.py" "$D/src-tauri/resources"
 python3 "$D/scripts/verify-wsl-install.py" "$D/src-tauri/resources" "$BASELINE" \
   "$D/src-tauri/src/wsl.rs" "$D/src-tauri/Cargo.toml" '0.1.18+wsl-eb28663d-v2'
+python3 "$D/scripts/verify-wsl-install.py" "$D/src-tauri/resources" "$WAVE1" \
+  "$D/src-tauri/src/wsl.rs" "$D/src-tauri/Cargo.toml" '0.1.18+wsl-cef138af-v1'
 ISOLATED
 ```
 
 The runtime check requires the two negotiated conversation capabilities, a
 new Pi session created through the daemon, a matching conversation entry in
-the listing and a ready windowed subscription. The installer checks a corrupt
-probe before shutdown, the unrelated process, all five installed files, the
-exact new marker and a second install with no rewrites. Unregister only
+the listing and a ready windowed subscription. Verify that corrupting either
+packaged executable leaves the incumbent running and the marker unchanged.
+Check the unrelated process, all five installed files, the exact new marker,
+repair after interruption and a second install with no rewrites. Unregister only
 the disposable distribution after verification.
 
 To exercise the ownership guard separately in the isolated environment, run

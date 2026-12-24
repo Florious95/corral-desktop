@@ -1,14 +1,14 @@
 {
   "repository": "https://github.com/Florious95/corral-core",
   "base_commit": "cef138affef5f6da3c5f6390ea95d3b8be23c7fc",
-  "commit": "f3e31fe18fd79a3c08212eb589d25a6b5d31e8c4",
-  "tree": "e450036edd7d66e7eca2e90a2274b492746fa737",
+  "commit": "c4e5c8c0f09f2b9f6f7b5e8b6458d7d22ac65330",
+  "tree": "a978fba5f8c513d466ae933e00f84220ca7593a2",
   "source_patch": "docs/wsl-runtime/core-linux-amd64.patch",
   "go_version": "go version go1.27.1 darwin/arm64",
   "target": "linux/amd64",
   "build": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 5 -mod=readonly -trimpath -buildvcs=false -ldflags=\"-s -w\" -o agentmirrord-linux-amd64 ./cmd/agentmirrord",
-  "sha256": "251587cf7f62e14b6db4b1d8bcff5d2a4c2b3360b83c3d069584bddc5c1bf5f6",
-  "size": 28577952,
+  "sha256": "b6690d57bb187d43dd3427670ff8bc734f0655c5d3d4ae05ebb296b5d0350d0e",
+  "size": 28594336,
   "notices": {
     "sha256": "43c3da80c55288564075de3e2a971a2eea985c6b8826cd476c8f85f7c20361a9",
     "size": 1008943

@@ -791,3 +791,570 @@ index c49269665..7b3830bf6 100644
  type manifest struct {
  	SourceCommit string             `json:"source_commit"`
  	SourceTree   string             `json:"source_tree"`
+diff --git a/server/internal/api/conn_executor.go b/server/internal/api/conn_executor.go
+index c0f9a71..b8f1fbb 100644
+--- a/server/internal/api/conn_executor.go
++++ b/server/internal/api/conn_executor.go
+@@ -6,6 +6,7 @@ package api
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"slices"
+ 	"strconv"
+ 	"sync"
+@@ -42,12 +43,20 @@ type connJob struct {
+ 	subscribe *subscribeTurn
+ 	resize    *resizeTurn
+ 
+-	started bool
++	started      bool
++	resized      bool                    // tmux applied this resize; input no longer depends on its picture
++	stopWait     context.CancelCauseFunc // non-nil while the pane place is lent out
++	resume       chan struct{}           // ready for capture, waiting for a place
++	unsubscribed bool
+ }
+ 
+-// follows reports whether j must wait until earlier has finished. Everything else
+-// may overtake.
++// Input can pass an applied resize of its own pane or a known sibling.
++// Unknown windows on the same socket keep their conservative ordering.
+ func (j *connJob) follows(earlier *connJob) bool {
++	if j.input && earlier.resized && (j.ref == earlier.ref ||
++		j.socket != "" && j.socket == earlier.socket && j.window != "" && j.window == earlier.window) {
++		return false
++	}
+ 	if j.input && earlier.input || j.catalog && earlier.catalog || j.ref != "" && j.ref == earlier.ref {
+ 		return true
+ 	}
+@@ -135,6 +144,22 @@ func (e *connExecutor) submit(j *connJob) {
+ 	if j.resize != nil {
+ 		e.supersedeLocked(j)
+ 	}
++	if j.mirror && j.subscribe == nil {
++		// Unsubscribe can cancel the preceding redraw, never an operation
++		// whose result is still needed by an intervening input or page.
++		for _, earlier := range slices.Backward(e.jobs) {
++			if !j.follows(earlier) {
++				continue
++			}
++			if earlier.ref == j.ref && (earlier.resize != nil || earlier.subscribe != nil) {
++				earlier.unsubscribed = true
++				if earlier.stopWait != nil {
++					earlier.stopWait(errUnsubscribed)
++				}
++			}
++			break
++		}
++	}
+ 	for len(e.jobs) > 0 && (len(e.jobs) >= maxWaitingFrames || e.bytes+j.size > maxWaitingFrameBytes) && e.c.ctx.Err() == nil {
+ 		e.changed.Wait()
+ 	}
+@@ -200,26 +225,116 @@ func (e *connExecutor) outstanding(match func(*connJob) bool) bool {
+ 	return slices.ContainsFunc(e.jobs, match)
+ }
+ 
++func (e *connExecutor) takeLocked() bool {
++	if e.slow == maxConnPaneJobs {
++		return false
++	}
++	if e.slow > 0 {
++		select {
++		case e.c.s.extraJobs <- struct{}{}:
++		default:
++			return false
++		}
++	}
++	e.slow++
++	return true
++}
++
++func (e *connExecutor) releaseLocked() {
++	if e.slow > 1 {
++		<-e.c.s.extraJobs // whichever job is left is now the only one
++	}
++	e.slow--
++}
++
++// The size readback, not the start of a wait or the first picture, is the
++// input barrier. A subscribe never crosses it before its job finishes.
++func (e *connExecutor) resizeApplied(turn *resizeTurn) {
++	if e == nil || turn == nil {
++		return
++	}
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	for _, j := range e.jobs {
++		if j.resize == turn && !turn.superseded() {
++			j.resized = true
++			e.startLocked()
++			return
++		}
++	}
++}
++
++var errUnsubscribed = errors.New("unsubscribed during redraw")
++
++// Only one subscribe or resize of this ref can be running. Leave it in
++// jobs for ordering and backpressure, but lend its place until capture.
++func (e *connExecutor) waitForRedraw(ctx context.Context, ref string, wait func(context.Context) error) error {
++	if e == nil {
++		return wait(ctx)
++	}
++	e.mu.Lock()
++	i := slices.IndexFunc(e.jobs, func(j *connJob) bool {
++		return j.started && j.ref == ref && (j.subscribe != nil || j.resize != nil)
++	})
++	if i < 0 {
++		e.mu.Unlock()
++		return wait(ctx)
++	}
++	j := e.jobs[i]
++	if j.unsubscribed {
++		e.mu.Unlock()
++		return errUnsubscribed
++	}
++	ctx, cancel := context.WithCancelCause(ctx)
++	defer cancel(nil)
++	j.stopWait = cancel
++	e.releaseLocked()
++	e.startLocked()
++	e.mu.Unlock()
++
++	err := wait(ctx)
++	if ctx.Err() != nil {
++		return context.Cause(ctx)
++	}
++	e.mu.Lock()
++	ready := make(chan struct{})
++	j.resume = ready
++	e.startLocked()
++	e.mu.Unlock()
++	select {
++	case <-ready:
++		if ctx.Err() != nil {
++			return context.Cause(ctx)
++		}
++		return err
++	case <-ctx.Done():
++		return context.Cause(ctx)
++	}
++}
++
+ func (e *connExecutor) startLocked() {
+ 	if e.c.ctx.Err() != nil {
+ 		return
+ 	}
++	// A finished redraw takes priority over a new pane job.
++	pending := false
++	for _, j := range e.jobs {
++		if j.resume == nil || j.unsubscribed {
++			continue
++		}
++		if !e.takeLocked() {
++			pending = true
++			break
++		}
++		close(j.resume)
++		j.resume, j.stopWait = nil, nil
++	}
+ 	for i, j := range e.jobs {
+ 		if j.started || slices.ContainsFunc(e.jobs[:i], j.follows) {
+ 			continue
+ 		}
+-		if !j.input && !j.brief {
+-			if e.slow == maxConnPaneJobs {
+-				continue
+-			}
+-			if e.slow > 0 {
+-				select {
+-				case e.c.s.extraJobs <- struct{}{}:
+-				default:
+-					continue // tried again when the running one ends
+-				}
+-			}
+-			e.slow++
++		if !j.input && !j.brief && (pending || !e.takeLocked()) {
++			continue
+ 		}
+ 		j.started = true
+ 		go func() {
+@@ -232,11 +347,8 @@ func (e *connExecutor) startLocked() {
+ func (e *connExecutor) done(j *connJob) {
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+-	if !j.input && !j.brief {
+-		if e.slow > 1 {
+-			<-e.c.s.extraJobs // whichever job is left is now the only one
+-		}
+-		e.slow--
++	if !j.input && !j.brief && j.stopWait == nil {
++		e.releaseLocked()
+ 	}
+ 	e.bytes -= j.size
+ 	e.jobs = slices.DeleteFunc(e.jobs, func(other *connJob) bool { return other == j })
+diff --git a/server/internal/api/redraw_content.go b/server/internal/api/redraw_content.go
+new file mode 100644
+index 0000000..db2fb6d
+--- /dev/null
++++ b/server/internal/api/redraw_content.go
+@@ -0,0 +1,91 @@
++package api
++
++import (
++	"time"
++	"unicode"
++	"unicode/utf8"
++)
++
++const reflowQuiet = 150 * time.Millisecond
++
++const (
++	textState = iota
++	escapeState
++	intermediateState
++	csiState
++	stringState
++	stringEscapeState
++)
++
++// Track only the first printable, non-space character. Control strings and
++// UTF-8 characters can span any number of pipe reads.
++type redrawContent struct {
++	state   byte
++	raw     [utf8.UTFMax]byte
++	n       int
++	visible bool
++	quietAt time.Time
++}
++
++func (d *redrawContent) observe(data []byte) {
++	for _, b := range data {
++		if d.visible {
++			break
++		}
++		if utf8.RuneStart(b) {
++			d.n = 0
++		}
++		if b < utf8.RuneSelf || d.n == 0 && b < 0xa0 { // ASCII or raw C1
++			d.consume(rune(b))
++			continue
++		}
++		d.raw[d.n] = b
++		d.n++
++		if utf8.FullRune(d.raw[:d.n]) {
++			r, size := utf8.DecodeRune(d.raw[:d.n])
++			d.n = 0
++			if size > 1 {
++				d.consume(r)
++			}
++		}
++	}
++	if d.visible && len(data) != 0 {
++		d.quietAt = time.Now().Add(reflowQuiet)
++	}
++}
++
++func (d *redrawContent) consume(r rune) {
++	switch {
++	case r == 0x18 || r == 0x1a || r == 0x9c: // CAN, SUB or ST
++		d.state = textState
++	case d.state == stringState || d.state == stringEscapeState:
++		switch {
++		case r == '\a' || d.state == stringEscapeState && r == '\\':
++			d.state = textState
++		case r == '\x1b':
++			d.state = stringEscapeState
++		default:
++			d.state = stringState
++		}
++	case r == '\x1b':
++		d.state = escapeState
++	case r == 0x9b || d.state == escapeState && r == '[':
++		d.state = csiState
++	case r == 0x90 || r == 0x98 || r == 0x9d || r == 0x9e || r == 0x9f ||
++		d.state == escapeState && (r == 'P' || r == 'X' || r == ']' || r == '^' || r == '_'):
++		d.state = stringState // DCS, SOS, OSC, PM, APC
++	case r < 0x20 || r == 0x7f:
++	case d.state == csiState:
++		if r >= 0x40 && r <= 0x7e {
++			d.state = textState
++		}
++	case d.state == escapeState || d.state == intermediateState:
++		if r >= 0x20 && r <= 0x2f {
++			d.state = intermediateState
++		} else {
++			d.state = textState
++		}
++	default:
++		d.visible = unicode.IsPrint(r) && !unicode.IsSpace(r)
++	}
++}
+diff --git a/server/internal/api/reflow_gate.go b/server/internal/api/reflow_gate.go
+index 4f45e4a..6473a68 100644
+--- a/server/internal/api/reflow_gate.go
++++ b/server/internal/api/reflow_gate.go
+@@ -10,8 +10,7 @@ import (
+ )
+ 
+ const (
+-	// Silence is not a SIGWINCH completion acknowledgement. Programs without
+-	// a completed synchronized-output frame keep this bounded fallback.
++	// Keep a hard bound for continuous output and inconclusive redraws.
+ 	reflowHardCap     = 800 * time.Millisecond
+ 	reflowMaxCaptures = 3
+ 	// A contended recovery may display progress, but must not repeatedly
+@@ -74,6 +73,7 @@ type reflowGate struct {
+ 	syncComplete bool
+ 	syncFrame    uint64
+ 	syncChanged  chan struct{}
++	redraw       redrawContent
+ 
+ 	// Snapshot recovery is temporary: the first uncontended capture returns
+ 	// to raw deltas. Until then, coalesce changes and rate-limit full frames.
+@@ -101,6 +101,7 @@ func (g *reflowGate) begin() (uint64, bool) {
+ 	g.revision = 0
+ 	g.syncPrefix, g.syncOpen, g.syncComplete = 0, false, false
+ 	g.syncFrame = 0
++	g.redraw = redrawContent{}
+ 	g.syncChanged = make(chan struct{}, 1)
+ 	g.epoch = nextReflowEpoch(g.epoch)
+ 	return g.epoch, true
+@@ -158,6 +159,17 @@ func (g *reflowGate) route(data []byte, send func(epoch uint64), discard func())
+ 		g.revision++
+ 		g.snapshotDirty = true
+ 		g.observeSynchronizedOutput(data)
++		if g.active && !g.syncOpen && g.syncFrame == 0 {
++			wasIdle := g.redraw.quietAt.IsZero()
++			g.redraw.observe(data)
++			// Further bytes only move the timer later. Recheck on expiry.
++			if wasIdle && !g.redraw.quietAt.IsZero() {
++				select {
++				case g.syncChanged <- struct{}{}:
++				default:
++				}
++			}
++		}
+ 		g.wakeSnapshotLocked()
+ 		g.mu.Unlock()
+ 		discard()
+@@ -173,6 +185,8 @@ func (g *reflowGate) route(data []byte, send func(epoch uint64), discard func())
+ func (g *reflowGate) resetSynchronizedOutput() {
+ 	g.mu.Lock()
+ 	g.syncPrefix, g.syncOpen, g.syncComplete = 0, false, false
++	g.syncFrame = 0
++	g.redraw = redrawContent{}
+ 	g.mu.Unlock()
+ }
+ 
+@@ -209,6 +223,12 @@ func (g *reflowGate) observeSynchronizedOutput(data []byte) {
+ 	}
+ }
+ 
++func (g *reflowGate) frameOpen() bool {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	return g.syncOpen
++}
++
+ func (g *reflowGate) completedFrame() uint64 {
+ 	g.mu.Lock()
+ 	defer g.mu.Unlock()
+@@ -227,19 +247,47 @@ func (g *reflowGate) rejectCompletedFrame(frame uint64) {
+ 	}
+ }
+ 
+-// waitForReflow returns early only for a completed observed frame, not silence.
++// A synchronized-output start rules out silence for this entire resize,
++// even if its completed frame was subsequently rejected for native wraps.
++func (g *reflowGate) quietAtLocked() time.Time {
++	if g.syncOpen || g.syncFrame != 0 {
++		return time.Time{}
++	}
++	return g.redraw.quietAt
++}
++
++// Recheck after obtaining a capture place. A byte can arrive while queued.
++func (g *reflowGate) quietRevision(deadline time.Time) (uint64, bool) {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	at, now := g.quietAtLocked(), time.Now()
++	return g.revision, !at.IsZero() && !now.Before(at) && now.Before(deadline)
++}
++
++func (g *reflowGate) rejectQuiet(revision uint64) {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.revision == revision {
++		g.redraw.quietAt = time.Time{} // wait for new bytes, or the hard cap
++	}
++}
++
+ // onlyOpen is the capture guard: no wait is needed outside a synchronized frame,
+ // but an unterminated frame at the deadline must fail rather than publish half.
+ func (g *reflowGate) waitForReflow(ctx context.Context, deadline time.Time, onlyOpen bool) error {
+ 	for {
+ 		g.mu.Lock()
+ 		ready := g.syncComplete && !g.syncOpen || onlyOpen && !g.syncOpen
++		wake := deadline
++		if at := g.quietAtLocked(); !onlyOpen && !at.IsZero() && at.Before(wake) {
++			wake = at
++		}
+ 		changed := g.syncChanged
+ 		g.mu.Unlock()
+ 		if ready {
+ 			return nil
+ 		}
+-		remaining := time.Until(deadline)
++		remaining := time.Until(wake)
+ 		if remaining <= 0 {
+ 			if onlyOpen {
+ 				return errReflowUnstable
+@@ -275,24 +323,30 @@ func (g *reflowGate) captureAndPublish(ctx context.Context, capture func(context
+ 		if err != nil {
+ 			return err
+ 		}
+-		g.mu.Lock()
+-		if revision != g.revision || g.syncOpen {
+-			g.mu.Unlock()
+-			continue
+-		}
+-		err = ctx.Err()
+-		if err == nil {
+-			err = publish(snap)
+-		}
+-		if err == nil {
+-			g.finishCaptureLocked()
++		if stable, err := g.publishIfStable(ctx, revision, snap, publish); stable {
++			return err
+ 		}
+-		g.mu.Unlock()
+-		return err
+ 	}
+ 	return errReflowUnstable
+ }
+ 
++// Both early and ordinary captures commit at the same atomic delta boundary.
++func (g *reflowGate) publishIfStable(ctx context.Context, revision uint64, snap []byte, publish func([]byte) error) (bool, error) {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if revision != g.revision || g.syncOpen {
++		return false, nil
++	}
++	if err := ctx.Err(); err != nil {
++		return true, err
++	}
++	if err := publish(snap); err != nil {
++		return true, err
++	}
++	g.finishCaptureLocked()
++	return true, nil
++}
++
+ func (g *reflowGate) setSnapshotGeometry(cols, rows int) {
+ 	g.mu.Lock()
+ 	if g.snapshotCols != cols || g.snapshotRows != rows {
+diff --git a/server/internal/api/ws_handler.go b/server/internal/api/ws_handler.go
+index 48342b4..9219e06 100644
+--- a/server/internal/api/ws_handler.go
++++ b/server/internal/api/ws_handler.go
+@@ -277,6 +277,9 @@ func (c *wsConn) subscribe(s protocol.Subscribe, turn *subscribeTurn) {
+ 		}
+ 		close(sub.initialFailed)
+ 		<-sub.relayDone
++		if errors.Is(err, errUnsubscribed) {
++			return
++		}
+ 		if errors.Is(err, errMirrorGeometry) {
+ 			c.s.log.Warn("ws: subscription grid changed", "ref", s.Ref, "err", err)
+ 			fail(protocol.ErrCodeInternal, err.Error())
+@@ -728,6 +731,9 @@ func (c *wsConn) handleResize(r protocol.Resize, turn *resizeTurn) {
+ 			return
+ 		}
+ 	}
++	if !same && !yields && afterW == int(r.Cols) && afterH == int(r.Rows) {
++		c.exec.resizeApplied(turn)
++	}
+ 	c.markStaleBefore(r.Ref, epoch)
+ 	c.connMetrics.recordReflowEpoch()
+ 	c.s.sendQueue.recordResizeSnapshot()
+@@ -738,6 +744,10 @@ func (c *wsConn) handleResize(r protocol.Resize, turn *resizeTurn) {
+ 		if ctx.Err() != nil {
+ 			return
+ 		}
++		if errors.Is(err, errUnsubscribed) {
++			sub.gate.owe() // keep draining until the queued unsubscribe tears down
++			return
++		}
+ 		if drawCtx.Err() != nil || turn.superseded() {
+ 			if drawCtx.Err() == nil {
+ 				sub.drawn = nil // waited to the end: the program draws for this size
+@@ -763,9 +773,8 @@ var errReflowBackpressure = errors.New("reflow snapshot queue unavailable")
+ var errMirrorGeometry = errors.New("mirror geometry mismatch")
+ 
+ // A same-geometry subscribe has no SIGWINCH to wait for. On a real resize,
+-// a complete observed synchronized-output frame permits an early fresh capture;
+-// unknown programs keep the bounded fallback. Publication still uses the same
+-// revision check and atomic admission as the slow path.
++// unmarked output may settle before the deadline. A synchronized program
++// still needs its complete frame.
+ func (c *wsConn) publishReflowSnapshot(ctx context.Context, br *bridge.Pane, gate *reflowGate, target protocol.Resize, epoch uint64, waitForResize bool) (result error) {
+ 	started := time.Now()
+ 	deadline := started.Add(reflowHardCap)
+@@ -825,18 +834,53 @@ func (c *wsConn) publishReflowSnapshot(ctx context.Context, br *bridge.Pane, gat
+ 		}
+ 		return err
+ 	}
++	wait := func(ctx context.Context, onlyOpen bool) error {
++		if onlyOpen && !gate.frameOpen() {
++			return nil
++		}
++		if !time.Now().Before(deadline) {
++			return gate.waitForReflow(ctx, deadline, onlyOpen)
++		}
++		return c.exec.waitForRedraw(ctx, target.Ref, func(ctx context.Context) error {
++			return gate.waitForReflow(ctx, deadline, onlyOpen)
++		})
++	}
++	// A speculative quiet capture never spends a normal capture attempt.
++	// On contention, wait for the new revision to settle from its last byte.
++	for waitForResize && c.snapshotFn == nil && time.Now().Before(deadline) && gate.completedFrame() == 0 {
++		if err := wait(ctx, false); err != nil {
++			failureStage = "wait"
++			return err
++		}
++		revision, quiet := gate.quietRevision(deadline)
++		if !quiet {
++			continue
++		}
++		frame, err := captureFrame(ctx)
++		if err != nil {
++			return err
++		}
++		if frame.WrappedRows || frame.CursorOutside {
++			wrappedRejected++
++			gate.rejectQuiet(revision)
++			continue
++		}
++		if stable, err := gate.publishIfStable(ctx, revision, snapshotFromCapture(frame), publish); stable {
++			return err
++		}
++	}
+ 	err := gate.captureAndPublish(ctx, func(ctx context.Context) ([]byte, error) {
+ 		if c.snapshotFn != nil {
+ 			return captureFresh(ctx)
+ 		}
+ 		for {
+-			if waitForResize {
+-				if err := gate.waitForReflow(ctx, deadline, false); err != nil {
++			if waitForResize && gate.completedFrame() == 0 && time.Now().Before(deadline) {
++				if err := wait(ctx, false); err != nil {
+ 					failureStage = "wait"
+ 					return nil, err
+ 				}
+ 			}
+-			if err := gate.waitForReflow(ctx, deadline, true); err != nil {
++			if err := wait(ctx, true); err != nil {
+ 				failureStage = "open_synchronized_frame"
+ 				return nil, err
+ 			}
