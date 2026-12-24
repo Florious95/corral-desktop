@@ -1482,6 +1482,20 @@ export class TerminalView {
     renderService._handleIntersectionChange = (entry) => {
       if (!this._renderSleeping) handle.call(renderService, entry);
     };
+    // xterm redraws every row on a selection refresh (each scroll asks for one) without checking
+    // its pause. While asleep, keep only the state; the first frame after resuming draws it.
+    const select = renderService.handleSelectionChanged;
+    const state = renderService._selectionState;
+    if (typeof select !== 'function' || !state) return;
+    renderService.handleSelectionChanged = (start, end, columnSelectMode) => {
+      if (!this._renderSleeping) {
+        select.call(renderService, start, end, columnSelectMode);
+        return;
+      }
+      if (start || state.start) renderService._needsSelectionRefresh = true;
+      Object.assign(state, { start, end, columnSelectMode });
+      renderService._needsFullRefresh = true;
+    };
   }
 
   /**
@@ -1533,6 +1547,14 @@ export class TerminalView {
         renderService._needsFullRefresh = false;
         const endRow = Math.max(0, (this.term.rows || 1) - 1);
         this.term.refresh?.(0, endRow);
+        // Hidden rows are stale. xterm draws on the next frame, which can be one frame after the
+        // pane shows: draw now instead.
+        const debouncer = renderService._renderDebouncer;
+        if (debouncer?._animationFrame && typeof debouncer._innerRefresh === 'function') {
+          const win = debouncer._coreBrowserService?.window || globalThis.window || globalThis;
+          win.cancelAnimationFrame?.(debouncer._animationFrame);
+          debouncer._innerRefresh();
+        }
       }
     }
     this._syncCursorAnchor();
