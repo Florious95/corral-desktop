@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LAUNCHERS } from '../src/core/providers.js';
 import { DeviceManager } from '../src/core/devices.js';
@@ -24,7 +24,7 @@ async function allSource() {
   if (!source) {
     const files = await sourceFiles(join(root, 'src'));
     source = (await Promise.all(files.map(async (path) => (
-      `\n/* ${relative(root, path)} */\n${await import('node:fs/promises').then(({ readFile }) => readFile(path, 'utf8'))}`
+      `\n/* ${relative(root, path).replaceAll(sep, '/')} */\n${await import('node:fs/promises').then(({ readFile }) => readFile(path, 'utf8'))}`
     )))).join('\n');
   }
   return source;
