@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isCmdV, isCtrlV, readCtrlV, readClipboardImage, readClipboardFiles,
-  formatClipboardFiles, textFromPasteEvent,
+  formatClipboardFiles, textFromPasteEvent, choosePaste,
 } from '../src/term/clipboard.js';
 import { override } from './stage1-v2-component-fixture.js';
 import { R, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
@@ -86,6 +86,26 @@ test('Finder file paths use POSIX quoting only when needed', () => {
   assert.equal(formatClipboardFiles(["/Users/me/o'k.txt", '/Users/me/$draft`1`']), "'/Users/me/o'\"'\"'k.txt' '/Users/me/$draft`1`'");
   assert.throws(() => formatClipboardFiles(['/Users/me/bad\nname']), /无法安全粘贴/);
   assert.throws(() => formatClipboardFiles(['relative.txt']), /无法安全粘贴/);
+});
+
+test('one paste delivers one kind of content: files, then text, then an image', async (t) => {
+  const imageFile = { name: 'shot.png', type: 'image/png' };
+  const paths = (text) => ({ kind: 'text', text }), image = { kind: 'image', imageFile };
+  for (const [what, content, expected] of [
+    ['files before text and image, in order, quoted when needed', { files: ['C:\\a b.txt', 'D:\\c.txt'], text: 'words', imageFile }, paths("'/mnt/c/a b.txt' /mnt/d/c.txt")],
+    ['an image file in a local session', { files: ['C:\\shot.png'], imageFile, remote: false }, paths('/mnt/c/shot.png')],
+    ['a single image file in a remote session', { files: ['C:\\shot.png'], imageFile, remote: true }, image],
+    ['two image files in a remote session', { files: ['C:\\shot.png', 'C:\\b.png'], imageFile, remote: true }, paths('/mnt/c/shot.png /mnt/c/b.png')],
+    ['a single file that is no image in a remote session', { files: ['C:\\a.txt'], imageFile: null, remote: true }, paths('/mnt/c/a.txt')],
+    ['text before an image, blank text included', { files: [], text: ' \n', imageFile }, paths(' \n')],
+    ['a screenshot', { files: null, text: '', imageFile, remote: false }, image],
+    ['nothing', { files: [], text: '', imageFile: null }, { kind: 'empty' }],
+  ]) await t.test(what, () => assert.deepEqual(choosePaste(content), expected));
+  for (const path of ['\\\\nas\\share\\a.txt', 'relative.txt', 'C:\\a\nb.txt', 'C:\\a\0.txt', null]) {
+    await t.test(`a batch with ${JSON.stringify(path)} is refused whole`, () => {
+      for (const remote of [false, true]) assert.throws(() => choosePaste({ files: ['C:\\fine.txt', path], text: 'words', imageFile, remote }));
+    });
+  }
 });
 
 /* Forced paste in the production App: files before text (shared:input/files, win:diff/host/clipboard). */
