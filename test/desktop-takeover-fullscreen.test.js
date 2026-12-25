@@ -13,7 +13,8 @@ test('TerminalPane eliminates 500ms blind wait and defaults immediately to takeo
   assert.doesNotMatch(terminalPaneJsx, /let takeoverTimer = null;/);
 
   // 2. 初始状态在移动端未活跃时直接进入 TAKEOVER 模式并纯数学投影几何
-  assert.match(terminalPaneJsx, /currentMode = isMobileActive \? PRESENCE_MODE\.AVOIDANCE : PRESENCE_MODE\.TAKEOVER/);
+  assert.match(terminalPaneJsx, /const initialPresenceMode = \(client\) => \(\s*client\?\.getPresence\?\.\(\)\?\.hasMobile === true \? PRESENCE_MODE\.AVOIDANCE : PRESENCE_MODE\.TAKEOVER\s*\)/);
+  assert.match(terminalPaneJsx, /let currentMode = initialPresenceMode\(clientRef\.current\)/);
   assert.match(terminalPaneJsx, /setPresenceMode\(currentMode\)/);
   assert.match(terminalPaneJsx, /computeGridDimensions/);
   assert.match(terminalPaneJsx, /initialCols/);

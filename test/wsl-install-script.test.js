@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const native = fileURLToPath(new URL('../src-tauri/', import.meta.url));
 const bundled = (name) => join(native, 'resources', name);
-const MARK = '0.1.18+wsl-cef138af-v2';
+const MARK = '0.1.19+wsl-cef138af-v2';
 
 /** The text of the Rust format string, with its constants filled in as the compiler would. */
 function installScript() {

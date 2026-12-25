@@ -132,14 +132,24 @@ jobs:
           RELEASE_NOTES: |
             ## What's new
 
-            - #383: The sidebar, terminal panes and menus now appear as floating cards in both light and dark themes.
-            - #384: Choose a two-column sidebar to see spaces and sessions side by side.
-            - #385: Reverse both sidebar lists to read them from the bottom up. The setting survives restarts.
-            - #386: Drag through session rows with the left mouse button to select up to five, then right-click to open them side by side in a new tab on the right.
+            This release brings the Windows app in line with Corral for Mac, in four stages, and makes it faster.
 
-            ## Verification scope
+            - **Sidebar and sessions:** pin directories, see branch folders at a glance, peek at a collapsed sidebar, and keep the visible session highlighted. Panes stay in place through dropped connections and restarts, and wrapped lines survive narrow windows.
+            - **Look and text:** cards, menus, buttons and settings follow the Mac design. Terminal rows, Chinese text and box-drawing characters line up. History opens in the sidebar column instead of covering the terminal.
+            - **Devices and input:** paired hosts can switch between network routes. Find nearby hosts, import or save a pairing image, and paste files from Windows. One sidebar row groups the same directory across devices.
+            - **Pi conversations:** use Pi in a structured conversation view with session actions and a usage panel. The bundled WSL2 session service is updated to match.
 
-            The Windows 5090 WebView2 UI run on ef73a18 passed 106/106 checks with a mock host. In a one-space fixture, a diagonal drag selected rows before leaving the sidebar. With four spaces, the same script dragged out on the original row and passed. That UI run did not cover real WSL, installation or upgrades, or the six manual bottom-up scenarios.
+            ## Performance
+
+            Measured on a Windows 11 PC in five paired runs. The comparison is with a build that has the same features but none of the performance work, not with 0.1.18.
+
+            - Opening a session: 870 to 219 ms.
+            - Resizing: 1003 to 352 ms.
+            - First typed character after a warm start: 3865 to 108 ms.
+            - App CPU while in the background, over 60 seconds: 8.75 to 1.53 s.
+            - `wsl.exe` launches per run: 11 to 6.
+
+            Not proven faster: switching tabs stayed at about 33 ms, and total app I/O fell by 2.0%, which is within measurement noise. Programs that redraw continuously or do not respond still wait up to 800 ms for their first picture.
         run: |
           $result = node scripts/windows-release.mjs stage
           if ($LASTEXITCODE -ne 0) { throw 'Draft staging failed' }
