@@ -256,6 +256,14 @@ export const nativeCapabilities = {
         return getCurrentWindow().startDragging();
       }
     },
+
+    /**
+     * Files dropped on the window by the system file manager.
+     * The listener gets { paths, x, y } in CSS pixels. Returns the unsubscribe function.
+     */
+    onFileDrop(listener) {
+      return () => {};
+    },
   },
 
   clipboard: {

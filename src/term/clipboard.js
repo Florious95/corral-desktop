@@ -153,6 +153,17 @@ export function formatClipboardFiles(paths) {
   }).join(' ');
 }
 
+/**
+ * Choose the one kind of content a paste delivers: files, then text, then an image.
+ * Throws when a file path cannot be pasted safely; the whole batch is refused.
+ *
+ * @param {{ files?: string[]|null, text?: string, imageFile?: File|Blob|null, remote?: boolean }} content
+ * @returns {{ kind: 'text', text: string }|{ kind: 'image', imageFile: File|Blob }|{ kind: 'empty' }}
+ */
+export function choosePaste({ files, text, imageFile, remote } = {}) {
+  return { kind: 'empty' };
+}
+
 /** Ctrl+V is image-only: text is deliberately reported as a loud no-op. */
 export async function readCtrlV({ nativeInvoke } = {}) {
   try {
