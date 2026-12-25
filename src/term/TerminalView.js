@@ -27,6 +27,13 @@ import { geomTrace, isGeomTraceEnabled } from './geomTrace.js';
 
 /** 滚轮触顶到再次触发拉历史之间的最小间隔（ms），避免一次手势打出几十个请求。 */
 const WHEEL_THROTTLE_MS = 400;
+/** A left press that moves no further than this (CSS px) is a click, not a drag. */
+const DRAG_SLOP_PX = 4;
+/** Ask for the clipboard this long into a press: 5 s after it the page may no longer write there. */
+const CLIPBOARD_ASK_MS = 3000;
+/** Mouse report actions of xterm's CoreMouseAction. */
+const MOUSE_UP = 0;
+const MOUSE_DOWN = 1;
 /** 本地 grid 与上报共用：列宽抖动未落定前 ⛔ 不 term.resize 旧快照。 */
 export const GRID_DEBOUNCE_MS = 120;
 /** Delta backlog budget; overflow requests a fresh snapshot instead of dropping silently. */
@@ -54,6 +61,24 @@ function wrappedCells(lines, cols, tailWidth = 0) {
     }
   });
   return cells;
+}
+
+/**
+ * Ask to write the clipboard now, for text known later: the returned function supplies it, and until
+ * then nothing is written. Asked without a recent user gesture, the browser would prompt the user.
+ */
+function askClipboard() {
+  let give;
+  const content = new Promise((resolve) => { give = resolve; });
+  const written = (async () => {
+    if (!navigator.userActivation?.isActive) throw new Error('no user gesture');
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': content })]);
+  })();
+  written.catch(() => {}); // reported once there is text to copy
+  return (text) => {
+    give(new Blob([text], { type: 'text/plain' }));
+    return written;
+  };
 }
 
 /** A cell as text: characters (combined ones included), width, colours, extended underline / hyperlink. */
@@ -493,6 +518,9 @@ export class TerminalView {
 
         // 2. Windows Ctrl+Shift+V: 强制纯文本粘贴
         if (isWindows && isCtrlShiftV(event)) {
+          // The browser would add its own paste event to the same key press.
+          event.preventDefault?.();
+          event.stopPropagation?.();
           this.onForceTextPaste();
           return false;
         }
@@ -516,6 +544,7 @@ export class TerminalView {
   /** 挂载进容器并做一次 fit。 */
   open() {
     this.term.open(this.container);
+    this._installSelectionGesture();
     this._useFixedRows();
     this._keepAsleep();
     if (this._renderSleeping) {
@@ -1573,8 +1602,124 @@ export class TerminalView {
     else this.resumeRendering();
   }
 
+  /**
+   * A left drag selects text here and copies it on release, also while the program tracks the
+   * mouse. The program then gets a plain click once it is released, and a whole drag only when
+   * Alt is held at the press.
+   */
+  _installSelectionGesture() {
+    const core = this.term._core;
+    const selection = core?._selectionService;
+    const mouse = core?.coreMouseService;
+    if (!selection?.handleMouseDown || !mouse?.triggerMouseEvent) return;
+    const forProgram = (ev) => ev.altKey && !ev.shiftKey;
+
+    const shouldForceSelection = selection.shouldForceSelection.bind(selection);
+    selection.shouldForceSelection = (ev) => (ev.button === 0 ? !forProgram(ev) : shouldForceSelection(ev));
+
+    // Alt only says who gets a left drag; the program sees the drag without it.
+    const triggerMouseEvent = mouse.triggerMouseEvent.bind(mouse);
+    mouse.triggerMouseEvent = (e) => triggerMouseEvent(e.button === 0 ? { ...e, alt: false } : e);
+
+    const handleMouseDown = selection.handleMouseDown.bind(selection);
+    selection.handleMouseDown = (down) => {
+      if (down.button !== 0) { handleMouseDown(down); return; }
+      this._endPress?.();
+      const tracked = (this.term.modes?.mouseTrackingMode ?? 'none') !== 'none';
+      if (tracked && forProgram(down)) { this.term.clearSelection(); return; }
+
+      // Selection is off while the program tracks the mouse. Forcing it there would also stop the
+      // event, and the pane would not become the current one.
+      if (tracked) selection._enabled = true;
+      handleMouseDown(down);
+      if (tracked) selection._enabled = false;
+      const model = selection._model;
+      // Double and triple clicks belong to a tracking program; a first Shift press has nothing to extend.
+      if (tracked || !model.selectionStart) selection._handleSingleClick(down);
+      this._followPress(down, tracked);
+    };
+  }
+
+  /** Follow one left press until its release: keep its start on the pressed text, then copy or click. */
+  _followPress(down, tracked) {
+    const core = this.term._core;
+    const selection = core._selectionService;
+    const model = selection._model;
+    const doc = this.term.element.ownerDocument;
+    const cell = core._mouseService.getMouseReportCoords(down, core.screenElement);
+    let start = model.selectionStart && [...model.selectionStart];
+    let startLength = model.selectionStartLength;
+    let buffer = core.buffer;
+    let dragged = false;
+    let pointer = down;
+    let writeClipboard = null;
+    const asking = setTimeout(() => { writeClipboard = askClipboard(); }, CLIPBOARD_ASK_MS);
+
+    // Output may move or clear xterm's selection at any time: set it again from the press.
+    const extend = () => {
+      if (!dragged || !start) return;
+      model.selectionStart = [...start];
+      model.selectionStartLength = startLength;
+      selection._handleMouseMove({ clientX: pointer.clientX, clientY: pointer.clientY, stopImmediatePropagation() {} });
+      selection.refresh(); // the start may have moved under an unchanged end
+    };
+    const track = (ev) => {
+      pointer = ev;
+      dragged ||= Math.hypot(ev.clientX - down.clientX, ev.clientY - down.clientY) > DRAG_SLOP_PX;
+      extend();
+    };
+    const onMove = (ev) => {
+      // The system took the mouse and the release never came: this press is over.
+      if (ev.buttons === 0) { this._endPress(); selection._removeMouseDownListeners(); return; }
+      ev.stopPropagation();
+      track(ev);
+    };
+    const onUp = (ev) => {
+      if (ev.button !== 0) return;
+      this._endPress();
+      track(ev);
+      if (!dragged && tracked && !down.shiftKey && cell) {
+        for (const action of [MOUSE_DOWN, MOUSE_UP]) {
+          core.coreMouseService.triggerMouseEvent({ ...cell, button: 0, action, ctrl: down.ctrlKey, alt: false, shift: false });
+        }
+      }
+      const text = this.term.getSelection();
+      if (text.trim()) this._copyOnRelease(text, writeClipboard);
+    };
+    // The live terminal keeps no scrollback, so a scroll moves the text of its region up one row.
+    const scrolled = core._bufferService.onScroll(() => {
+      if (core.buffer !== buffer) { buffer = core.buffer; return; } // another screen, not a scroll
+      if (!start || start[1] < buffer.scrollTop || start[1] > buffer.scrollBottom) return;
+      if (start[1] > buffer.scrollTop) { start[1] -= 1; return; }
+      // The pressed line is gone: start from the earliest one left.
+      if (!down.altKey) start[0] = 0;
+      startLength = 0;
+    });
+    const parsed = this.term.onWriteParsed(extend);
+
+    doc.addEventListener('mousemove', onMove, true);
+    doc.addEventListener('mouseup', onUp, true);
+    this._endPress = () => {
+      this._endPress = null;
+      clearTimeout(asking);
+      doc.removeEventListener('mousemove', onMove, true);
+      doc.removeEventListener('mouseup', onUp, true);
+      scrolled.dispose();
+      parsed.dispose();
+    };
+  }
+
+  _copyOnRelease(text, writeClipboard) {
+    try {
+      if (this.term.element.ownerDocument.execCommand('copy')) return;
+    } catch { /* same as a refusal */ }
+    // The browser refuses the command after a long drag; the write asked for during it still works.
+    (writeClipboard || askClipboard())(text).catch(() => { if (!this._disposed) this.onCopyError(); });
+  }
+
   dispose() {
     this._disposed = true;
+    this._endPress?.();
     if (typeof window !== 'undefined' && window.__CORRAL_TEST_HOOKS__?.activeViews) {
       window.__CORRAL_TEST_HOOKS__.activeViews.delete(this);
       this._notifyRenderDiagnostics();
