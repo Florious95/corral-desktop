@@ -30,7 +30,7 @@ async function print(view, from, to) {
     view.writeDelta(bytes(`line ${i}\r\n`));
     if (i % 10 === 0) await page.sleep(2);
   }
-  await page.sleep(30);
+  await page.sleep(100); // a frame takes several timers, and Windows rounds each one up to 16 ms
 }
 
 test('a terminal that starts hidden takes 200 pieces of output without drawing, and its first reveal shows the last of it', async (t) => {
