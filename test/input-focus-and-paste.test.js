@@ -131,10 +131,14 @@ test('TerminalView attachCustomKeyEventHandler accurately routes keys by platfor
     const winCtrlV = { type: 'keydown', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'v' };
     assert.equal(handler(winCtrlV), false, 'Windows Ctrl+V must return false to let native paste happen');
 
-    // 2. Windows Ctrl+Shift+V triggers onForceTextPaste and returns false
-    const winCtrlShiftV = { type: 'keydown', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, key: 'v' };
+    // 2. Windows Ctrl+Shift+V triggers onForceTextPaste, returns false and stops the system's own paste
+    const winCtrlShiftV = {
+      type: 'keydown', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, key: 'v',
+      preventDefault() { this.prevented = true; }, stopPropagation() {},
+    };
     assert.equal(handler(winCtrlShiftV), false, 'Windows Ctrl+Shift+V must return false');
     assert.equal(forceTextCalled, true, 'onForceTextPaste must be called on Windows Ctrl+Shift+V');
+    assert.equal(winCtrlShiftV.prevented, true, 'one key press must not paste twice');
 
     // Copy stays inside the trusted key event and xterm's existing copy handler.
     const copied = [];
