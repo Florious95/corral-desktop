@@ -1,7 +1,7 @@
 # Corral Windows WSL runtime
 
 The Windows bundle installs a static Linux/amd64 daemon and probe. Desktop
-0.1.19 uses the revision marker `0.1.19+wsl-cef138af-v2`. The Web codec at
+0.1.20 uses the revision marker `0.1.20+wsl-cef138af-v2`. The Web codec at
 `deps/corral-core` and the Darwin capability retain their own independent pins.
 
 | Source | Base commit in [corral-core](https://github.com/Florious95/corral-core) | Patch | Staged tree after patch |

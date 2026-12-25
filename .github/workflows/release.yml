@@ -132,24 +132,18 @@ jobs:
           RELEASE_NOTES: |
             ## What's new
 
-            This release brings the Windows app in line with Corral for Mac, in four stages, and makes it faster.
+            This release makes copy and paste in the terminal work the way you expect.
 
-            - **Sidebar and sessions:** pin directories, see branch folders at a glance, peek at a collapsed sidebar, and keep the visible session highlighted. Panes stay in place through dropped connections and restarts, and wrapped lines survive narrow windows.
-            - **Look and text:** cards, menus, buttons and settings follow the Mac design. Terminal rows, Chinese text and box-drawing characters line up. History opens in the sidebar column instead of covering the terminal.
-            - **Devices and input:** paired hosts can switch between network routes. Find nearby hosts, import or save a pairing image, and paste files from Windows. One sidebar row groups the same directory across devices.
-            - **Pi conversations:** use Pi in a structured conversation view with session actions and a usage panel. The bundled WSL2 session service is updated to match.
+            - **Select to copy:** drag over terminal text and it is copied when you let go, however long you hold the button. This now also works in programs that use the mouse, such as full-screen tools and nested tmux. Clicks and the wheel still go to the program.
+            - **Alt+drag:** hold Alt while you drag to give the drag to the program instead.
+            - **Paste files as paths:** copy files or folders in File Explorer and press Ctrl+V. Their full paths are typed into the terminal, in the form WSL uses. Nothing is run until you press Enter.
+            - **Drop files:** drop files from File Explorer on a terminal to type their paths there. That terminal gets the keyboard, so you can keep typing.
 
-            ## Performance
+            ## Good to know
 
-            Measured on a Windows 11 PC in five paired runs. The comparison is with a build that has the same features but none of the performance work, not with 0.1.18.
-
-            - Opening a session: 870 to 219 ms.
-            - Resizing: 1003 to 352 ms.
-            - First typed character after a warm start: 3865 to 108 ms.
-            - App CPU while in the background, over 60 seconds: 8.75 to 1.53 s.
-            - `wsl.exe` launches per run: 11 to 6.
-
-            Not proven faster: switching tabs stayed at about 33 ms, and total app I/O fell by 2.0%, which is within measurement noise. Programs that redraw continuously or do not respond still wait up to 800 ms for their first picture.
+            - In a session on another computer, a single copied picture is still uploaded. Other files are typed as paths on this PC, which the other computer cannot open.
+            - In the message box of a Pi conversation, Ctrl+V of copied files still does nothing.
+            - The bundled WSL2 session service works as in 0.1.19.
         run: |
           $result = node scripts/windows-release.mjs stage
           if ($LASTEXITCODE -ne 0) { throw 'Draft staging failed' }

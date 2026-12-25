@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const native = fileURLToPath(new URL('../src-tauri/', import.meta.url));
 const bundled = (name) => join(native, 'resources', name);
-const MARK = '0.1.19+wsl-cef138af-v2';
+const MARK = '0.1.20+wsl-cef138af-v2';
 // Git's shell on Windows never reports a Linux program as executable, so the script cannot finish there.
 const unixShellOnly = { skip: process.platform === 'win32' && 'WSL shell and POSIX modes require a Unix host' };
 
