@@ -29,6 +29,8 @@ import { geomTrace, isGeomTraceEnabled } from './geomTrace.js';
 const WHEEL_THROTTLE_MS = 400;
 /** A left press that moves no further than this (CSS px) is a click, not a drag. */
 const DRAG_SLOP_PX = 4;
+/** Ask for the clipboard this long into a press: 5 s after it the page may no longer write there. */
+const CLIPBOARD_ASK_MS = 3000;
 /** Mouse report actions of xterm's CoreMouseAction. */
 const MOUSE_UP = 0;
 const MOUSE_DOWN = 1;
@@ -59,6 +61,24 @@ function wrappedCells(lines, cols, tailWidth = 0) {
     }
   });
   return cells;
+}
+
+/**
+ * Ask to write the clipboard now, for text known later: the returned function supplies it, and until
+ * then nothing is written. Asked without a recent user gesture, the browser would prompt the user.
+ */
+function askClipboard() {
+  let give;
+  const content = new Promise((resolve) => { give = resolve; });
+  const written = (async () => {
+    if (!navigator.userActivation?.isActive) throw new Error('no user gesture');
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': content })]);
+  })();
+  written.catch(() => {}); // reported once there is text to copy
+  return (text) => {
+    give(new Blob([text], { type: 'text/plain' }));
+    return written;
+  };
 }
 
 /** A cell as text: characters (combined ones included), width, colours, extended underline / hyperlink. */
@@ -1632,6 +1652,8 @@ export class TerminalView {
     let buffer = core.buffer;
     let dragged = false;
     let pointer = down;
+    let writeClipboard = null;
+    const asking = setTimeout(() => { writeClipboard = askClipboard(); }, CLIPBOARD_ASK_MS);
 
     // Output may move or clear xterm's selection at any time: set it again from the press.
     const extend = () => {
@@ -1662,7 +1684,7 @@ export class TerminalView {
         }
       }
       const text = this.term.getSelection();
-      if (text.trim()) this._copyOnRelease(text);
+      if (text.trim()) this._copyOnRelease(text, writeClipboard);
     };
     // The live terminal keeps no scrollback, so a scroll moves the text of its region up one row.
     const scrolled = core._bufferService.onScroll(() => {
@@ -1679,6 +1701,7 @@ export class TerminalView {
     doc.addEventListener('mouseup', onUp, true);
     this._endPress = () => {
       this._endPress = null;
+      clearTimeout(asking);
       doc.removeEventListener('mousemove', onMove, true);
       doc.removeEventListener('mouseup', onUp, true);
       scrolled.dispose();
@@ -1686,14 +1709,12 @@ export class TerminalView {
     };
   }
 
-  _copyOnRelease(text) {
+  _copyOnRelease(text, writeClipboard) {
     try {
       if (this.term.element.ownerDocument.execCommand('copy')) return;
     } catch { /* same as a refusal */ }
-    // The browser refuses the command once a drag has lasted some seconds; this write still works.
-    Promise.resolve()
-      .then(() => navigator.clipboard.writeText(text))
-      .catch(() => { if (!this._disposed) this.onCopyError(); });
+    // The browser refuses the command after a long drag; the write asked for during it still works.
+    (writeClipboard || askClipboard())(text).catch(() => { if (!this._disposed) this.onCopyError(); });
   }
 
   dispose() {
