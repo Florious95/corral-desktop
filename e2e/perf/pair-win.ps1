@@ -43,7 +43,27 @@ public static class PerfDisk {
   }
 }
 '@
-function Disk($ids) { try { $s=[PerfDisk]::Of([int[]]$ids); @{ read=$s[0]; write=$s[1]; missing=$ids.Count-$s[2] } } catch { $null } }
+# The app and this probe run without administrator rights. CORRAL_PERF_DISK names a folder in which the same
+# script, started with "disk <folder>" by an administrator, answers only this: the bytes of these processes.
+function Disk($ids) {
+  try { $s=[PerfDisk]::Of([int[]]$ids) } catch {
+    if(-not $env:CORRAL_PERF_DISK){ return $null }
+    $name=Join-Path $env:CORRAL_PERF_DISK ([guid]::NewGuid().ToString('n')); [IO.File]::WriteAllText("$name.tmp",($ids -join ',')); [IO.File]::Move("$name.tmp","$name.ask")
+    $end=(Get-Date).AddSeconds(5); while(-not (Test-Path "$name.answer")){ if((Get-Date) -gt $end){ Remove-Item "$name.ask" -EA SilentlyContinue; return $null }; Start-Sleep -m 20 }
+    $s=[long[]]([IO.File]::ReadAllText("$name.answer") -split ','); Remove-Item "$name.answer" -EA SilentlyContinue
+  }
+  @{ read=$s[0]; write=$s[1]; missing=$ids.Count-$s[2] }
+}
+if($args[0] -eq 'disk'){
+  while(Test-Path $args[1]){
+    foreach($f in [IO.Directory]::GetFiles($args[1],'*.ask')){
+      $s=[PerfDisk]::Of([int[]]([IO.File]::ReadAllText($f) -split ',')); Remove-Item $f
+      $to=$f -replace 'ask$','tmp2'; [IO.File]::WriteAllText($to,($s -join ',')); [IO.File]::Move($to,($f -replace 'ask$','answer'))
+    }
+    Start-Sleep -m 50
+  }
+  exit
+}
 [void][PerfWin]::SetProcessDpiAwarenessContext([IntPtr](-4))
 [void][PerfWin]::SetThreadExecutionState([uint32]2147483649)
 function Now { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
