@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 const native = fileURLToPath(new URL('../src-tauri/', import.meta.url));
 const bundled = (name) => join(native, 'resources', name);
 const MARK = '0.1.19+wsl-cef138af-v2';
+// Git's shell on Windows never reports a Linux program as executable, so the script cannot finish there.
+const unixShellOnly = { skip: process.platform === 'win32' && 'WSL shell and POSIX modes require a Unix host' };
 
 /** The text of the Rust format string, with its constants filled in as the compiler would. */
 function installScript() {
@@ -86,7 +88,7 @@ test('this machine can run the script', () => {
 });
 
 for (const old of ['0.1.18+wsl-eb28663d-v2', '0.1.18+wsl-cef138af-v1']) {
-  test(`${old} is replaced by ${MARK}; a second run changes nothing`, async (t) => {
+  test(`${old} is replaced by ${MARK}; a second run changes nothing`, unixShellOnly, async (t) => {
     const home = await oldInstallation(t, old);
     // An up-to-date probe, as the first wave left it: only the mark tells the versions apart.
     home.put(join(home.root, 'home', FILES['nodeprobe-linux-amd64'][0]), readFileSync(bundled('nodeprobe-linux-amd64')), 0o755);
@@ -103,7 +105,7 @@ for (const old of ['0.1.18+wsl-eb28663d-v2', '0.1.18+wsl-cef138af-v1']) {
 }
 
 for (const [what, broken] of [['service', 'agentmirrord-linux-amd64'], ['probe', 'nodeprobe-linux-amd64']]) {
-  test(`a damaged ${what} is refused while the old service still runs`, async (t) => {
+  test(`a damaged ${what} is refused while the old service still runs`, unixShellOnly, async (t) => {
     const home = await oldInstallation(t, '0.1.18+wsl-cef138af-v1');
     const bytes = readFileSync(bundled(broken));
     bytes[bytes.length >> 1] ^= 1;
@@ -119,7 +121,7 @@ for (const [what, broken] of [['service', 'agentmirrord-linux-amd64'], ['probe',
   });
 }
 
-test('an installation cut short leaves no new mark, and the next one completes it', async (t) => {
+test('an installation cut short leaves no new mark, and the next one completes it', unixShellOnly, async (t) => {
   for (const command of ['install', 'tr', 'base64']) {
     await t.test(`${command} fails`, async (sub) => {
       const home = await oldInstallation(sub, '0.1.18+wsl-cef138af-v1');
