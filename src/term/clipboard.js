@@ -36,15 +36,18 @@ export function textFromPasteEvent(event) {
  * so browser clipboardData is not detached or cleared.
  *
  * @param {ClipboardEvent} event
- * @returns {{ text: string, imageFile: File|Blob|null }}
+ * @returns {{ text: string, imageFile: File|Blob|null, hasFiles: boolean }}
  */
 export function extractPasteEventSnapshot(event) {
   if (!event || !event.clipboardData) {
-    return { text: '', imageFile: null };
+    return { text: '', imageFile: null, hasFiles: false };
   }
   const text = event.clipboardData.getData?.('text/plain') || '';
+  // A page sees that files were copied, but not their paths: those come from the native reader.
+  const hasFiles = event.clipboardData.files?.length > 0
+    || Array.from(event.clipboardData.items || []).some((item) => item?.kind === 'file');
   if (text.length > 0) {
-    return { text, imageFile: null };
+    return { text, imageFile: null, hasFiles };
   }
 
   let imageFile = null;
@@ -73,7 +76,7 @@ export function extractPasteEventSnapshot(event) {
       }
     }
   }
-  return { text: '', imageFile };
+  return { text: '', imageFile, hasFiles };
 }
 
 /**
@@ -161,6 +164,13 @@ export function formatClipboardFiles(paths) {
  * @returns {{ kind: 'text', text: string }|{ kind: 'image', imageFile: File|Blob }|{ kind: 'empty' }}
  */
 export function choosePaste({ files, text, imageFile, remote } = {}) {
+  if (files?.length) {
+    // A remote host cannot read a local path, but one image can be uploaded to it.
+    if (remote && files.length === 1 && imageFile) return { kind: 'image', imageFile };
+    return { kind: 'text', text: formatClipboardFiles(files) };
+  }
+  if (text) return { kind: 'text', text };
+  if (imageFile) return { kind: 'image', imageFile };
   return { kind: 'empty' };
 }
 

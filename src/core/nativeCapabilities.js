@@ -2,7 +2,7 @@
  * Corral 桌面端 · 原生能力抽象层（Native Capabilities Adapter）
  *
  * 统一收敛桌面壳的原生交互，提供四项白名单能力闭集：
- * 1. window: close, minimize, toggleMaximize, isMaximized, maximize, unmaximize, toggleFullscreen, isFullscreen, setFullscreen, startDragging
+ * 1. window: close, minimize, toggleMaximize, isMaximized, maximize, unmaximize, toggleFullscreen, isFullscreen, setFullscreen, startDragging, setFocus, onFileDrop
  * 2. clipboard: readText, readImage, readFiles
  * 3. upload: uploadHttp
  * 4. secureStore: get, set（严格锁定白名单 key === 'devices'）
@@ -257,12 +257,33 @@ export const nativeCapabilities = {
       }
     },
 
+    /** Give the window the keyboard: a drop leaves it with the file manager. */
+    async setFocus() {
+      if (testEngineOverride?.window?.setFocus) return testEngineOverride.window.setFocus();
+      if (detectNativeEnvironment() !== 'tauri') return;
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      return getCurrentWindow().setFocus();
+    },
+
     /**
      * Files dropped on the window by the system file manager.
      * The listener gets { paths, x, y } in CSS pixels. Returns the unsubscribe function.
      */
     onFileDrop(listener) {
-      return () => {};
+      if (testEngineOverride?.window?.onFileDrop) return testEngineOverride.window.onFileDrop(listener);
+      if (detectNativeEnvironment() !== 'tauri') return () => {};
+      let active = true;
+      const subscribed = import('@tauri-apps/api/webview').then(({ getCurrentWebview }) => (
+        getCurrentWebview().onDragDropEvent(({ payload }) => {
+          if (!active || payload.type !== 'drop') return;
+          const scale = window.devicePixelRatio || 1;
+          listener({ paths: payload.paths, x: payload.position.x / scale, y: payload.position.y / scale });
+        })
+      )).catch((error) => console.warn('file drop unavailable', error));
+      return () => {
+        active = false;
+        subscribed.then((unlisten) => unlisten?.());
+      };
     },
   },
 

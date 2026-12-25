@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED } from './core/devices.js';
-import { isLocalUrl } from './core/local.js';
+import { isLocalDevice, isLocalUrl } from './core/local.js';
 import { createUidListeners } from './core/uidListeners.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
@@ -83,6 +83,7 @@ import {
   readCtrlV,
   readClipboardFiles,
   formatClipboardFiles,
+  choosePaste,
   readClipboardImage,
   extractPasteEventSnapshot,
   fileToImageAttachment,
@@ -1384,26 +1385,47 @@ export default function App({ seedDevices } = {}) {
     }
   }, [dm, handlePaneText, paneCanSend]);
 
+  /** Run one pane's pastes one after another; its Enter waits for them. */
+  const queuePaste = useCallback((uid, paste) => {
+    const previous = pendingPasteRef.current.get(uid) || Promise.resolve();
+    const pendingPaste = previous.catch(() => {}).then(paste);
+    pendingPasteRef.current.set(uid, pendingPaste);
+    const done = () => { if (pendingPasteRef.current.get(uid) === pendingPaste) pendingPasteRef.current.delete(uid); };
+    pendingPaste.then(done, done);
+    return pendingPaste;
+  }, []);
+
   const handlePanePaste = useCallback((uid, event) => {
     // 1. 同步从 event 提取数据快照（不等待异步，防止 clipboardData 过期，裁决 §5.3）
     const snapshot = extractPasteEventSnapshot(event);
     // The paste belongs to the link generation it happened on (H1/H2).
     const epoch = dm.liveEpoch(uid);
-    const previous = pendingPasteRef.current.get(uid) || Promise.resolve();
-    const pendingPaste = previous.catch(() => {}).then(async () => {
+    // The clipboard may change before the queue gets here: ask for its file list now.
+    const reading = snapshot.hasFiles ? readClipboardFiles().catch(() => null) : null;
+    return queuePaste(uid, async () => {
+      const files = await reading;
       if (!paneCanSend(uid, epoch)) return;
 
-      // 优先级 1：非空文本 (text/plain)，复用 handlePaneText，绝不自动敲回车
-      if (snapshot.text) {
-        handlePaneText(uid, snapshot.text, epoch);
+      const device = dm.devices.find((d) => d.id === deviceOfUid(uid));
+      let content;
+      try {
+        content = choosePaste({ ...snapshot, files, remote: !isLocalDevice(device) });
+      } catch (e) {
+        setToastMsg(e.message);
         return;
       }
 
-      // 优先级 2：图片 (image/*)，解析 bytes 触发上传与预贴
-      if (snapshot.imageFile) {
+      // 复用 handlePaneText，绝不自动敲回车
+      if (content.kind === 'text') {
+        handlePaneText(uid, content.text, epoch);
+        return;
+      }
+
+      // 图片 (image/*)，解析 bytes 触发上传与预贴
+      if (content.kind === 'image') {
         let attachment = null;
         try {
-          attachment = await fileToImageAttachment(snapshot.imageFile);
+          attachment = await fileToImageAttachment(content.imageFile);
         } catch {}
         if (!paneCanSend(uid, epoch)) return;
         if (attachment) {
@@ -1414,16 +1436,33 @@ export default function App({ seedDevices } = {}) {
         return;
       }
 
-      // 优先级 3：空或不支持的内容
+      // 空或不支持的内容
       setToastMsg('剪贴板为空或内容无法粘贴');
     });
-    pendingPasteRef.current.set(uid, pendingPaste);
-    pendingPaste.then(
-      () => { if (pendingPasteRef.current.get(uid) === pendingPaste) pendingPasteRef.current.delete(uid); },
-      () => { if (pendingPasteRef.current.get(uid) === pendingPaste) pendingPasteRef.current.delete(uid); },
-    );
-    return pendingPaste;
-  }, [dm, handleAttachment, handlePaneText, paneCanSend]);
+  }, [dm, handleAttachment, handlePaneText, paneCanSend, queuePaste]);
+
+  // Files from the system file manager go to the terminal under the pointer, not to the current pane.
+  useEffect(() => nativeCapabilities.window.onFileDrop(({ paths, x, y }) => {
+    const body = document.elementFromPoint(x, y)?.closest('.terminalpane-body');
+    const uid = body?.closest('[data-pane-uid]')?.dataset.paneUid;
+    if (!uid || !paths?.length) return;
+    const epoch = dm.liveEpoch(uid);
+    if (!paneCanSend(uid, epoch)) return;
+    handleFocusPane(uid);
+    body.querySelector('.xterm-helper-textarea')?.focus();
+    nativeCapabilities.window.setFocus().catch(() => {});
+    queuePaste(uid, () => {
+      if (!paneCanSend(uid, epoch)) return;
+      let text;
+      try {
+        text = formatClipboardFiles(paths);
+      } catch (e) {
+        setToastMsg(e.message);
+        return;
+      }
+      handlePaneText(uid, text, epoch);
+    });
+  }), [dm, handleFocusPane, handlePaneText, paneCanSend, queuePaste]);
 
   const paneIo = useMemo(() => ({
     onNotice: setToastMsg,
