@@ -317,6 +317,40 @@
   background-color: var(--sel-bg-press);
 }
 
+/* 团队标题：与会话行同高，没有悬停与按下的变化。团队名先占位，剩下的才给目录名，会话数始终完整。 */
+.agents-team {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  white-space: nowrap;
+  color: var(--text-muted);
+  user-select: none;
+  -webkit-user-select: none;
+  transition: top var(--d-reorder) var(--ease);
+  animation: rowIn var(--d-chevron) ease-out;
+}
+/* 每段文字的上下位置由 AgentsList 按墨迹重心写入。 */
+.agents-team > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agents-team-name {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.agents-team-count {
+  grid-column: 3;
+}
+
 /* Issue #280: .agents-item 紧凑卡片别名 */
 .agents-item {
   height: 34px;

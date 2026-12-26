@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ProviderIcon from '../sidebar/ProviderIcon.jsx';
 import { resolveProviderSelection } from '../../lib/providerSelection.js';
-import { DEFAULT_LAUNCHERS, normalizeProvider } from '../../core/providers.js';
+import { DEFAULT_LAUNCHERS } from '../../core/providers.js';
 import './chrome.css';
 
 /**
@@ -10,9 +10,9 @@ import './chrome.css';
  * @param {Object} props
  * @param {boolean} props.open
  * @param {string} props.spaceName
- * @param {{provider:string,display_name:string,supports_bypass:boolean,naming:string}[]} [props.launchers]
+ * @param {{provider:string,display_name:string,supports_bypass:boolean,supports_args?:boolean,naming:string}[]} [props.launchers]
  * @param {boolean} [props.loading]
- * @param {(v:{name:string,provider:string,bypass:boolean}) => void} props.onCreate
+ * @param {(v:{name:string,provider:string,bypass:boolean,extraArgs?:string}) => void} props.onCreate
  * @param {() => void} props.onCancel
  */
 export default function NewAgentDialog({
@@ -21,14 +21,10 @@ export default function NewAgentDialog({
   const [name, setName] = useState('');
   const [provider, setProvider] = useState('');
   const [bypass, setBypass] = useState(false);
+  const [args, setArgs] = useState('');
   const wasOpen = useRef(false);
-  // 默认清单只用于主机未广告任何 launcher；Antigravity 只做识别与显示，即使主机广告了它也不提供新建入口。
-  // 主机只广告了被排除的 launcher 时，列表为空，不能用默认清单冒充主机能力。
-  const effectiveLaunchers = useMemo(() => (
-    Array.isArray(launchers) && launchers.length > 0
-      ? launchers.filter((launcher) => normalizeProvider(launcher?.provider) !== 'antigravity')
-      : DEFAULT_LAUNCHERS
-  ), [launchers]);
+  // 主机广告的 launcher 照单按序列出；默认清单只用于主机未广告任何 launcher。
+  const effectiveLaunchers = Array.isArray(launchers) && launchers.length > 0 ? launchers : DEFAULT_LAUNCHERS;
   const selected = useMemo(
     () => effectiveLaunchers.find((launcher) => launcher.provider === provider) || null,
     [effectiveLaunchers, provider],
@@ -44,6 +40,7 @@ export default function NewAgentDialog({
     if (opening) {
       setName('');
       setBypass(false);
+      setArgs('');
     }
     setProvider((current) => resolveProviderSelection(current, effectiveLaunchers, opening));
   }, [open, effectiveLaunchers]);
@@ -74,6 +71,9 @@ export default function NewAgentDialog({
     ? '名称不能包含控制字符'
     : nameTooLong ? '名称不能超过 64 个字符' : '';
   const bypassSupported = selected?.supports_bypass === true;
+  const argsSupported = selected?.supports_args === true;
+  // 原文交给主机，不拆分也不检查；不支持时草稿留在表单里，但不发出。
+  const extraArgs = argsSupported ? args.trim() : '';
   const canCreate = !loading && !!selected && !!name.trim() && !nameError;
 
   return (
@@ -88,7 +88,10 @@ export default function NewAgentDialog({
           aria-label="新建 Agent"
           onSubmit={(e) => {
             e.preventDefault();
-            if (canCreate) onCreate({ name: name.trim(), provider, bypass: !!selected.supports_bypass && bypass });
+            if (!canCreate) return;
+            onCreate({
+              name: name.trim(), provider, bypass: !!selected.supports_bypass && bypass, ...(extraArgs ? { extraArgs } : {}),
+            });
           }}
         >
           <div className="chr-dialog-title">新建 Agent</div>
@@ -111,26 +114,22 @@ export default function NewAgentDialog({
           {nameError ? <div className="nad-error" role="alert">{nameError}</div> : null}
 
           <div className="nad-sec">选择 Agent</div>
-          {effectiveLaunchers.length > 0 ? (
-            <div className="nad-grid">
-              {/* launchers.map 渲染可用 Agent 厂家卡片 */}
-              {effectiveLaunchers.map((launcher) => (
-                <button
-                  key={launcher.provider}
-                  type="button"
-                  className="chr-btn-reset nad-tile"
-                  aria-pressed={provider === launcher.provider}
-                  disabled={loading}
-                  onClick={() => setProvider(launcher.provider)}
-                >
-                  <ProviderIcon provider={launcher.provider} size={20} active />
-                  <span className="nad-tile-name">{launcher.display_name}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="nad-empty" role="status">当前设备未广告可用的 Agent</div>
-          )}
+          <div className="nad-grid">
+            {/* launchers.map 渲染可用 Agent 厂家卡片 */}
+            {effectiveLaunchers.map((launcher) => (
+              <button
+                key={launcher.provider}
+                type="button"
+                className="chr-btn-reset nad-tile"
+                aria-pressed={provider === launcher.provider}
+                disabled={loading}
+                onClick={() => setProvider(launcher.provider)}
+              >
+                <ProviderIcon provider={launcher.provider} size={20} active />
+                <span className="nad-tile-name">{launcher.display_name}</span>
+              </button>
+            ))}
+          </div>
 
           <div className={`nad-bypass${bypassSupported ? '' : ' is-disabled'}`} aria-disabled={!bypassSupported}>
             <div className="nad-bypass-main">
@@ -149,6 +148,26 @@ export default function NewAgentDialog({
               <span className="nad-knob" />
             </button>
           </div>
+
+          {argsSupported ? (
+            <>
+              <label className="chr-label" htmlFor="new-agent-args">补充参数（可选）</label>
+              <input
+                id="new-agent-args"
+                name="new-agent-args"
+                className="chr-input nad-args"
+                aria-label="补充参数"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                disabled={loading}
+                value={args}
+                placeholder="例如：--agent core"
+                onChange={(e) => setArgs(e.target.value)}
+              />
+            </>
+          ) : null}
 
           <div className="nad-loading" role="status" aria-hidden={!loading}>{loading ? '正在创建 Agent…' : '\u00a0'}</div>
           <div className="chr-actions">

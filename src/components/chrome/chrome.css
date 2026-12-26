@@ -888,13 +888,8 @@
 .cad-danger {
   padding: 7px 16px;
 }
-.nad-empty,
 .nad-loading {
   font-size: var(--fs-115);
-  color: var(--text-muted);
-  padding: 10px 0;
-}
-.nad-loading {
   color: var(--text-secondary);
   padding: 0 0 12px;
 }
@@ -970,6 +965,9 @@
   font-size: var(--fs-11);
   color: var(--text-muted);
   margin-top: 1px;
+}
+.nad-args {
+  font-family: var(--font-mono);
 }
 .nad-switch {
   width: 38px;
