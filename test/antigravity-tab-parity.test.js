@@ -1,6 +1,6 @@
 /*
  * Antigravity display and Tab provider marks, matched to CorralNative PR-9 (c1ea1bf):
- * canonical recognition without a launch entry, the Variant 2 asset, Tab mark placement
+ * canonical recognition, launch entry only when advertised, the Variant 2 asset, Tab mark placement
  * and strength (working || blocked), and the native colours for monochrome marks and
  * letter badges in Light and Dark.
  */
@@ -151,31 +151,18 @@ test('letter badges use the native fallback tints: opencode, secondary when acti
   assert.match(dark, /--text-muted:\s*#9DAABB;/i);
 });
 
-test('New Agent never offers Antigravity, and never invents launchers a host did not advertise', () => {
-  const render = (launchers) => renderToStaticMarkup(createElement(NewAgentDialog, {
+test('New Agent lists exactly what the host advertised, Antigravity included, and never adds the defaults to it', () => {
+  const cards = (launchers) => [...renderToStaticMarkup(createElement(NewAgentDialog, {
     open: true, spaceName: 'proj', launchers, onCreate() {}, onCancel() {},
-  }));
-  const mixed = render([
-    { provider: 'claude_code', display_name: 'Claude Code', supports_bypass: true },
-    { provider: 'antigravity', display_name: 'Antigravity', supports_bypass: false },
-    { provider: ' Antigravity ', display_name: 'Antigravity CLI', supports_bypass: false },
-  ]);
-  assert.match(mixed, /Claude Code/);
-  assert.doesNotMatch(mixed, /Antigravity/);
-
-  // A host that only advertises Antigravity offers nothing: the defaults must not stand in for
-  // launchers it never advertised, so there are no cards and nothing can be submitted.
-  const only = render([{ provider: 'antigravity', display_name: 'Antigravity', supports_bypass: false }]);
-  assert.doesNotMatch(only, /Antigravity/);
-  assert.equal((only.match(/nad-tile"/g) || []).length, 0);
-  assert.match(only, /class="nad-empty" role="status"/);
-  assert.match(only, /<button type="submit" class="chr-btn-reset chr-btn chr-btn-primary" disabled="">/);
-  for (const launcher of DEFAULT_LAUNCHERS) assert.doesNotMatch(only, new RegExp(`>${launcher.display_name}<`));
+  })).matchAll(/class="nad-tile-name">([^<]*)</g)].map((m) => m[1]);
+  const claude = { provider: 'claude_code', display_name: 'Claude Code', supports_bypass: true };
+  const antigravity = { provider: 'antigravity', display_name: 'Antigravity', supports_bypass: false };
+  assert.deepEqual(cards([claude, antigravity]), ['Claude Code', 'Antigravity']);
+  assert.deepEqual(cards([antigravity, claude]), ['Antigravity', 'Claude Code'], 'in the order of the host');
+  assert.deepEqual(cards([antigravity]), ['Antigravity'], 'a host that offers only this one gets no stand-ins');
 
   // Only a host that advertises nothing at all gets the default list, which never includes Antigravity.
-  const none = render([]);
-  assert.equal((none.match(/class="chr-btn-reset nad-tile"/g) || []).length, DEFAULT_LAUNCHERS.length);
-  assert.doesNotMatch(none, /Antigravity/);
+  assert.deepEqual(cards([]), DEFAULT_LAUNCHERS.map((launcher) => launcher.display_name));
   assert.ok(!DEFAULT_LAUNCHERS.some((launcher) => launcher.provider === 'antigravity'));
 });
 
