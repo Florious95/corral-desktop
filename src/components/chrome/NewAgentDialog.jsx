@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ProviderIcon from '../sidebar/ProviderIcon.jsx';
 import { resolveProviderSelection } from '../../lib/providerSelection.js';
-import { DEFAULT_LAUNCHERS, normalizeProvider } from '../../core/providers.js';
+import { DEFAULT_LAUNCHERS } from '../../core/providers.js';
 import './chrome.css';
 
 /**
@@ -23,13 +23,8 @@ export default function NewAgentDialog({
   const [bypass, setBypass] = useState(false);
   const [args, setArgs] = useState('');
   const wasOpen = useRef(false);
-  // 默认清单只用于主机未广告任何 launcher；Antigravity 只做识别与显示，即使主机广告了它也不提供新建入口。
-  // 主机只广告了被排除的 launcher 时，列表为空，不能用默认清单冒充主机能力。
-  const effectiveLaunchers = useMemo(() => (
-    Array.isArray(launchers) && launchers.length > 0
-      ? launchers.filter((launcher) => normalizeProvider(launcher?.provider) !== 'antigravity')
-      : DEFAULT_LAUNCHERS
-  ), [launchers]);
+  // 主机广告的 launcher 照单按序列出；默认清单只用于主机未广告任何 launcher。
+  const effectiveLaunchers = Array.isArray(launchers) && launchers.length > 0 ? launchers : DEFAULT_LAUNCHERS;
   const selected = useMemo(
     () => effectiveLaunchers.find((launcher) => launcher.provider === provider) || null,
     [effectiveLaunchers, provider],
@@ -119,26 +114,22 @@ export default function NewAgentDialog({
           {nameError ? <div className="nad-error" role="alert">{nameError}</div> : null}
 
           <div className="nad-sec">选择 Agent</div>
-          {effectiveLaunchers.length > 0 ? (
-            <div className="nad-grid">
-              {/* launchers.map 渲染可用 Agent 厂家卡片 */}
-              {effectiveLaunchers.map((launcher) => (
-                <button
-                  key={launcher.provider}
-                  type="button"
-                  className="chr-btn-reset nad-tile"
-                  aria-pressed={provider === launcher.provider}
-                  disabled={loading}
-                  onClick={() => setProvider(launcher.provider)}
-                >
-                  <ProviderIcon provider={launcher.provider} size={20} active />
-                  <span className="nad-tile-name">{launcher.display_name}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="nad-empty" role="status">当前设备未广告可用的 Agent</div>
-          )}
+          <div className="nad-grid">
+            {/* launchers.map 渲染可用 Agent 厂家卡片 */}
+            {effectiveLaunchers.map((launcher) => (
+              <button
+                key={launcher.provider}
+                type="button"
+                className="chr-btn-reset nad-tile"
+                aria-pressed={provider === launcher.provider}
+                disabled={loading}
+                onClick={() => setProvider(launcher.provider)}
+              >
+                <ProviderIcon provider={launcher.provider} size={20} active />
+                <span className="nad-tile-name">{launcher.display_name}</span>
+              </button>
+            ))}
+          </div>
 
           <div className={`nad-bypass${bypassSupported ? '' : ' is-disabled'}`} aria-disabled={!bypassSupported}>
             <div className="nad-bypass-main">
