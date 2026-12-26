@@ -565,6 +565,7 @@ export default function App({ seedDevices } = {}) {
   const lastAgents = useRef([]);
   const allAgents = useMemo(() => {
     const last = new Map(lastAgents.current.map((a) => [a.key, a]));
+    const directoryNames = new Map(spaces.map((sp) => [sp.key, sp.name]));
     const out = [];
     for (const w of workspaces) {
       for (const s of w.sessions || []) {
@@ -582,7 +583,8 @@ export default function App({ seedDevices } = {}) {
           deviceUrl: w.deviceUrl || urlById.get(w.deviceId) || '',
           spaceKey: w.spaceKey,
           favSpaceKey,
-          spaceName: w.label,
+          spaceName: w.cwd ? directoryNames.get(directoryOf(w.spaceKey)) : '',
+          team: s.team,
           title: sessionName,
           // A Tab title never falls back to the terminal window title, so it needs the bare name.
           name: s.name || '',
@@ -599,7 +601,7 @@ export default function App({ seedDevices } = {}) {
     }
     lastAgents.current = keepSame(lastAgents.current, out);
     return lastAgents.current;
-  }, [workspaces, urlById, favSet]);
+  }, [workspaces, spaces, urlById, favSet]);
 
   const agentByKey = useMemo(() => new Map(allAgents.map((a) => [a.key, a])), [allAgents]);
   const favCount = useMemo(() => allAgents.reduce((count, agent) => count + (agent.fav ? 1 : 0), 0), [allAgents]);

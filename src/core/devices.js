@@ -573,6 +573,8 @@ export class DeviceManager {
             title,
             status,
             state: status,
+            // Only the listing says which team a session is in; level2 and names never do.
+            team: s.team || '',
             // level2 is newer than listing when it supplies a provider; if its
             // field is absent, retain the reliable listing DTO value.
             provider: providerOf(name, provider),

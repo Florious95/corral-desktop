@@ -109,6 +109,8 @@ export default function Sidebar({
       {twoColumn || agentsOpen ? (
         <AgentsList
           agents={agents}
+          grouped={selected !== 'fav'}
+          showFolder={selected === 'all'}
           sidebarOrder={sidebarOrder}
           bottomScrollRef={agentBottomScroll}
           reveal={reveal}
