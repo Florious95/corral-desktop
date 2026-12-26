@@ -10,6 +10,8 @@ import cursorUrl from '../../../deps/corral-core/app/app/src/main/res/raw/provid
 import piUrl from '../../../deps/corral-core/app/app/src/main/res/drawable-nodpi/provider_pi.png';
 // Antigravity Variant 2: the official one-color path, canvas cropped to the glyph (SHA256 36b0bcbc…82fd).
 import antigravityUrl from '../../assets/provider_icon_antigravity.svg';
+// Plain terminal: the Android client's TerminalGlyph on the same 24×24 grid.
+import terminalUrl from '../../assets/provider_icon_terminal.svg';
 
 /** Canonical provider → [active, idle] asset. */
 export const ICONS = {
@@ -20,6 +22,7 @@ export const ICONS = {
   cursor: [cursorUrl, cursorUrl],
   pi: [piUrl, piUrl],
   antigravity: [antigravityUrl, antigravityUrl],
+  terminal: [terminalUrl, terminalUrl],
   // Sealed new-agent dialog compatibility aliases; DTOs use canonical IDs.
   'claude-code': [claudeCodeUrl, claudeCodeUrl],
   claude: [claudeCodeUrl, claudeCodeUrl],
@@ -48,7 +51,7 @@ const TINT = {
  * 单色资产：像原生 template 图一样只取 alpha 作遮罩，用 --text 上色（浅 #3A3835 / 深 #E5E7EB），
  * 换主题或状态时原位重新着色（Issue #296 R1、CorralNative PR-9）。
  */
-const MONOCHROME_PROVIDERS = new Set(['codex', 'openai', 'cursor', 'pi', 'grok', 'antigravity']);
+const MONOCHROME_PROVIDERS = new Set(['codex', 'openai', 'cursor', 'pi', 'grok', 'antigravity', 'terminal']);
 /** 非运行时不减淡，改用同色系单色（--provider-claude-idle）；运行时保留品牌原色。 */
 const CLAUDE_PROVIDERS = new Set(['claude_code', 'claude-code', 'claude']);
 

@@ -32,7 +32,7 @@ const RULES = Object.freeze([
 /** Canonical provider IDs emitted by the daemon (plus the fail-closed sentinel). */
 export const CANONICAL_PROVIDERS = Object.freeze([
   'claude_code', 'codex', 'copilot', 'grok', 'cursor', 'pi',
-  'kiro_cli', 'aider', 'goose', 'opencode', 'antigravity', 'unknown',
+  'kiro_cli', 'aider', 'goose', 'opencode', 'antigravity', 'terminal', 'unknown',
 ]);
 
 /**
@@ -66,6 +66,7 @@ const PROVIDER_ALIASES = Object.freeze({
   goose: 'goose',
   opencode: 'opencode',
   antigravity: 'antigravity',
+  terminal: 'terminal',
   unknown: 'unknown',
 });
 
@@ -93,6 +94,7 @@ export const PROVIDER_LABEL = Object.freeze({
   goose: 'Goose',
   opencode: 'OpenCode',
   antigravity: 'Antigravity',
+  terminal: '纯终端',
   // Legacy UI-only aliases remain readable in the sealed new-agent dialog.
   'claude-code': 'Claude Code',
   claude: 'Claude Code',
@@ -113,6 +115,7 @@ export const PROVIDER_ICON_SLUG = Object.freeze({
   goose: { active: 'goose', idle: 'goose' },
   opencode: { active: 'opencode', idle: 'opencode' },
   antigravity: { active: 'antigravity', idle: 'antigravity' },
+  terminal: { active: 'terminal', idle: 'terminal' },
   // Compatibility aliases, not additional canonical providers.
   'claude-code': { active: 'claude_code', idle: 'claude_code' },
   claude: { active: 'claude_code', idle: 'claude_code' },

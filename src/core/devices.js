@@ -556,10 +556,13 @@ export class DeviceManager {
           // R1: 以 listing/list_delta 为全局单一真相源，绝不让旧 level2 压制全局状态
           // R4: 状态闭集归一化
           const effectiveSession = s.status ? s : (detail || s);
-          const status = isFresh ? normalizeSessionStatus(effectiveSession, x) : 'unknown';
           const title = s.title || detail?.title || x?.title || '';
-          const provider = x?.provider !== undefined ? x.provider : (s.provider || detail?.provider);
           const name = detail?.name ?? s.name;
+          // level2 is newer than listing when it supplies a provider; if its
+          // field is absent, retain the reliable listing DTO value.
+          const provider = providerOf(name, x?.provider !== undefined ? x.provider : (s.provider || detail?.provider));
+          // A plain terminal is neither busy nor idle, whatever the host reports.
+          const status = isFresh && provider !== 'terminal' ? normalizeSessionStatus(effectiveSession, x) : 'unknown';
 
           group.sessions.push({
             uid,
@@ -575,9 +578,7 @@ export class DeviceManager {
             state: status,
             // Only the listing says which team a session is in; level2 and names never do.
             team: s.team || '',
-            // level2 is newer than listing when it supplies a provider; if its
-            // field is absent, retain the reliable listing DTO value.
-            provider: providerOf(name, provider),
+            provider,
             ...(s.conversation !== undefined ? { conversation: s.conversation } : {}),
             ...(s.conversation_mode !== undefined ? { conversation_mode: s.conversation_mode } : {}),
           });
