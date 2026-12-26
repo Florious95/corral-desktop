@@ -976,7 +976,7 @@ export default function App({ seedDevices } = {}) {
     setNewAgentSpace(anchor.spaceKey);
   }, [hostWorkspaces, activeKey, readyDeviceIds]);
 
-  const handleCreateAgent = useCallback(({ name, provider, bypass }) => {
+  const handleCreateAgent = useCallback(({ name, provider, bypass, extraArgs }) => {
     const target = newAgentTarget;
     // Revalidate the anchor chosen when the dialog opened; never silently retarget.
     const anchor = target?.sessions?.find((session) => session.uid === newAgentAnchorRef.current);
@@ -992,6 +992,7 @@ export default function App({ seedDevices } = {}) {
       provider,
       name,
       bypass,
+      extraArgs,
     });
     if (!result) {
       setToastMsg('创建请求未发送：设备未连接');
@@ -1006,7 +1007,7 @@ export default function App({ seedDevices } = {}) {
       ));
       setToastMsg('创建请求超时，等待会话列表确认');
     }, LIFECYCLE_TIMEOUT_MS));
-    setCreatePending(result);
+    setCreatePending({ ...result, withArgs: !!extraArgs });
   }, [dm, newAgentTarget]);
 
   onErrorRef.current = ({ deviceId, code, message }) => {
@@ -1105,7 +1106,8 @@ export default function App({ seedDevices } = {}) {
           target_not_found: '创建位置已失效，请刷新目录',
           provider_unavailable: '当前设备不支持该 Agent',
           unsupported_bypass: '该 Agent 不支持 Bypass',
-          launch_failed: 'Agent 创建未确认，请刷新会话列表',
+          invalid_args: '补充参数有误，请检查引号是否成对',
+          launch_failed: createPending.withArgs ? '没能启动，请检查补充参数' : 'Agent 创建未确认，请刷新会话列表',
         };
         clearTimeout(lifecycleTimerRef.current.get(timerKey));
         lifecycleTimerRef.current.delete(timerKey);

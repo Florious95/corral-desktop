@@ -971,6 +971,9 @@
   color: var(--text-muted);
   margin-top: 1px;
 }
+.nad-args {
+  font-family: var(--font-mono);
+}
 .nad-switch {
   width: 38px;
   height: 23px;

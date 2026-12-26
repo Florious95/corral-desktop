@@ -10,7 +10,7 @@ const MAX_CONVERSATION_FRAME = 65536;
 const fields = Object.freeze({
   auth: ['token', 'capabilities'],
   auth_ack: ['ok', 'reason', 'agent_launchers', 'capabilities'],
-  create_agent: ['req_id', 'workspace', 'anchor_ref', 'provider', 'name', 'bypass'],
+  create_agent: ['req_id', 'workspace', 'anchor_ref', 'provider', 'name', 'bypass', 'extra_args'],
   create_agent_result: ['req_id', 'ok', 'ref', 'name', 'naming', 'reason'],
   close_session: ['req_id', 'ref'],
   close_session_result: ['req_id', 'ok', 'reason'],
@@ -165,7 +165,8 @@ export function validateFrame(type, p = {}) {
       if (!launcher || typeof launcher.provider !== 'string' || !launcher.provider
         || typeof launcher.display_name !== 'string' || !launcher.display_name
         || !['cli', 'tmux'].includes(launcher.naming)
-        || typeof launcher.supports_bypass !== 'boolean') {
+        || typeof launcher.supports_bypass !== 'boolean'
+        || (launcher.supports_args !== undefined && typeof launcher.supports_args !== 'boolean')) {
         return 'auth_ack agent launcher is invalid';
       }
       if (seen.has(launcher.provider)) return `auth_ack duplicate agent launcher: ${launcher.provider}`;
@@ -185,6 +186,7 @@ export function validateFrame(type, p = {}) {
     if (typeof p.name !== 'string' || !p.name.trim() || Array.from(p.name).length > 64
       || Array.from(p.name).some((ch) => /\p{Cc}/u.test(ch))) return 'create_agent name is invalid';
     if (typeof p.bypass !== 'boolean') return 'create_agent bypass must be boolean';
+    if (p.extra_args !== undefined && typeof p.extra_args !== 'string') return 'create_agent extra_args must be a string';
     return null;
   }
   if (type === 'create_agent_result') {
@@ -192,7 +194,7 @@ export function validateFrame(type, p = {}) {
       if (typeof p.ref !== 'string' || !p.ref || typeof p.name !== 'string' || !p.name
         || !['cli', 'tmux'].includes(p.naming) || p.reason) return 'successful create_agent_result is invalid';
     } else if (p.ok === false) {
-      if (!['invalid_field', 'target_not_found', 'provider_unavailable', 'unsupported_bypass', 'launch_failed'].includes(p.reason)) {
+      if (!['invalid_field', 'target_not_found', 'provider_unavailable', 'unsupported_bypass', 'invalid_args', 'launch_failed'].includes(p.reason)) {
         return 'failed create_agent_result reason is invalid';
       }
     } else return 'create_agent_result ok must be boolean';

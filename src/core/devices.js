@@ -711,10 +711,10 @@ export class DeviceManager {
   }
 
   /** Request a new Agent on the exact device/workspace/anchor selected by UI. */
-  createAgent({ deviceId, workspace, anchorRef, provider, name, bypass = false }) {
+  createAgent({ deviceId, workspace, anchorRef, provider, name, bypass = false, extraArgs }) {
     const client = this._clients.get(deviceId);
     const reqId = client?.createAgent({
-      workspace, anchor_ref: anchorRef, provider, name, bypass,
+      workspace, anchor_ref: anchorRef, provider, name, bypass, ...(extraArgs ? { extra_args: extraArgs } : {}),
     });
     if (reqId === null || reqId === undefined) return null;
     const key = `${deviceId}::${reqId}`;
