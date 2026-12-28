@@ -556,7 +556,7 @@ test('a remote session: a single copied picture is uploaded by Ctrl+V only; more
 });
 test('a copied picture gives its own path in a session on this computer; anything not known to be local is remote', async (t) => {
   for (const [id, url, local] of [
-    ['local', 'ws://127.0.0.1:9900/ws', true], ['local', 'ws://127.0.0.1:9901/ws', true],
+    ['local', 'ws://127.0.0.1:9900/ws', true], ['local', 'ws://127.0.0.1:9901/ws', false],
     ['pc', 'ws://localhost:9900/ws', true], ['pc', 'ws://127.0.0.1:9900/ws', true], ['pc', 'ws://[::1]:9900/ws', true],
     ['pc', 'ws://127.0.0.1:9901/ws', false], ['pc', 'ws://pc.qa.invalid:9900/ws', false],
   ]) await t.test(`${id} at ${url}`, async (t) => {

@@ -30,6 +30,44 @@ test('Issue #277: tokens.css declares same-origin Corral Symbols @font-face for 
   assert.match(tokensCss, /--font-mono:[^;]*'Segoe UI Symbol'/);
 });
 
+/** Reads a TrueType file as a font engine does: every table whole, then the character's own outline. */
+function outlineOf(bytes, character) {
+  const font = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(font.getUint32(0), 0x00010000, 'a TrueType file');
+  const tables = {};
+  for (let i = 0; i < font.getUint16(4); i += 1) {
+    const entry = 12 + i * 16, name = String.fromCharCode(...bytes.subarray(entry, entry + 4));
+    const [checksum, start, length] = [4, 8, 12].map((at) => font.getUint32(entry + at));
+    let sum = name === 'head' ? -font.getUint32(start + 8) : 0; // that field is left out of the table's own sum
+    for (let at = start; at < start + length; at += 4) sum += font.getUint32(at);
+    assert.equal(sum >>> 0, checksum, `the table ${name} is undamaged`);
+    tables[name] = start;
+  }
+  const { cmap, head, loca, glyf } = tables;
+  let glyph = 0;
+  for (let i = 0; i < font.getUint16(cmap + 2); i += 1) {
+    const map = cmap + font.getUint32(cmap + 4 + i * 8 + 4);
+    if (font.getUint16(map) !== 12) continue; // the only format here that reaches past U+FFFF
+    for (let g = 0; g < font.getUint32(map + 12); g += 1) {
+      const [from, to, first] = [0, 4, 8].map((at) => font.getUint32(map + 16 + g * 12 + at));
+      if (character >= from && character <= to) glyph = first + character - from;
+    }
+  }
+  assert.notEqual(glyph, 0, 'the font knows the character');
+  const offset = (n) => (font.getInt16(head + 50) ? font.getUint32(loca + n * 4) : font.getUint16(loca + n * 2) * 2);
+  if (offset(glyph + 1) === offset(glyph)) return { contours: 0 };
+  const at = glyf + offset(glyph), [xMin, yMin, xMax, yMax] = [2, 4, 6, 8].map((n) => font.getInt16(at + n));
+  return { contours: font.getInt16(at), width: xMax - xMin, height: yMax - yMin };
+}
+
+// shared:draw/symbols: naming the font in a style sheet proves nothing about the file that ships.
+test('Issue #277: the shipped symbol font is a whole font and draws U+1F5AB', async () => {
+  const css = await readFile(new URL('../src/styles/tokens.css', import.meta.url), 'utf8');
+  const [, path] = css.match(/font-family:\s*['"]Corral Symbols['"];[^}]*?url\(['"]?([^'")]+)/);
+  const { contours, width, height } = outlineOf(await readFile(new URL(`../public${path}`, import.meta.url)), 0x1F5AB);
+  assert.ok(contours > 0 && width > 0 && height > 0, `the glyph has strokes: ${contours} contours, ${width} x ${height}`);
+});
+
 test('Issue #277: TerminalView.js terminalFontFamily places symbol fallbacks BEFORE generic monospace', async () => {
   // The helper may live beside TerminalView.js in a module of its own.
   const terminalViewJs = (await Promise.all(['TerminalView.js', 'terminalFont.js'].map((name) => (
@@ -94,9 +132,7 @@ test('Issue #277: UI-SPEC.md §6.2 documentation records symbol font fallback re
   assert.match(spec, /Segoe UI Symbol/);
 });
 
-test('Issue #277: Real WKWebView renders U+1F5AB and footer symbols without tofu', async () => {
-  if (process.platform !== 'darwin') return;
-
+test('Issue #277: Real WKWebView renders U+1F5AB and footer symbols without tofu', { skip: process.platform !== 'darwin' && 'WKWebView needs macOS; the font file itself is checked above' }, async () => {
   const { execFileSync } = await import('node:child_process');
   // Render the font the app actually ships, not a copy of it.
   const fontB64 = (await readFile(new URL('../public/fonts/CorralSymbols.ttf', import.meta.url))).toString('base64');
@@ -135,8 +171,9 @@ class Runner: NSObject, WKNavigationDelegate {
         }
 
         do {
-            let js = "(() => { const fontLoaded = document.fonts.check(\\"16px 'Corral Symbols'\\"); const c1 = document.createElement(\\"canvas\\"); c1.width = 64; c1.height = 64; const ctx1 = c1.getContext(\\"2d\\"); ctx1.font = \\"32px 'Corral Symbols', monospace\\"; ctx1.fillText(String.fromCodePoint(0x1F5AB), 10, 40); const d1 = ctx1.getImageData(0, 0, 64, 64).data; const c2 = document.createElement(\\"canvas\\"); c2.width = 64; c2.height = 64; const ctx2 = c2.getContext(\\"2d\\"); ctx2.font = \\"32px monospace\\"; ctx2.fillText(String.fromCodePoint(0x1F5AB), 10, 40); const d2 = ctx2.getImageData(0, 0, 64, 64).data; let diffPixels = 0; for (let i = 3; i < d1.length; i += 4) { if (Math.abs(d1[i] - d2[i]) > 30) diffPixels++; } const w1 = ctx1.measureText(String.fromCodePoint(0x1F5AB)).width; const w2 = ctx2.measureText(String.fromCodePoint(0x1F5AB)).width; return { fontLoaded, w1, w2, diffPixels }; })()"
-            let res = try await webView.evaluateJavaScript(js) as? [String: Any]
+            // Loaded for real: check() is also true for a file that is no font.
+            let js = "const fontLoaded = (await document.fonts.load(\\"32px 'Corral Symbols'\\", String.fromCodePoint(0x1F5AB)).catch(() => [])).length > 0; const c1 = document.createElement(\\"canvas\\"); c1.width = 64; c1.height = 64; const ctx1 = c1.getContext(\\"2d\\"); ctx1.font = \\"32px 'Corral Symbols', monospace\\"; ctx1.fillText(String.fromCodePoint(0x1F5AB), 10, 40); const d1 = ctx1.getImageData(0, 0, 64, 64).data; const c2 = document.createElement(\\"canvas\\"); c2.width = 64; c2.height = 64; const ctx2 = c2.getContext(\\"2d\\"); ctx2.font = \\"32px monospace\\"; ctx2.fillText(String.fromCodePoint(0x1F5AB), 10, 40); const d2 = ctx2.getImageData(0, 0, 64, 64).data; let diffPixels = 0; for (let i = 3; i < d1.length; i += 4) { if (Math.abs(d1[i] - d2[i]) > 30) diffPixels++; } const w1 = ctx1.measureText(String.fromCodePoint(0x1F5AB)).width; const w2 = ctx2.measureText(String.fromCodePoint(0x1F5AB)).width; return { fontLoaded, w1, w2, diffPixels };"
+            let res = try await webView.callAsyncJavaScript(js, contentWorld: .page) as? [String: Any]
             let fontLoaded = res?["fontLoaded"] as? Bool ?? false
             let w1 = res?["w1"] as? Double ?? 0
             let w2 = res?["w2"] as? Double ?? 0
@@ -172,7 +209,7 @@ app.run()
   const diffPixels = parseInt(diffStr, 10);
 
   // 1. 验证 Corral Symbols 字体真实加载生效（非假绿）
-  assert.equal(fontLoaded, true, 'document.fonts.check must verify Corral Symbols is loaded and available');
+  assert.equal(fontLoaded, true, 'the browser takes the file as a font for U+1F5AB');
 
   // 2. 验证矢量字形 advance width 区别于 LastResort 豆腐块
   assert.notEqual(w1, w2, `advance width with font (${w1}) must differ from tofu box (${w2})`);
