@@ -18,6 +18,10 @@ export function isLocalUrl(url) {
 
 /** This computer's own service; a loopback address on another port may be a tunnel to another host. */
 export function isLocalDevice(device) {
-  if (device?.id === DEFAULT_LOCAL_DEVICE.id) return true;
   return isLocalUrl(device?.url) && new URL(device.url).port === new URL(DEFAULT_LOCAL_URL).port;
+}
+
+/** This computer's record: the one at its own service address, else the first loopback one. */
+export function findLocalDevice(devices) {
+  return devices.find(isLocalDevice) || devices.find((d) => isLocalUrl(d.url));
 }
