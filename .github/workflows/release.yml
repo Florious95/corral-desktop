@@ -132,18 +132,23 @@ jobs:
           RELEASE_NOTES: |
             ## What's new
 
-            This release makes copy and paste in the terminal work the way you expect.
+            - **Sessions grouped by team:** sessions of the same team in the same folder are listed together, under a heading with the team name and the number of sessions. Sessions without a team are listed on their own. Favourites stays one flat list.
+            - **Extra arguments for a new agent:** the New Agent window has an optional field, "补充参数（可选）", for arguments such as `--agent core`. It appears when the selected tool supports it.
+            - **More choices in New Agent:** the window now lists everything the host offers, including Antigravity and a plain terminal. Plain terminals use the same icon as the Android app.
 
-            - **Select to copy:** drag over terminal text and it is copied when you let go, however long you hold the button. This now also works in programs that use the mouse, such as full-screen tools and nested tmux. Clicks and the wheel still go to the program.
-            - **Alt+drag:** hold Alt while you drag to give the drag to the program instead.
-            - **Paste files as paths:** copy files or folders in File Explorer and press Ctrl+V. Their full paths are typed into the terminal, in the form WSL uses. Nothing is run until you press Enter.
-            - **Drop files:** drop files from File Explorer on a terminal to type their paths there. That terminal gets the keyboard, so you can keep typing.
+            ## Fixes
+
+            - **The terminal no longer freezes when a phone joins:** when a phone opened the same session, the desktop terminal could stop updating, although typing still reached the session. It now keeps updating.
+            - **A second address on this PC no longer replaces Local:** adding a `127.0.0.1` address on another port, such as a tunnel to another host, replaced the Local device and sent the token of the local WSL service to that address. Each port is now a device of its own, the app gives that token only to the local WSL service, and a missing Local device is added back.
+
+            ## After upgrading
+
+            - **Add affected tunnels again:** if an older version already overwrote a tunnel's record, that record keeps sending the WSL token to the tunnel until you add the same address again with the tunnel's own token.
 
             ## Good to know
 
-            - In a session on another computer, a single copied picture is still uploaded. Other files are typed as paths on this PC, which the other computer cannot open.
-            - In the message box of a Pi conversation, Ctrl+V of copied files still does nothing.
-            - The bundled WSL2 session service works as in 0.1.19.
+            - Team headings, extra arguments and plain terminals need a host that runs Corral service package 16 or later. The WSL2 session service bundled with this app is unchanged from 0.1.20, so sessions on this PC do not have them yet.
+            - While a phone is watching, the text can fill only part of the terminal. Click the text itself to type: a click in the empty area beside it takes the keyboard away, as in earlier versions.
         run: |
           $result = node scripts/windows-release.mjs stage
           if ($LASTEXITCODE -ne 0) { throw 'Draft staging failed' }
