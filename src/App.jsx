@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED } from './core/devices.js';
-import { isLocalDevice, isLocalUrl } from './core/local.js';
+import { DEFAULT_LOCAL_DEVICE, findLocalDevice, isLocalDevice, isLocalUrl } from './core/local.js';
 import { createUidListeners } from './core/uidListeners.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
@@ -784,9 +784,9 @@ export default function App({ seedDevices } = {}) {
   }, [devices]);
 
   const anyDeviceOnline = devices.some((d) => d.state === 'ready');
-  const localWslOnline = devices.some((d) => d.state === 'ready' && isLocalUrl(d.url));
+  const localWslOnline = findLocalDevice(devices)?.state === 'ready';
   // H1: no local heal/bootstrap/connect (and no WSL outage card) for an unchecked local device.
-  const localWslChecked = devices.some((d) => d.checked && isLocalUrl(d.url));
+  const localWslChecked = findLocalDevice(devices)?.checked === true;
 
   /* ——— Windows WSL 2 自动环境自检与连接自愈状态机 ——— */
   const [wslState, setWslState] = useState('idle'); // 'idle' | 'checking' | 'installing' | 'starting' | 'unready' | 'error'
@@ -795,16 +795,19 @@ export default function App({ seedDevices } = {}) {
   const previousWslOnline = useRef(null);
   const wslStartPromiseRef = useRef(null);
 
-  const localChecked = useCallback(() => dm.devices.some((d) => d.checked && isLocalUrl(d.url)), [dm]);
+  const localChecked = useCallback(() => findLocalDevice(dm.devices)?.checked === true, [dm]);
 
   const syncLocalTokenAndConnect = useCallback(async () => {
     if (!localChecked()) return false;
     const token = await nativeCapabilities.wsl.readServiceToken();
     if (!token || !localChecked()) return false;
-    if (dm.getDeviceToken('local') !== token) {
-      dm.updateDevice('local', { token });
+    // Only the record at this computer's own service address may hold this token: another
+    // loopback port can be a tunnel to another host.
+    const id = dm.devices.find(isLocalDevice)?.id || dm.addDevice({ ...DEFAULT_LOCAL_DEVICE, token });
+    if (dm.getDeviceToken(id) !== token) {
+      dm.updateDevice(id, { token });
     }
-    dm.connect('local');
+    dm.connect(id);
     return true;
   }, [dm, localChecked]);
 
@@ -888,7 +891,7 @@ export default function App({ seedDevices } = {}) {
   // Issue #234: 客户端显式捕获端口冲突、502、或连接错误，严禁无限挂起在“正在唤醒”中
   useEffect(() => {
     if (wslState !== 'starting') return;
-    const localDev = devices.find((d) => isLocalUrl(d.url));
+    const localDev = findLocalDevice(devices);
     if (localDev?.lastError) {
       const err = String(localDev.lastError);
       setWslState('error');
@@ -901,7 +904,7 @@ export default function App({ seedDevices } = {}) {
   }, [wslState, devices]);
 
   // Re-checking local starts its bootstrap check afresh (unchecking already stopped its link).
-  const previousLocalChecked = useRef(dm.devices.some((d) => d.checked && isLocalUrl(d.url)));
+  const previousLocalChecked = useRef(localChecked());
   useEffect(() => {
     const was = previousLocalChecked.current;
     previousLocalChecked.current = localWslChecked;
@@ -1504,10 +1507,11 @@ export default function App({ seedDevices } = {}) {
   /* ——— 设备 ——— */
   const handleAddDevice = useCallback(({ name, url, token, hostId, routes }) => {
     const label = name || deviceSub(url).split(' · ')[0];
-    // 本期只有 Local：再走一遍 Add Device 覆盖已有的那台本机，不必做编辑对话框（C-007 / R-05）。
-    const locals = dm.devices.filter((d) => isLocalUrl(d.url));
-    if (isLocalUrl(url) && locals.length === 1) {
-      dm.updateDevice(locals[0].id, { name: label, url, token });
+    // 同一端口的回环地址再登记一次就更新原记录；另一个端口可能是通往别的主机的隧道，另起一条（RC-1341）。
+    const known = isLocalUrl(url)
+      && dm.devices.find((d) => isLocalUrl(d.url) && new URL(d.url).port === new URL(url).port);
+    if (known) {
+      dm.updateDevice(known.id, { name: label, url, token });
     } else {
       dm.addDevice({ name: label, url, token, hostId, routes });
     }

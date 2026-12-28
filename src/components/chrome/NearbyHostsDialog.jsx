@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { askWhoami, probeTarget, proveRoute } from '../../core/hostIdentity.js';
-import { isLocalUrl } from '../../core/local.js';
+import { findLocalDevice } from '../../core/local.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 import { createNearbyDiscovery } from '../../core/nearby.js';
 import { parsePairingPayload } from '../../core/pairing.js';
@@ -28,7 +28,7 @@ export default function NearbyHostsDialog({ devices, onConnectPaired, onRegister
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const localUrlRef = useRef(null);
-  localUrlRef.current = devices.find((d) => isLocalUrl(d.url))?.url;
+  localUrlRef.current = findLocalDevice(devices)?.url;
   const openRef = useRef(true);
   useEffect(() => {
     openRef.current = true;
