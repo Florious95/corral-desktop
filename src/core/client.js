@@ -326,11 +326,11 @@ export class Client extends CoreClient {
   attachPreview(ref, path) { return this.sendControl('attach_preview', { ref, path }); }
 
   /** Request one child Agent; the result is delivered through onFrame. */
-  createAgent({ workspace, anchor_ref, provider, name, bypass = false }) {
+  createAgent({ workspace, anchor_ref, provider, name, bypass = false, extra_args }) {
     if (!this.isReady) return null;
     const reqId = this.nextReqId++;
     if (!this.sendControl('create_agent', {
-      req_id: reqId, workspace, anchor_ref, provider, name, bypass,
+      req_id: reqId, workspace, anchor_ref, provider, name, bypass, extra_args,
     })) return null;
     return reqId;
   }

@@ -15,7 +15,7 @@
 import { Client, ClientState } from './client.js';
 import { inferCanonicalProvider, normalizeProvider, DEFAULT_LAUNCHERS } from './providers.js';
 import { uploadImage } from './upload.js';
-import { DEFAULT_LOCAL_DEVICE, isLocalUrl } from './local.js';
+import { DEFAULT_LOCAL_DEVICE, findLocalDevice, isLocalDevice, isLocalUrl } from './local.js';
 import { askWhoami, dialOrder, isHostId, probeTarget, proveRoute } from './hostIdentity.js';
 import { nativeCapabilities } from './nativeCapabilities.js';
 import { buildPairingPayload } from './pairing.js';
@@ -320,7 +320,7 @@ export class DeviceManager {
 
   /**
    * Link every checked device (an explicit empty selection links none).
-   * `deferTokenlessLocal`: a loopback device without a token waits for one
+   * `deferTokenlessLocal`: this computer's own service without a token waits for one
    * (updateDevice) instead of opening an anonymous connection.
    */
   connectAll({ deferTokenlessLocal = false } = {}) {
@@ -405,16 +405,17 @@ export class DeviceManager {
 
   /**
    * Explicitly hand pairing material to the QR modal. Prefer a reachable
-   * non-loopback device, then fall back to a configured loopback entry.
-   * If local host identity is known, binds host_id and metadata (Issue #207); a paired
+   * non-loopback device, then fall back to this computer's record.
+   * If that record's host identity is known, binds host_id and metadata (Issue #207); a paired
    * remote host carries its own identity and every route.
    * @returns {{v:number,url:string,token:string,ts_authkey:string,candidates:string[],host_id?:string,port?:number,name?:string}|null}
    */
   createPairingPayload() {
     const withToken = this._devices.filter((d) => typeof d.token === 'string' && d.token.length > 0);
-    const source = withToken.find((d) => !isLocalUrl(d.url)) || withToken[0];
+    const local = findLocalDevice(this._devices);
+    const source = withToken.find((d) => !isLocalUrl(d.url)) || withToken.find((d) => d === local) || withToken[0];
     if (!source) return null;
-    const identity = isLocalUrl(source.url) ? this._localHostIdentity : null;
+    const identity = source === local ? this._localHostIdentity : null;
     const routes = source.hostId ? dialList(source) : [];
     try {
       if (routes.length > 0) {
@@ -441,7 +442,7 @@ export class DeviceManager {
 
   /** Return a token-free QR draft when the local endpoint needs manual pairing. */
   createPairingDraft() {
-    const source = this._devices.find((d) => isLocalUrl(d.url)) || this._devices[0];
+    const source = findLocalDevice(this._devices) || this._devices[0];
     if (!source) return null;
     const identity = isLocalUrl(source.url) ? this._localHostIdentity : null;
     return {
@@ -478,7 +479,7 @@ export class DeviceManager {
    * Eagerly or on-demand fetch local daemon identity from /pair/whoami (Issue #207).
    */
   async fetchLocalHostIdentity() {
-    const localDevice = this._devices.find((d) => isLocalUrl(d.url)) || this._devices[0];
+    const localDevice = findLocalDevice(this._devices) || this._devices[0];
     if (!localDevice) return null;
     const fetchFn = this.fetchImpl || globalThis.fetch;
     if (typeof fetchFn !== 'function') return null;
@@ -510,7 +511,7 @@ export class DeviceManager {
   /** Persist a manually supplied secure token for the next pairing handoff. */
   savePairingToken(token) {
     if (typeof token !== 'string' || token.length === 0) return false;
-    const source = this._devices.find((d) => isLocalUrl(d.url)) || this._devices[0];
+    const source = findLocalDevice(this._devices) || this._devices[0];
     if (!source) return false;
     source.token = token;
     this._persistDevices();
@@ -556,10 +557,13 @@ export class DeviceManager {
           // R1: 以 listing/list_delta 为全局单一真相源，绝不让旧 level2 压制全局状态
           // R4: 状态闭集归一化
           const effectiveSession = s.status ? s : (detail || s);
-          const status = isFresh ? normalizeSessionStatus(effectiveSession, x) : 'unknown';
           const title = s.title || detail?.title || x?.title || '';
-          const provider = x?.provider !== undefined ? x.provider : (s.provider || detail?.provider);
           const name = detail?.name ?? s.name;
+          // level2 is newer than listing when it supplies a provider; if its
+          // field is absent, retain the reliable listing DTO value.
+          const provider = providerOf(name, x?.provider !== undefined ? x.provider : (s.provider || detail?.provider));
+          // A plain terminal is neither busy nor idle, whatever the host reports.
+          const status = isFresh && provider !== 'terminal' ? normalizeSessionStatus(effectiveSession, x) : 'unknown';
 
           group.sessions.push({
             uid,
@@ -573,9 +577,9 @@ export class DeviceManager {
             title,
             status,
             state: status,
-            // level2 is newer than listing when it supplies a provider; if its
-            // field is absent, retain the reliable listing DTO value.
-            provider: providerOf(name, provider),
+            // Only the listing says which team a session is in; level2 and names never do.
+            team: s.team || '',
+            provider,
             ...(s.conversation !== undefined ? { conversation: s.conversation } : {}),
             ...(s.conversation_mode !== undefined ? { conversation_mode: s.conversation_mode } : {}),
           });
@@ -709,10 +713,10 @@ export class DeviceManager {
   }
 
   /** Request a new Agent on the exact device/workspace/anchor selected by UI. */
-  createAgent({ deviceId, workspace, anchorRef, provider, name, bypass = false }) {
+  createAgent({ deviceId, workspace, anchorRef, provider, name, bypass = false, extraArgs }) {
     const client = this._clients.get(deviceId);
     const reqId = client?.createAgent({
-      workspace, anchor_ref: anchorRef, provider, name, bypass,
+      workspace, anchor_ref: anchorRef, provider, name, bypass, ...(extraArgs ? { extra_args: extraArgs } : {}),
     });
     if (reqId === null || reqId === undefined) return null;
     const key = `${deviceId}::${reqId}`;
@@ -868,7 +872,7 @@ export class DeviceManager {
       this._emitDevices();
       return;
     }
-    if (local && token.length === 0 && this._deferTokenlessLocal) {
+    if (isLocalDevice(d) && token.length === 0 && this._deferTokenlessLocal) {
       this._status.set(deviceId, { state: ClientState.STOPPED, lastError: null });
       this._emitDevices();
       return;

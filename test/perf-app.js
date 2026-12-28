@@ -6,6 +6,7 @@ import { setNativeEngineForTests } from '../src/core/nativeCapabilities.js';
 import { setDisableWebglForTests } from '../src/term/webglRenderer.js';
 import { KEYS } from '../src/core/store.js';
 import { DeviceManager } from '../src/core/devices.js';
+import { DEFAULT_LOCAL_DEVICE } from '../src/core/local.js';
 import * as w from '../src/lib/workspaceLayout.js';
 
 const { default: App } = await import('../src/App.jsx');
@@ -28,8 +29,10 @@ export const listing = (sessions) => [{ cwd: CWD, session_count: sessions.length
  * hosts: { A: Session[], B: Session[] }; every one is checked, connected and listed before this resolves.
  * login: how long after the first pane is on the page the hosts answer, or null for right away; beforeLogin runs
  * just before that. phone: a phone is attached to every session; null leaves it to the test to say.
+ * localOff: this computer's own service is unchecked. Checked, its WSL card takes the stage until a host is online,
+ * so the panes are built again after that; unchecked, the panes on the page before the link are the ones that stay.
  */
-export async function openApp(t, { hosts, tabs, active = tabs[0].id, stage = { width: 900, height: 600 }, login = null, beforeLogin, phone = false }) {
+export async function openApp(t, { hosts, tabs, active = tabs[0].id, stage = { width: 900, height: 600 }, login = null, beforeLogin, phone = false, localOff = false }) {
   Object.assign(page.stage, stage);
   const sockets = [];
   globalThis.WebSocket = class extends MemoryWire { constructor(url) { super(url); sockets.push(this); } };
@@ -38,7 +41,7 @@ export async function openApp(t, { hosts, tabs, active = tabs[0].id, stage = { w
   let manager;
   const connectAll = DeviceManager.prototype.connectAll;
   const mocked = t.mock.method(DeviceManager.prototype, 'connectAll', function (...a) { manager = this; return connectAll.apply(this, a); });
-  const view = page.show(createElement(App, { seedDevices: devices.filter((d) => hosts[d.id]) }));
+  const view = page.show(createElement(App, { seedDevices: [...devices.filter((d) => hosts[d.id]), ...(localOff ? [DEFAULT_LOCAL_DEVICE] : [])] }));
   t.after(async () => { view.close(); manager?.disconnectAll(); mocked.mock.restore(); await page.sleep(5); });
   const wire = (id) => sockets.filter((s) => new URL(s.url).hostname === `${id.toLowerCase()}.qa.invalid`).at(-1);
   const attached = (id, sessions, hasMobile) => {

@@ -57,6 +57,8 @@ test('every inferred key has a label and an icon slug pair', () => {
     const slug = PROVIDER_ICON_SLUG[k];
     assert.ok(slug && typeof slug.active === 'string' && typeof slug.idle === 'string', `slug for ${k}`);
   }
+  for (const k of CANONICAL_PROVIDERS.filter((p) => p !== 'unknown')) assert.ok(PROVIDER_LABEL[k] && PROVIDER_ICON_SLUG[k], `label and slug for ${k}`);
+  assert.ok(PROVIDER_LABEL.terminal, 'a plain terminal has a name of its own');
   // Both maps cover the same key set (UI-SPEC §8.2 table).
   assert.deepEqual(Object.keys(PROVIDER_LABEL).sort(), Object.keys(PROVIDER_ICON_SLUG).sort());
 });
@@ -68,8 +70,8 @@ test('providerLabel falls back to the raw session name', () => {
 });
 
 test('canonical provider normalization is exact and fail-closed', () => {
-  assert.deepEqual(CANONICAL_PROVIDERS, ['claude_code', 'codex', 'copilot', 'grok', 'cursor', 'pi', 'kiro_cli', 'aider', 'goose', 'opencode', 'antigravity', 'unknown']);
-  for (const value of ['claude_code', 'claude-code', 'claude', 'codex', 'copilot', 'grok', 'cursor', 'pi', 'kiro_cli', 'aider', 'goose', 'opencode', 'antigravity', 'unknown']) {
+  assert.deepEqual(CANONICAL_PROVIDERS, ['claude_code', 'codex', 'copilot', 'grok', 'cursor', 'pi', 'kiro_cli', 'aider', 'goose', 'opencode', 'antigravity', 'terminal', 'unknown']);
+  for (const value of ['claude_code', 'claude-code', 'claude', 'codex', 'copilot', 'grok', 'cursor', 'pi', 'kiro_cli', 'aider', 'goose', 'opencode', 'antigravity', 'terminal', 'unknown']) {
     assert.equal(normalizeProvider(value), value === 'claude' || value === 'claude-code' ? 'claude_code' : value);
   }
   for (const value of [undefined, null, '', 'openai', 'codex-test', 'Claude Code']) {
