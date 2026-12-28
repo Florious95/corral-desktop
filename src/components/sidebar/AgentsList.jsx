@@ -2,8 +2,9 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ProviderIcon from './ProviderIcon.jsx';
 import { StarIcon, CheckIcon } from '../../lib/icons.jsx';
-import { AGENT_ROW_HEIGHT as ROW, sortAgents, visibleWindow } from './agentWindow.js';
-import { keepBottomDistance, orderRows } from '../../lib/sidebarOrder.js';
+import { AGENT_ROW_HEIGHT as ROW, visibleWindow } from './agentWindow.js';
+import { keepBottomDistance } from '../../lib/sidebarOrder.js';
+import { teamRows } from '../../lib/teamRows.js';
 import { sweepPicks } from './sweep.js';
 import './pick.css';
 import { deviceBadgeText } from '../../lib/deviceBadge.js';
@@ -88,8 +89,85 @@ const AgentRow = memo(function AgentRow({
 }, sameAgentRow);
 
 /**
+ * 文字墨迹的重心比基线低多少（CSS px，高于基线为负）。行框、基线和字体的上下沿都说明不了字画在哪里，
+ * 所以按同样的字体离屏画一遍，以每个像素的深浅加权。
+ */
+function inkBelowBaseline(el) {
+  const { fontWeight, fontSize, fontFamily } = getComputedStyle(el);
+  const scale = window.devicePixelRatio;
+  const size = parseFloat(fontSize) * scale;
+  const font = `${fontWeight} ${size}px ${fontFamily}`;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.font = font;
+  let text = el.textContent;
+  if (el.scrollWidth > el.clientWidth) {
+    // 放不下时只画得出省略号之前的部分。
+    const shown = Array.from(text).slice(0, el.clientWidth);
+    while (shown.length > 1 && ctx.measureText(`${shown.join('')}…`).width > el.clientWidth * scale) shown.pop();
+    text = `${shown.join('')}…`;
+  }
+  canvas.width = Math.ceil(ctx.measureText(text).width) + 2;
+  canvas.height = Math.ceil(size * 3);
+  ctx.font = font; // 改画布尺寸会清掉字体
+  const baseline = Math.round(size * 2);
+  ctx.fillText(text, 1, baseline);
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  let ink = 0;
+  let moment = 0;
+  for (let i = 3; i < data.length; i += 4) {
+    ink += data[i];
+    moment += data[i] * (Math.floor(i / 4 / canvas.width) + 0.5);
+  }
+  return ink ? (moment / ink - baseline) / scale : 0;
+}
+
+/** 团队标题：只是一行文字，不接任何手势；点它与点列表空白处相同。 */
+const TeamHeading = memo(function TeamHeading({ team, folder, count, top }) {
+  const rowRef = useRef(null);
+  // 团队名、目录名与会话数各自让墨迹重心落在行的中线上。行宽变化会改变省略后画出的字，换到缩放比例
+  // 不同的屏幕会改变基线取整的位置，所以按物理像素观察。
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const observer = new ResizeObserver(() => {
+      const scale = window.devicePixelRatio;
+      const rest = row.parentElement.getBoundingClientRect().top + top; // 动画停下后这一行的位置
+      for (const el of row.children) {
+        el.style.transform = '';
+        const probe = document.createElement('i'); // 空的行内块，底边就是基线
+        probe.style.display = 'inline-block';
+        el.prepend(probe);
+        const baseline = rest + probe.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
+        probe.remove();
+        // 字总是画在整数物理像素的基线上，半个像素进位；0.01 抵掉浮点误差。
+        const painted = Math.round(baseline * scale + 0.01) / scale;
+        el.style.transform = `translateY(${rest + ROW / 2 - painted - inkBelowBaseline(el)}px)`;
+      }
+    });
+    observer.observe(row, { box: 'device-pixel-content-box' });
+    return () => observer.disconnect();
+  }, [team, folder, count, top]);
+  return (
+    <div
+      ref={rowRef}
+      className="agents-team"
+      role="heading"
+      aria-level={3}
+      aria-label={[team, folder, `${count} 个会话`].filter(Boolean).join('，')}
+      style={{ top }}
+    >
+      <span className="agents-team-name" aria-hidden="true">{team}</span>
+      {folder ? <span className="agents-team-folder" aria-hidden="true">{folder}</span> : null}
+      <span className="agents-team-count" aria-hidden="true">{count}</span>
+    </div>
+  );
+});
+
+/**
  * @param {Object} props
  * @param {Array}  props.agents                        可见集合，收藏项靠近起始边
+ * @param {boolean} [props.grouped]                    按目录与团队归组；收藏视图不归组
+ * @param {boolean} [props.showFolder]                 团队标题写目录名（全部空间）
  * @param {'topDown'|'bottomUp'} [props.sidebarOrder]
  * @param {{uid:string}|null} [props.reveal]           侧栏跟随：换新对象时把该行滚到可见
  * @param {Object<string,boolean>} [props.closing]     key → 正在播关闭动画
@@ -101,6 +179,8 @@ const AgentRow = memo(function AgentRow({
  */
 export default function AgentsList({
   agents,
+  grouped = true,
+  showFolder = false,
   sidebarOrder = 'topDown',
   bottomScrollRef,
   reveal = null,
@@ -143,9 +223,12 @@ export default function AgentsList({
     const { scrollTop } = event.currentTarget;
     setScroll((prev) => prev.scrollTop === scrollTop ? prev : { ...prev, scrollTop });
   }, []);
-  const sorted = useMemo(() => orderRows(sortAgents(agents), sidebarOrder), [agents, sidebarOrder]);
-  const tops = useMemo(() => new Map(sorted.map((ag, i) => [ag.key, i * ROW])), [sorted]);
-  const totalHeight = sorted.length * ROW;
+  const rows = useMemo(
+    () => teamRows(agents, { order: sidebarOrder, grouped, showFolder }),
+    [agents, sidebarOrder, grouped, showFolder],
+  );
+  const tops = useMemo(() => new Map(rows.map((row, i) => [row.key, i * ROW])), [rows]);
+  const totalHeight = rows.length * ROW;
   const scrollHeight = Math.max(totalHeight, vpH);
   const maxTop = scrollHeight - vpH;
   const switched = scroll.order !== sidebarOrder;
@@ -191,13 +274,17 @@ export default function AgentsList({
     const row = e.currentTarget.getBoundingClientRect();
     const column = hostRef.current.getBoundingClientRect();
     const viewport = viewportRef.current.getBoundingClientRect();
-    const keys = sorted.map((agent) => agent.key);
-    const press = tops.get(ag.key) / ROW;
+    const keys = rows.filter((r) => r.type === 'agent').map((r) => r.key);
+    const pressRow = tops.get(ag.key) / ROW;
+    const press = keys.indexOf(ag.key);
     let last = press;
     const sweep = (x, y, moved) => {
       if ((moved || swept.current) && x >= column.left && x <= column.right && y >= viewport.top && y < viewport.bottom) {
-        const index = press + Math.floor((y - row.top) / ROW);
-        if (index >= 0 && index < keys.length && index !== last) {
+        const at = pressRow + Math.floor((y - row.top) / ROW);
+        // 标题不是会话：停在标题上时，算沿途最后一条会话。
+        const passed = rows[at]?.type === 'team' ? rows[at < pressRow ? at + 1 : at - 1] : rows[at];
+        const index = passed ? keys.indexOf(passed.key) : -1;
+        if (index >= 0 && index !== last) {
           swept.current = true;
           last = index;
           onPicksChange(sweepPicks(keys, press, index));
@@ -206,15 +293,15 @@ export default function AgentsList({
       return swept.current;
     };
     onPointerDown?.(e, ag, { row, right: column.right, sweep });
-  }, [closing, sorted, tops, onPicksChange, onPointerDown]);
+  }, [closing, rows, tops, onPicksChange, onPointerDown]);
 
   const handleClick = useCallback((key, gesture) => {
     if (!swept.current) onOpen(key, gesture);
   }, [onOpen]);
 
-  const { start, end } = visibleWindow(sorted.length, renderTop, vpH);
-  const windowed = sorted.slice(start, end);
-  // 倒序收藏时只改 top；移动 DOM 节点会重播 rowIn，打断滑动。扫选仍按 sorted 的视觉顺序。
+  const { start, end } = visibleWindow(rows.length, renderTop, vpH);
+  const windowed = rows.slice(start, end);
+  // 倒序收藏时只改 top；移动 DOM 节点会重播 rowIn，打断滑动。扫选仍按 rows 的视觉顺序。
   if (bottomUp) windowed.sort((a, b) => a.key.localeCompare(b.key));
 
   return (
@@ -223,7 +310,7 @@ export default function AgentsList({
       ref={hostRef}
       onClick={picks.length ? () => onPicksChange([]) : undefined}
       onContextMenuCapture={picks.length ? (e) => {
-        const uids = sorted.filter((ag) => picks.includes(ag.key)).map((ag) => ag.key);
+        const uids = rows.filter((row) => picks.includes(row.key)).map((row) => row.key);
         onContextMenu(e, null, { picks, uids });
       } : undefined}
       style={bottomUp ? { display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' } : undefined}
@@ -238,20 +325,22 @@ export default function AgentsList({
           className="agents-track"
           style={{ height: totalHeight, marginTop: bottomUp && totalHeight ? scrollHeight - totalHeight : 0 }}
         >
-          {windowed.map((ag) => (
+          {windowed.map(({ type, key, agent, team, folder, count }) => (type === 'team' ? (
+            <TeamHeading key={key} team={team} folder={folder} count={count} top={tops.get(key)} />
+          ) : (
             <AgentRow
-              key={ag.key}
-              agent={ag}
-              top={tops.get(ag.key)}
-              isActive={!picks.length && activeUid === ag.key}
-              isPicked={picks.includes(ag.key)}
-              isClosing={!!closing[ag.key]}
+              key={key}
+              agent={agent}
+              top={tops.get(key)}
+              isActive={!picks.length && activeUid === key}
+              isPicked={picks.includes(key)}
+              isClosing={!!closing[key]}
               onOpen={handleClick}
               onContextMenu={onContextMenu}
               multiDevice={multiDevice}
               onPointerDown={handlePress}
             />
-          ))}
+          )))}
         </div>
         {agents.length === 0 ? (
           <div className="agents-empty">

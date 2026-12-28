@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import * as page from './perf-dom.js';
+import { openApp, leaf, tab, session, uid } from './perf-app.js';
 import {
   encodeControl,
   decodeControl,
@@ -11,6 +13,8 @@ import { DeviceManager } from '../src/core/devices.js';
 import { MOBILE_GRID, PRESENCE_MODE } from '../src/core/presence.js';
 import { SameWidthController } from '../src/term/sameWidth.js';
 import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
+
+const { default: ContextMenu } = await import('../src/components/chrome/ContextMenu.jsx');
 
 test('protocol codec: subscribe encodes client_type and retain_pane_size; presence_update validates strictly', () => {
   // 1. subscribe 帧携带多端协同与尺寸驻留扩展字段
@@ -364,65 +368,36 @@ test('gate synchronization on disconnect: updates gate.grid & gate.sent to 44x46
   assert.equal(gate.acceptDelta(), true);
 });
 
-test('R2 & R4 (P1): presence false does not loop (deduped takeover) and reflow respects active mobile presence', () => {
-  // 1. R2 验证：重复 false 门禁测试
-  let currentMode = PRESENCE_MODE.AVOIDANCE;
-  const sentSubscriptions = [];
-  const handlePresenceUpdate = (evt) => {
-    if (evt.hasMobile) {
-      if (currentMode !== PRESENCE_MODE.AVOIDANCE) {
-        currentMode = PRESENCE_MODE.AVOIDANCE;
-        sentSubscriptions.push({ reason: 'presence_avoidance', rows: 44, cols: 46 });
-      }
-    } else {
-      // 仅在首次切入接管态时才触发一次
-      if (currentMode !== PRESENCE_MODE.TAKEOVER) {
-        currentMode = PRESENCE_MODE.TAKEOVER;
-        sentSubscriptions.push({ reason: 'takeover', rows: 32, cols: 112 });
-      }
-    }
+test('R2 & R4 (P1): in the production page a repeated "no phone" takes over once, and "适应当前窗口" leaves a watching phone its size', async (t) => {
+  const DESKTOP = `${Math.floor(900 / 8)}x40`, PHONE = '46x44', A = (ref) => uid('A', ref);
+  const p = await openApp(t, { hosts: { A: [session('s1'), session('s2')] }, tabs: [tab('s1', leaf(A('s1')))], phone: true });
+  const rest = async () => { await page.settle(); await page.sleep(300); await page.settle(); };
+  const asked = () => p.wire('A').sent.filter((f) => ['subscribe', 'resize'].includes(f.type) && f.payload.ref === 's2').map((f) => `${f.type} ${f.payload.cols}x${f.payload.rows}`);
+  const phone = async (there) => { p.attached('A', [{ ref: 's2' }], there); await rest(); };
+  const fit = async () => {
+    p.stage().onPaneMenu({ preventDefault() {}, stopPropagation() {}, clientX: 300, clientY: 300 }, A('s2'));
+    await page.settle();
+    page.propsOf(ContextMenu).items.find((item) => item.label === '适应当前窗口').onClick();
+    await rest();
   };
+  // Opened while the phone is known to watch, so nothing here depends on how the phone came.
+  p.side().onOpenAgent(p.side().agents.find((x) => x.ref === 's2').key, 'double');
+  await rest();
+  const sizes = [`subscribe ${PHONE}`];
+  assert.deepEqual(asked(), sizes);
 
-  // 手机离开：第 1 次收到 false，发出 1 次接管订阅
-  handlePresenceUpdate({ hasMobile: false });
-  assert.equal(sentSubscriptions.length, 1);
-  assert.equal(sentSubscriptions[0].reason, 'takeover');
+  await fit();
+  sizes.push(`subscribe ${PHONE}`);
+  assert.deepEqual(asked(), sizes, 'R4: with a phone watching, only the size of the phone is asked for');
+  assert.equal(p.terminal(A('s2')).term.cols, 46, 'and the terminal keeps it');
 
-  // 服务端连续推送第 2 次、第 3 次 false
-  handlePresenceUpdate({ hasMobile: false });
-  handlePresenceUpdate({ hasMobile: false });
-  // 核心断言 R2：重复 false 绝不产生额外订阅，总订阅数严格仍为 1，杜绝循环风暴！
-  assert.equal(sentSubscriptions.length, 1, 'Duplicate false presence must NOT issue additional subscriptions');
+  await phone(false);
+  sizes.push(`subscribe ${DESKTOP}`);
+  assert.deepEqual(asked(), sizes, 'the phone has left: the desktop takes over');
+  for (let i = 0; i < 3; i += 1) await phone(false);
+  assert.deepEqual(asked(), sizes, 'R2: being told again sends nothing');
 
-  // 2. R4 验证：手机在线时手动“适应当前窗口”绝不下发桌面尺寸
-  currentMode = PRESENCE_MODE.AVOIDANCE;
-  sentSubscriptions.length = 0;
-
-  const handleManualReflow = (requestedDesktopRows, requestedDesktopCols) => {
-    // R4 门禁：当手机在线时，严禁下发桌面大尺寸，仅允许 46x44 恢复
-    if (currentMode === PRESENCE_MODE.AVOIDANCE || currentMode === PRESENCE_MODE.UNKNOWN) {
-      sentSubscriptions.push({ reason: 'reflow_mobile_recover', rows: 44, cols: 46 });
-      return;
-    }
-    sentSubscriptions.push({ reason: 'reflow', rows: requestedDesktopRows, cols: requestedDesktopCols });
-  };
-
-  // 用户在手机在线时点击右键【适应当前窗口】
-  handleManualReflow(32, 112);
-  assert.equal(sentSubscriptions.length, 1);
-  // 核心断言 R4：发出的尺寸绝对不是桌面 32x112，而是严格维持 44x46 手机尺寸！
-  assert.equal(sentSubscriptions[0].rows, 44);
-  assert.equal(sentSubscriptions[0].cols, 46);
-  assert.equal(sentSubscriptions[0].reason, 'reflow_mobile_recover');
-
-  // 仅当手机退出 (takeover) 后，点击才允许铺满桌面
-  currentMode = PRESENCE_MODE.TAKEOVER;
-  sentSubscriptions.length = 0;
-  handleManualReflow(32, 112);
-  assert.equal(sentSubscriptions.length, 1);
-  assert.equal(sentSubscriptions[0].rows, 32);
-  assert.equal(sentSubscriptions[0].cols, 112);
-  assert.equal(sentSubscriptions[0].reason, 'reflow');
+  await fit();
+  sizes.push(`subscribe ${DESKTOP}`);
+  assert.deepEqual(asked(), sizes, 'without a phone the pane fits the window');
 });
-
-

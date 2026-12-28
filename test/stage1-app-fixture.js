@@ -6,7 +6,7 @@ import { setNativeEngineForTests,resetNativeEngineForTests } from '../src/core/n
 import { DeviceManager } from '../src/core/devices.js';
 import { KEYS } from '../src/core/store.js';
 import { Fragment,Portal,loadComponentModules,mount,signals,elements,find,drawn,override,event } from './stage1-v2-component-fixture.js';
-import { MemoryWire,uid,CWD,devices,storage,until } from './stage1-v2-wire-fixture.js';
+import { MemoryWire,uid,CWD,devices,rows,storage,until } from './stage1-v2-wire-fixture.js';
 
 export const leaf=uid=>({kind:'leaf',uid});
 export const split=(a,b,ratio=.5)=>({kind:'split',axis:'x',ratio,first:a,second:b});
@@ -90,7 +90,52 @@ export function stageOf(f) {
   return s.render();
 }
 
-export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fetchImpl,width=900,nodes=false,shell={},seed=[]}={}){
+/**
+ * Hosts that listen on this computer, by port: { token, refs: string[], busy?: true }. Each lets in only who
+ * knows its own token and keeps every token it was sent in `got` ('' for a caller that sent none); `calls` counts the
+ * connections. serve() answers whatever the App has asked so far; a busy host turns the next caller away.
+ */
+export function loopbackHosts(f,byPort) {
+  const read=new Map();
+  for(const h of Object.values(byPort))Object.assign(h,{got:[],calls:0});
+  const portOf=s=>new URL(s.url).port;
+  return {
+    serve(){
+      for(const s of f.sockets){
+        const host=byPort[portOf(s)];
+        if(!host||s.readyState>1)continue;
+        if(s.readyState===0){host.calls++;s.open();}
+        for(let n=read.get(s)??0;n<s.sent.length&&s.readyState===1;read.set(s,++n)){
+          const {type,payload}=s.sent[n];
+          if(n===0)host.got.push(type==='auth'?payload.token:'');
+          if(type==='auth'){
+            const ok=payload.token===host.token&&!host.busy;
+            host.busy=false;
+            if(ok)s.accept();
+            else{s.receive('auth_ack',{ok:false,reason:'invalid token'});s.drop();}
+          }
+          if(type==='list')s.full([{cwd:CWD,session_count:host.refs.length,sessions:rows(host.refs)}]);
+        }
+      }
+      f.run();
+    },
+    /** Every connection to a port is lost. */
+    drop(port){for(const s of f.sockets)if(portOf(s)===String(port)&&s.readyState===1)s.drop();f.run();},
+  };
+}
+
+/** WSL as the desktop shell reports it when all is well. `calls` keeps what the App asked for; a gate holds the start. */
+export function wslService(token,{installed=true}={}) {
+  const s={token,gate:null,calls:[],
+    async checkEnvironment(){s.calls.push('check');return {wsl_installed:true,ubuntu_installed:true,ubuntu_running:true,tmux_installed:true,service_installed:installed,service_running:installed,wsl_ip:null};},
+    async installService(){s.calls.push('install');installed=true;},
+    async startService(name){s.calls.push(`start ${name}`);await s.gate;},
+    async readServiceToken(){s.calls.push('token');return s.token;},
+  };
+  return s;
+}
+
+export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data,wsl,fetchImpl,width=900,nodes=false,shell={},seed=[],records}={}){
   loadComponentModules(t);
   const mem=data??storage(),win=Object.assign(signals(),{screen:{availWidth:1280,availHeight:780},outerWidth:900,outerHeight:600},shell),watched=new Map(),raf=new Map(),sockets=[],native=[];
   const managers=new Set();
@@ -120,7 +165,7 @@ export async function fixture(t,{platform='qa-web',layout,checked=['A','B'],data
     finally{resetNativeEngineForTests();restore();}
   });
   const local={id:'local',name:'Local QA',url:'ws://127.0.0.1:9900/ws',token:''};
-  const seedDevices=[...devices,local,...seed];
+  const seedDevices=records??[...devices,local,...seed]; // records: exactly what was saved
   mem.setItem(KEYS.checkedDevices,JSON.stringify(checked));
   if(layout)mem.setItem(w.MULTI_WORKSPACE_STORAGE_KEY,w.serializeWorkspace(layout));
   const [{default:App},{default:Sidebar},{default:SplitPanes},{default:AgentsList},{default:TerminalPane},{default:TabBar},

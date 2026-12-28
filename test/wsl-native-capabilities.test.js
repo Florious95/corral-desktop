@@ -8,6 +8,8 @@ import {
   setNativeEngineForTests,
   resetNativeEngineForTests,
 } from '../src/core/nativeCapabilities.js';
+import { fixture, loopbackHosts, wslService } from './stage1-app-fixture.js';
+import { MemoryWire, storage, until } from './stage1-v2-wire-fixture.js';
 
 test('nativeCapabilities.wsl.checkEnvironment returns safe default status structure in mock environment', async () => {
   resetNativeEngineForTests();
@@ -372,12 +374,6 @@ test('App.jsx integrates fast, idempotent WSL startup and single-flight connecti
   // 4. 条件渲染保护：仅在 Windows 且本地未连接、没有对话视图在显示且非 idle 时展示引导卡片
   assert.match(appJsx, /isWindows && !anyDeviceOnline && !conversing && wslState !== 'idle'/);
   assert.match(appJsx, /<WslBootstrapCard/);
-
-  // 5. 自动获取并注入 Local 令牌直通认证
-  assert.match(appJsx, /const syncLocalTokenAndConnect = useCallback/);
-  assert.match(appJsx, /nativeCapabilities\.wsl\.readServiceToken\(\)/);
-  assert.match(appJsx, /dm\.updateDevice\('local', \{ token \}\)/);
-  assert.match(appJsx, /dm\.connect\('local'\)/);
 });
 
 test('an online device cannot suppress the local WSL version check on startup', async () => {
@@ -445,72 +441,39 @@ test('WSL startup installs only when missing and never restarts a ready daemon',
   assert.equal(currentState, 'starting');
 });
 
-test('WSL end-to-end auto-healing flow from missing service to direct connect', async () => {
-  let step = 'init';
-  let mockEnvStatus = {
-    wsl_installed: true,
-    ubuntu_installed: true,
-    tmux_installed: true,
-    service_installed: false,
-    service_running: false,
-    wsl_ip: '172.28.14.2',
+/** The production page on Windows with one saved device, this computer. The service on 9900 is simulated and takes `accepts` only. */
+async function onWindows(t, { saved = '', accepts = SERVICE_TOKEN, wsl, host = {} } = {}) {
+  const f = await fixture(t, { platform: 'windows', wsl, checked: ['local'], records: [{ id: 'local', name: 'Local', url: 'ws://127.0.0.1:9900/ws', token: saved }] });
+  const service = { token: accepts, refs: ['agent'], ...host };
+  const net = loopbackHosts(f, { 9900: service });
+  const wait = (cond, label) => until(() => { net.serve(); return cond(); }, label, 6000);
+  return {
+    f, service, wait,
+    card: () => f.lookup(f.WslBootstrapCard),
+    online: () => wait(() => f.manager().devices[0].state === 'ready' && f.side().spaces.some((sp) => sp.sessions.some((x) => x.uid === 'local::agent')), 'this computer is online with its session'),
   };
-  let tokenInjected = null;
-  let localConnected = false;
+}
+const SERVICE_TOKEN = 'token-of-the-service', PREPARED = ['check', 'start agentmirrord', 'token'];
 
-  const mockNative = {
-    wsl: {
-      checkEnvironment: async () => ({ ...mockEnvStatus }),
-      installService: async () => {
-        step = 'installed';
-        mockEnvStatus.service_installed = true;
-      },
-      startService: async () => {
-        step = 'started';
-        mockEnvStatus.service_running = true;
-      },
-      readServiceToken: async () => 'zero-touch-auth-token-999',
-    },
-  };
-
-  const mockDeviceManager = {
-    devices: [{ id: 'local', url: 'ws://127.0.0.1:9900/ws', state: 'offline' }],
-    hasDeviceToken: () => Boolean(tokenInjected),
-    updateDevice: (id, patch) => {
-      if (id === 'local' && patch.token) tokenInjected = patch.token;
-    },
-    connect: (id) => {
-      if (id === 'local') localConnected = true;
-      return true;
-    },
-  };
-
-  // 模拟整套 checkAndHealWsl 全自动流转
-  let wslState = 'idle';
-  const status = await mockNative.wsl.checkEnvironment();
-  if (!status.service_installed) {
-    wslState = 'installing';
-    await mockNative.wsl.installService();
+// Contract: shared:wsl/handover, win:diff/device/local-service, win:diff/host/localbridge.
+test('WSL end-to-end auto-healing flow from missing service to direct connect', async (t) => {
+  for (const [name, installed, calls] of [['the service is missing', false, ['check', 'install', 'start agentmirrord', 'token']], ['the service is installed', true, PREPARED]]) {
+    await t.test(name, async (t) => {
+      const wsl = wslService(SERVICE_TOKEN, { installed });
+      const s = await onWindows(t, { wsl });
+      await s.online();
+      assert.deepEqual(wsl.calls, calls);
+      assert.deepEqual(s.service.got, [SERVICE_TOKEN], 'the first thing the service hears is its token');
+      assert.equal(s.f.manager().getDeviceToken('local'), SERVICE_TOKEN);
+      assert.equal(s.card(), undefined, 'the card has made room for the stage');
+    });
   }
-  wslState = 'starting';
-  await mockNative.wsl.startService('agentmirrord');
-  const token = await mockNative.wsl.readServiceToken();
-  if (token) {
-    mockDeviceManager.updateDevice('local', { token });
-    mockDeviceManager.connect('local');
-  }
-
-  assert.equal(step, 'started');
-  assert.equal(mockEnvStatus.service_installed, true);
-  assert.equal(mockEnvStatus.service_running, true);
-  assert.equal(tokenInjected, 'zero-touch-auth-token-999');
-  assert.equal(localConnected, true);
-  assert.equal(wslState, 'starting');
 });
 
 test('DeviceManager supports hasDeviceToken, getDeviceToken, and connect', async () => {
   const { DeviceManager } = await import('../src/core/devices.js');
-  const dm = new DeviceManager({ autoLocal: true, autoConnect: false });
+  const wires = [];
+  const dm = new DeviceManager({ autoLocal: true, storage: storage(), wsFactory: (url) => { wires.push(new MemoryWire(url)); return wires.at(-1); } });
 
   // 默认 local device token 为空
   assert.equal(dm.hasDeviceToken('local'), false);
@@ -521,61 +484,46 @@ test('DeviceManager supports hasDeviceToken, getDeviceToken, and connect', async
   assert.equal(dm.hasDeviceToken('local'), true);
   assert.equal(dm.getDeviceToken('local'), 'auth-token-xyz');
 
-  // connect('local') 成功调用
-  const connected = dm.connect('local');
-  assert.equal(connected, true);
+  // connect('local') 拨号本机服务，并以这份令牌认证
+  assert.equal(dm.connect('local'), true);
+  assert.deepEqual(wires.map((w) => w.url), ['ws://127.0.0.1:9900/ws']);
+  wires[0].open();
+  assert.deepEqual(wires[0].of('auth').map((p) => p.token), ['auth-token-xyz']);
+  dm.disconnectAll();
 });
 
-test('syncLocalTokenAndConnect auto-injects service token and transitions state', async () => {
-  let updatedToken = null;
-  let connectCalled = false;
-  let state = 'starting';
-  let errorMsg = '';
-
-  const mockDm = {
-    devices: [{ id: 'local', url: 'ws://127.0.0.1:9900/ws' }],
-    hasDeviceToken: () => Boolean(updatedToken),
-    updateDevice: (id, patch) => {
-      if (id === 'local') updatedToken = patch.token;
-    },
-    connect: (id) => {
-      if (id === 'local') connectCalled = true;
-    },
-  };
-
-  const simulateSync = async (mockToken) => {
-    const hasToken = mockDm.hasDeviceToken('local');
-    if (!hasToken) {
-      const token = mockToken;
-      if (token) {
-        mockDm.updateDevice('local', { token });
-        mockDm.connect('local');
-        return true;
-      }
-      state = 'error';
-      errorMsg = '无法获取 WSL 会话服务配对令牌，请检查 ~/.config/corral/token';
-      return false;
-    }
-    mockDm.connect('local');
-    return true;
-  };
-
-  // 场景 1：成功获取 token 并自动注入与直通连接
-  const ok1 = await simulateSync('auto-discovered-token-abc');
-  assert.equal(ok1, true);
-  assert.equal(updatedToken, 'auto-discovered-token-abc');
-  assert.equal(connectCalled, true);
-  assert.equal(state, 'starting');
-
-  // 场景 2：获取 token 为 null 时转入 error
-  updatedToken = null;
-  connectCalled = false;
-  const ok2 = await simulateSync(null);
-  assert.equal(ok2, false);
-  assert.equal(updatedToken, null);
-  assert.equal(connectCalled, false);
-  assert.equal(state, 'error');
-  assert.match(errorMsg, /无法获取 WSL 会话服务配对令牌/);
+test('syncLocalTokenAndConnect auto-injects service token and transitions state', async (t) => {
+  await t.test('a saved token that is no longer the one of the service is replaced', async (t) => {
+    const wsl = wslService(SERVICE_TOKEN);
+    let start;
+    wsl.gate = new Promise((done) => { start = done; });
+    const s = await onWindows(t, { wsl, saved: 'old' });
+    await s.wait(() => s.service.got.length === 1 && wsl.calls.length === 2, 'the old token is refused while the service starts');
+    start();
+    await s.online();
+    assert.deepEqual([s.service.got, s.f.manager().getDeviceToken('local')], [['old', SERVICE_TOKEN], SERVICE_TOKEN]);
+  });
+  await t.test('a saved token that is right, but was refused before the service was ready, is tried again', async (t) => {
+    const wsl = wslService(SERVICE_TOKEN);
+    let start;
+    wsl.gate = new Promise((done) => { start = done; });
+    const s = await onWindows(t, { wsl, saved: SERVICE_TOKEN, host: { busy: true } });
+    await s.wait(() => s.service.got.length === 1 && s.f.manager().devices[0].lastError, 'the first call is turned away');
+    start();
+    await s.online();
+    assert.deepEqual(s.service.got, [SERVICE_TOKEN, SERVICE_TOKEN]);
+  });
+  for (const none of [null, '']) await t.test(`no token to read (${JSON.stringify(none)}): the card says so, nothing is dialled, and trying again works`, async (t) => {
+    const wsl = wslService(none);
+    const s = await onWindows(t, { wsl });
+    await s.wait(() => s.card()?.state === 'error', 'the card shows an error');
+    assert.match(s.card().errorMsg, /无法获取 WSL 会话服务配对令牌/);
+    assert.deepEqual([s.service.calls, s.f.manager().getDeviceToken('local')], [0, '']);
+    wsl.token = SERVICE_TOKEN;
+    s.card().onRetry();
+    await s.online();
+    assert.deepEqual([wsl.calls, s.service.got], [[...PREPARED, ...PREPARED], [SERVICE_TOKEN]]);
+  });
 });
 
 test('Issue #234 explicitly surfaces port 9900 conflict and 502 errors without hanging in starting state', async () => {

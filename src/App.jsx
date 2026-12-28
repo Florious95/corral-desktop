@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED } from './core/devices.js';
-import { isLocalDevice, isLocalUrl } from './core/local.js';
+import { DEFAULT_LOCAL_DEVICE, findLocalDevice, isLocalDevice, isLocalUrl } from './core/local.js';
 import { createUidListeners } from './core/uidListeners.js';
 import { geomTrace } from './term/geomTrace.js';
 import {
@@ -565,6 +565,7 @@ export default function App({ seedDevices } = {}) {
   const lastAgents = useRef([]);
   const allAgents = useMemo(() => {
     const last = new Map(lastAgents.current.map((a) => [a.key, a]));
+    const directoryNames = new Map(spaces.map((sp) => [sp.key, sp.name]));
     const out = [];
     for (const w of workspaces) {
       for (const s of w.sessions || []) {
@@ -582,7 +583,8 @@ export default function App({ seedDevices } = {}) {
           deviceUrl: w.deviceUrl || urlById.get(w.deviceId) || '',
           spaceKey: w.spaceKey,
           favSpaceKey,
-          spaceName: w.label,
+          spaceName: w.cwd ? directoryNames.get(directoryOf(w.spaceKey)) : '',
+          team: s.team,
           title: sessionName,
           // A Tab title never falls back to the terminal window title, so it needs the bare name.
           name: s.name || '',
@@ -599,7 +601,7 @@ export default function App({ seedDevices } = {}) {
     }
     lastAgents.current = keepSame(lastAgents.current, out);
     return lastAgents.current;
-  }, [workspaces, urlById, favSet]);
+  }, [workspaces, spaces, urlById, favSet]);
 
   const agentByKey = useMemo(() => new Map(allAgents.map((a) => [a.key, a])), [allAgents]);
   const favCount = useMemo(() => allAgents.reduce((count, agent) => count + (agent.fav ? 1 : 0), 0), [allAgents]);
@@ -782,9 +784,9 @@ export default function App({ seedDevices } = {}) {
   }, [devices]);
 
   const anyDeviceOnline = devices.some((d) => d.state === 'ready');
-  const localWslOnline = devices.some((d) => d.state === 'ready' && isLocalUrl(d.url));
+  const localWslOnline = findLocalDevice(devices)?.state === 'ready';
   // H1: no local heal/bootstrap/connect (and no WSL outage card) for an unchecked local device.
-  const localWslChecked = devices.some((d) => d.checked && isLocalUrl(d.url));
+  const localWslChecked = findLocalDevice(devices)?.checked === true;
 
   /* ——— Windows WSL 2 自动环境自检与连接自愈状态机 ——— */
   const [wslState, setWslState] = useState('idle'); // 'idle' | 'checking' | 'installing' | 'starting' | 'unready' | 'error'
@@ -793,16 +795,19 @@ export default function App({ seedDevices } = {}) {
   const previousWslOnline = useRef(null);
   const wslStartPromiseRef = useRef(null);
 
-  const localChecked = useCallback(() => dm.devices.some((d) => d.checked && isLocalUrl(d.url)), [dm]);
+  const localChecked = useCallback(() => findLocalDevice(dm.devices)?.checked === true, [dm]);
 
   const syncLocalTokenAndConnect = useCallback(async () => {
     if (!localChecked()) return false;
     const token = await nativeCapabilities.wsl.readServiceToken();
     if (!token || !localChecked()) return false;
-    if (dm.getDeviceToken('local') !== token) {
-      dm.updateDevice('local', { token });
+    // Only the record at this computer's own service address may hold this token: another
+    // loopback port can be a tunnel to another host.
+    const id = dm.devices.find(isLocalDevice)?.id || dm.addDevice({ ...DEFAULT_LOCAL_DEVICE, token });
+    if (dm.getDeviceToken(id) !== token) {
+      dm.updateDevice(id, { token });
     }
-    dm.connect('local');
+    dm.connect(id);
     return true;
   }, [dm, localChecked]);
 
@@ -886,7 +891,7 @@ export default function App({ seedDevices } = {}) {
   // Issue #234: 客户端显式捕获端口冲突、502、或连接错误，严禁无限挂起在“正在唤醒”中
   useEffect(() => {
     if (wslState !== 'starting') return;
-    const localDev = devices.find((d) => isLocalUrl(d.url));
+    const localDev = findLocalDevice(devices);
     if (localDev?.lastError) {
       const err = String(localDev.lastError);
       setWslState('error');
@@ -899,7 +904,7 @@ export default function App({ seedDevices } = {}) {
   }, [wslState, devices]);
 
   // Re-checking local starts its bootstrap check afresh (unchecking already stopped its link).
-  const previousLocalChecked = useRef(dm.devices.some((d) => d.checked && isLocalUrl(d.url)));
+  const previousLocalChecked = useRef(localChecked());
   useEffect(() => {
     const was = previousLocalChecked.current;
     previousLocalChecked.current = localWslChecked;
@@ -974,7 +979,7 @@ export default function App({ seedDevices } = {}) {
     setNewAgentSpace(anchor.spaceKey);
   }, [hostWorkspaces, activeKey, readyDeviceIds]);
 
-  const handleCreateAgent = useCallback(({ name, provider, bypass }) => {
+  const handleCreateAgent = useCallback(({ name, provider, bypass, extraArgs }) => {
     const target = newAgentTarget;
     // Revalidate the anchor chosen when the dialog opened; never silently retarget.
     const anchor = target?.sessions?.find((session) => session.uid === newAgentAnchorRef.current);
@@ -990,6 +995,7 @@ export default function App({ seedDevices } = {}) {
       provider,
       name,
       bypass,
+      extraArgs,
     });
     if (!result) {
       setToastMsg('创建请求未发送：设备未连接');
@@ -1004,7 +1010,7 @@ export default function App({ seedDevices } = {}) {
       ));
       setToastMsg('创建请求超时，等待会话列表确认');
     }, LIFECYCLE_TIMEOUT_MS));
-    setCreatePending(result);
+    setCreatePending({ ...result, withArgs: !!extraArgs });
   }, [dm, newAgentTarget]);
 
   onErrorRef.current = ({ deviceId, code, message }) => {
@@ -1103,7 +1109,8 @@ export default function App({ seedDevices } = {}) {
           target_not_found: '创建位置已失效，请刷新目录',
           provider_unavailable: '当前设备不支持该 Agent',
           unsupported_bypass: '该 Agent 不支持 Bypass',
-          launch_failed: 'Agent 创建未确认，请刷新会话列表',
+          invalid_args: '补充参数有误，请检查引号是否成对',
+          launch_failed: createPending.withArgs ? '没能启动，请检查补充参数' : 'Agent 创建未确认，请刷新会话列表',
         };
         clearTimeout(lifecycleTimerRef.current.get(timerKey));
         lifecycleTimerRef.current.delete(timerKey);
@@ -1500,10 +1507,11 @@ export default function App({ seedDevices } = {}) {
   /* ——— 设备 ——— */
   const handleAddDevice = useCallback(({ name, url, token, hostId, routes }) => {
     const label = name || deviceSub(url).split(' · ')[0];
-    // 本期只有 Local：再走一遍 Add Device 覆盖已有的那台本机，不必做编辑对话框（C-007 / R-05）。
-    const locals = dm.devices.filter((d) => isLocalUrl(d.url));
-    if (isLocalUrl(url) && locals.length === 1) {
-      dm.updateDevice(locals[0].id, { name: label, url, token });
+    // 同一端口的回环地址再登记一次就更新原记录；另一个端口可能是通往别的主机的隧道，另起一条（RC-1341）。
+    const known = isLocalUrl(url)
+      && dm.devices.find((d) => isLocalUrl(d.url) && new URL(d.url).port === new URL(url).port);
+    if (known) {
+      dm.updateDevice(known.id, { name: label, url, token });
     } else {
       dm.addDevice({ name: label, url, token, hostId, routes });
     }

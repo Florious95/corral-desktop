@@ -49,7 +49,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import * as real from '../harness.mjs';
 import { explain, tell } from './explain.mjs';
-import { compare } from './judge.mjs';
+import { compare, launchesOf } from './judge.mjs';
 
 const { sleep, until } = real;
 const arg = (name, fallback) => { const i = process.argv.indexOf('--' + name); return i < 0 ? fallback : process.argv[i + 1]; };
@@ -132,8 +132,8 @@ class WindowsApp extends real.App {
   async restore() { if (!await this.probe.ask('restore', { pid: this.child.pid })) throw new Error('the window did not come back'); }
   /** The service's own times since a point. */
   served(from = 0) { const path = join(this.dir, 'service-trace.txt'); return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').slice(from) : []; }
-  /** Kinds and times of the wsl.exe calls since a point. */
-  ledger(from = 0) { const path = join(this.dir, 'wsl-ledger.txt'); return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').slice(from).map((l) => { const [at, kind, event] = l.split(' '); return { at: Number(at), kind, event }; }) : []; }
+  /** Kinds and times of the wsl.exe calls; null while there is no ledger. */
+  ledger() { const path = join(this.dir, 'wsl-ledger.txt'); return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map((l) => { const [at, kind, event] = l.split(' '); return { at: Number(at), kind, event }; }) : null; }
 }
 
 /* ——— the rehearsal: headless Chrome and a scripted host ——— */
@@ -229,7 +229,7 @@ async function run(world, armName, fault = null) {
     } catch (error) { fail(id, error.message); return null; }
   }
   async function start(id) {
-    const from = app.ledger()?.length, spawned = await app.launch();
+    const before = app.ledger(), spawned = await app.launch();
     await ready();
     if ((await Promise.all(FRONT.map((n) => page('read', target(n))))).every((x) => x.size)) r.late = r.notes.late = true;
     let got = null;
@@ -241,7 +241,7 @@ async function run(world, armName, fault = null) {
     if (typed && id === 'launch.warm') add('echo.warm', typed.t - typed.from);
     await sleep(3000); // whatever the start still does belongs to the start
     await own();
-    return from === undefined ? null : app.ledger(from).filter((l) => l.event === 'call');
+    return launchesOf(before, app.ledger());
   }
   /** The service that answers must be the one this build brought. */
   async function own() { const got = await lab.digest(); if (arm.service && got !== arm.service) throw new Error('another service is running: ' + got); }
