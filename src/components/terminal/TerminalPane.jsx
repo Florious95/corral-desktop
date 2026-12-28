@@ -263,9 +263,6 @@ export default function TerminalPane({
     // receive grid keeps painting deltas), so the view is re-fitted once the hold ends.
     let heldFit = false;
     let view;
-    // Registered before the link was ready: the first connection sends this size without knowing
-    // whether a phone is watching.
-    let sizedBeforeLink = false;
     let released = false;
     releaseRef.current = () => {
       if (released) return;
@@ -347,7 +344,6 @@ export default function TerminalPane({
         retain_pane_size: true,
       });
       if (sent === false) return;
-      if (!ready) sizedBeforeLink = true;
       lastSubscribe = subscribeKey;
       gate.noteSent(act.rows, act.cols);
     };
@@ -564,10 +560,11 @@ export default function TerminalPane({
             } finally {
               isManualReflowing = false;
             }
-            const phoneSizeOwed = sizedBeforeLink && (gate.sent?.rows !== MOBILE_GRID.rows || gate.sent?.cols !== MOBILE_GRID.cols);
-            if (phoneSizeOwed || gate.grid?.rows !== MOBILE_GRID.rows || gate.grid?.cols !== MOBILE_GRID.cols) {
-              gate.settle(MOBILE_GRID.rows, MOBILE_GRID.cols);
-              sendIfNeeded({ type: 'subscribe', rows: MOBILE_GRID.rows, cols: MOBILE_GRID.cols }, 'presence_avoidance', { force: true });
+            // The pinned view already reported this grid; only the last size sent tells whether the
+            // host still owes a snapshot at it, and without one every later delta is dropped.
+            const act = gate.settle(MOBILE_GRID.rows, MOBILE_GRID.cols);
+            if (act.type === 'subscribe') {
+              sendIfNeeded(act, 'presence_avoidance', { force: true });
               firstSub = false;
             }
           }
