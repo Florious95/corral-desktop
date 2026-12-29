@@ -76,11 +76,14 @@ async def exchange(port, token, first, second, db, check_read_only):
                             seen.add(kind)
             print(f"PASS: {state} pushed on L1 and L2 without list/poll", flush=True)
 
-        capabilities = ["conversation_v1", "conversation_window_v1"]
+        capabilities = ["conversation_v1", "conversation_window_v1", "agent_gui_v1", "slash_commands_v1"]
         await send("auth", token=token, capabilities=capabilities)
         ack = await receive("auth_ack")
         assert ack["ok"] and set(capabilities) <= set(ack.get("capabilities", [])), ack
-        assert all(x["provider"] != "antigravity" for x in ack.get("agent_launchers", [])), ack
+        launchers = ack["agent_launchers"]
+        agy = [x for x in launchers if x["provider"] == "antigravity"]
+        assert len(agy) == 1 and agy[0]["display_name"] == "Antigravity" and agy[0]["naming"] == "tmux", ack
+        assert [x["provider"] for x in launchers if x.get("supports_gui")] == ["pi"], ack
         await send("list", req_id=1)
         listing = await receive("listing")
         sessions = {x["cwd"]: x for w in listing["workspaces"] for x in w.get("sessions", [])}
@@ -95,7 +98,7 @@ async def exchange(port, token, first, second, db, check_read_only):
         scoped = (await receive("level2_frame"))["sessions"]
         assert [(x["provider"], x["activity"], x["status"]) for x in scoped] == [("antigravity", "idle", "idle")], scoped
         check_read_only()
-        print("PASS: held-lock idle and open-without-lock unknown; both basenames, no launcher, tmux project names; DB/WAL/SHM bytes unchanged", flush=True)
+        print("PASS: held-lock idle and open-without-lock unknown; both basenames, Antigravity CLI launcher, Pi-only GUI, tmux project names; DB/WAL/SHM bytes unchanged", flush=True)
         ref = sessions[str(first)]["ref"]
         await send("subscribe", ref=ref, rows=24, cols=80)
         while True:
@@ -154,7 +157,7 @@ async def exchange(port, token, first, second, db, check_read_only):
         assert ready["ref"] == created["ref"] and ready.get("history_mode") == "windowed"
         assert ready.get("view_id") and ready.get("source_epoch") and ready.get("window_token")
         assert "snapshot_seq" in ready and ready.get("history_support")
-        print("PASS: both capabilities echoed; newly created Pi session listed and windowed view ready", flush=True)
+        print("PASS: conversation, window, GUI and slash capabilities echoed; newly created Pi session listed and windowed view ready", flush=True)
 
 
 def main(resources):

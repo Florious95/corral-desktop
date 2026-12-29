@@ -770,7 +770,7 @@ index 00bc4bd97..447991e05 100644
 +	}
 +}
 diff --git a/server/internal/nodeprobe/nodeprobe.go b/server/internal/nodeprobe/nodeprobe.go
-index c49269665..7b3830bf6 100644
+index a68478f7c..5fd379a5e 100644
 --- a/server/internal/nodeprobe/nodeprobe.go
 +++ b/server/internal/nodeprobe/nodeprobe.go
 @@ -9,7 +9,6 @@ import (
@@ -781,7 +781,7 @@ index c49269665..7b3830bf6 100644
  	"encoding/hex"
  	"encoding/json"
  	"errors"
-@@ -26,9 +25,6 @@ import (
+@@ -27,9 +26,6 @@ import (
  	"github.com/agentmirror/agentmirror/internal/discovery"
  )
 
@@ -1255,10 +1255,10 @@ index 4f45e4a..6473a68 100644
  	g.mu.Lock()
  	if g.snapshotCols != cols || g.snapshotRows != rows {
 diff --git a/server/internal/api/ws_handler.go b/server/internal/api/ws_handler.go
-index 48342b4..9219e06 100644
+index 3ca9670..5cd4d84 100644
 --- a/server/internal/api/ws_handler.go
 +++ b/server/internal/api/ws_handler.go
-@@ -277,6 +277,9 @@ func (c *wsConn) subscribe(s protocol.Subscribe, turn *subscribeTurn) {
+@@ -308,6 +308,9 @@ func (c *wsConn) subscribe(s protocol.Subscribe, turn *subscribeTurn) {
  		}
  		close(sub.initialFailed)
  		<-sub.relayDone
@@ -1268,7 +1268,7 @@ index 48342b4..9219e06 100644
  		if errors.Is(err, errMirrorGeometry) {
  			c.s.log.Warn("ws: subscription grid changed", "ref", s.Ref, "err", err)
  			fail(protocol.ErrCodeInternal, err.Error())
-@@ -728,6 +731,9 @@ func (c *wsConn) handleResize(r protocol.Resize, turn *resizeTurn) {
+@@ -784,6 +787,9 @@ func (c *wsConn) handleResize(r protocol.Resize, turn *resizeTurn) {
  			return
  		}
  	}
@@ -1278,7 +1278,7 @@ index 48342b4..9219e06 100644
  	c.markStaleBefore(r.Ref, epoch)
  	c.connMetrics.recordReflowEpoch()
  	c.s.sendQueue.recordResizeSnapshot()
-@@ -738,6 +744,10 @@ func (c *wsConn) handleResize(r protocol.Resize, turn *resizeTurn) {
+@@ -794,6 +800,10 @@ func (c *wsConn) handleResize(r protocol.Resize, turn *resizeTurn) {
  		if ctx.Err() != nil {
  			return
  		}
@@ -1289,7 +1289,7 @@ index 48342b4..9219e06 100644
  		if drawCtx.Err() != nil || turn.superseded() {
  			if drawCtx.Err() == nil {
  				sub.drawn = nil // waited to the end: the program draws for this size
-@@ -763,9 +773,8 @@ var errReflowBackpressure = errors.New("reflow snapshot queue unavailable")
+@@ -819,9 +829,8 @@ var errReflowBackpressure = errors.New("reflow snapshot queue unavailable")
  var errMirrorGeometry = errors.New("mirror geometry mismatch")
  
  // A same-geometry subscribe has no SIGWINCH to wait for. On a real resize,
@@ -1301,7 +1301,7 @@ index 48342b4..9219e06 100644
  func (c *wsConn) publishReflowSnapshot(ctx context.Context, br *bridge.Pane, gate *reflowGate, target protocol.Resize, epoch uint64, waitForResize bool) (result error) {
  	started := time.Now()
  	deadline := started.Add(reflowHardCap)
-@@ -825,18 +834,53 @@ func (c *wsConn) publishReflowSnapshot(ctx context.Context, br *bridge.Pane, gat
+@@ -881,18 +890,53 @@ func (c *wsConn) publishReflowSnapshot(ctx context.Context, br *bridge.Pane, gat
  		}
  		return err
  	}
