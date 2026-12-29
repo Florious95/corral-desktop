@@ -335,6 +335,12 @@ export class Client extends CoreClient {
     return reqId;
   }
 
+  /** Request one child Agent in its conversation; the result is delivered through onFrame. */
+  createConversation(request) { return null; }
+
+  /** Ask for one session's command list; the result is delivered through onFrame. */
+  requestSlashCommands(ref) { return null; }
+
   /** Terminate exactly one pane; the result is delivered through onFrame. */
   closeSession(ref) {
     if (!this.isReady) return null;

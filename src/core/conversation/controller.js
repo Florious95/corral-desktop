@@ -699,6 +699,12 @@ export class ConversationController {
     this.#changed();
   }
 
+  /** The answer to one of `interactions`. */
+  answerInteraction(id, answer) {}
+
+  /** The answer to `newConversationConsent`. */
+  acceptNewConversation(accepted) {}
+
   #chooseGui() {
     this.guiChosen = true;
     if (this.link?.windowed && this.lane === 'control') this.#subscribe('windowed');

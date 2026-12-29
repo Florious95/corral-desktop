@@ -779,6 +779,12 @@ export class DeviceManager {
     return { route: client.liveUrl, token: this.getDeviceToken(deviceId), capabilities: client.capabilities, epoch };
   }
 
+  /** Whether this device can start `provider` in its conversation. */
+  supportsGui(deviceId, provider) { return false; }
+
+  /** @returns {number|null} the request's number, or null when it was not written */
+  requestSlashCommands(uid) { return null; }
+
   /** @returns {boolean} whether the conversation frame was written; false on a host without conversations. */
   sendConversation(uid, type, payload) {
     return this._route(uid)?.client.sendControl(type, payload) ?? false;
