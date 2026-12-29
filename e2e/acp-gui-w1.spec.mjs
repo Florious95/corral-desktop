@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * Wave 1 of the GUI for any Agent, on the page in an isolated headless Chrome, against the scripted host
- * program corral-acp-lab. Contract: shared:conversation/{answer-request,read-cards,keep-parity}, shared:chrome/default-mode.
+ * program corral-acp-lab. Contract: shared:conversation/{answer-request,read-cards,keep-parity,prompt}, shared:chrome/default-mode.
  *
  *   PERF_SITE=<build made with TAURI_ENV_PLATFORM=windows> CORRAL_ACP_LAB=<corral-acp-lab> \
  *     node e2e/acp-gui-w1.spec.mjs --commit <sha> --out <new folder> \
- *     [--only answer-request,read-cards,keep-parity,default-mode] [--debug-port 34071]
+ *     [--only answer-request,read-cards,keep-parity,long-turn,default-mode] [--debug-port 34071]
  *
  * Every result is REPLAY_ONLY: a scripted Agent, no real CLI, model, account or Windows shell. It never uses
  * port 9900, the desktop's own pointer or keys, or a saved profile. Without the lab it fails; it never skips.
@@ -34,12 +34,13 @@ const work = mkdtempSync(join(tmpdir(), 'w1-')); // short: a tmux socket path be
 const receipt = new Receipt({ commit: arg('commit'), wave: 'acp-gui-w1', evidence: 'REPLAY_ONLY' });
 const untested = [];
 const cannot = (what, why) => { untested.push(what); receipt.unverified.push(what + ': ' + why); console.log('NOT TESTED ' + what + ' — ' + why); };
+const picture = (app, name) => app.shot(join(out, name + '.png'));
 const must = async (passed) => { if (!await passed) throw new Error('the rest of this case needs the step above'); };
 
 const TO_GUI = '切换为 GUI 模式', TO_TERMINAL = '切换为终端模式', WAITING = '等待你的回答', PLACE = '发送消息，输入 / 查看命令…';
 const GUI = ['conversation_v1', 'conversation_window_v1', 'agent_gui_v1', 'corral_common_v1_1', 'corral_info_card_v1', 'slash_commands_v1'];
 
-/* ——— the script, as corral-acp-lab of a839df9e reads it. Every turn has to be used, or the lab ends with 1. ——— */
+/* ——— the script, as corral-acp-lab of 46f08317 reads it. Every turn has to be used, or the lab ends with 1. ——— */
 const OPTIONS = [
   { optionId: 'once', name: '允许一次', kind: 'allow_once' }, { optionId: 'always', name: '始终允许', kind: 'allow_always' },
   { optionId: 'no', name: '拒绝', kind: 'reject_once' }, { optionId: 'never', name: '始终拒绝', kind: 'reject_always' },
@@ -68,6 +69,7 @@ const TURNS = {
     { match: '/usage', steps: [{ kind: 'card', card: CARD }, { kind: 'commands', commands: [USAGE, command('added')] }] },
   ],
   'keep-parity': [{ match: '还在吗', steps: [say('一直都在')] }],
+  'long-turn': [{ match: '想很久', steps: [{ kind: 'delay', ms: 18000 }, say('想好了')] }],
   'default-mode': [{ match: '新会话', steps: [say('新会话的回答')] }],
 };
 
@@ -78,7 +80,7 @@ const PAGE = String.raw`(() => {
   const seen = (el) => { const r = el.getBoundingClientRect(), s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden'; };
   const all = (css, root = document) => [...root.querySelectorAll(css)].filter(seen);
   const name = (el) => (el.getAttribute('aria-label') ?? (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' ').trim()) || el.textContent.trim();
-  const group = (label, role = 'group') => all('[role=' + role + ']').find((el) => name(el) === label);
+  const group = (label, role) => all('[role=' + (role ?? 'group') + ']').find((el) => name(el) === label);
   const composer = () => all('textarea').find((el) => el.placeholder === '${PLACE}');
   window.__w1 = {
     group: (label) => group(label)?.innerText ?? null,
@@ -102,7 +104,7 @@ const PAGE = String.raw`(() => {
     whole: (label) => { const g = group(label, 'radiogroup'); if (!g) return null; const r = g.getBoundingClientRect(), b = g.closest('[role=dialog]').getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom && document.elementFromPoint(r.left + r.width / 2, r.bottom - 2) !== null && g.contains(document.elementFromPoint(r.left + r.width / 2, r.bottom - 2)); },
   };
 })()`;
-const ask = (app, name, ...args) => app.eval('window.__w1.' + name + '(' + args.map((a) => JSON.stringify(a)).join(',') + ')');
+const ask = (app, name, ...args) => app.eval('window.__w1.' + name + '(' + args.map((a) => JSON.stringify(a ?? null)).join(',') + ')');
 async function press(app, what, scope, role) {
   const p = await until(() => ask(app, 'spot', what, scope, role), 'to press ' + what, 8000);
   await app.move(p); await app.press(p); await sleep(200);
@@ -164,7 +166,8 @@ async function direct(lab) {
   } finally { ws.terminate(); }
 }
 async function enterGui(app, uid) {
-  await app.rightClick({ pane: uid }); await app.choose(TO_GUI);
+  await app.rightClick({ pane: uid }); await app.choose(TO_GUI); await sleep(300);
+  if (await ask(app, 'dialog')) await press(app, '切换到 GUI'); // a working session asks first
   await until(async () => await ask(app, 'draft') !== null, 'the conversation', 30000);
 }
 
@@ -181,6 +184,7 @@ const CASES = {
     const send = async (words) => { await write(app, words); return asked(); };
     await must(step('a question shows above the input with every option, and Enter answers nothing', async () => {
       const bar = await send('第一次'), mark = app.sent.length;
+      await picture(app, 'approval');
       await press(app, 'composer'); await app.enter(); await sleep(500);
       const got = await names();
       return expect(OPTIONS.every((o) => got.includes(o.name)) && answers(mark).length === 0, 'an option is missing, or it answered', { bar, got, sent: answers(mark) });
@@ -196,6 +200,7 @@ const CASES = {
       const mark = app.sent.length, before = await names();
       await press(app, '始终允许', WAITING); await sleep(500);
       const asking = { sent: answers(mark), names: await names(), dialog: await ask(app, 'dialog') };
+      await picture(app, 'approval-always-asks-again');
       if (same(asking.names, before) && !asking.dialog) expect(false, 'it did not ask again', asking);
       if (!await ask(app, 'spot', '拒绝', WAITING)) await press(app, asking.names.find((n) => /返回|取消/.test(n)) ?? '取消');
       await press(app, '拒绝', WAITING); await goneOn('第二次之后');
@@ -229,6 +234,7 @@ const CASES = {
     const listed = async (name) => { await write(app, '/', { enter: false }); return until(async () => { const o = await ask(app, 'options'); return o.some((x) => x.includes(name)) && o; }, name + ' in the list', 8000); };
     await must(step('one slash asks once and lists what the Agent has, with its hint', async () => {
       const mark = app.sent.length, list = await listed('/usage'), sent = frames(app, 'slash_commands_request', mark).length;
+      await picture(app, 'slash-menu');
       return expect(list.find((x) => x.includes('/usage')).includes('[周期]') && sent === 1, 'not the list of the Agent', { list, sent });
     }));
     await step('choosing it writes it into the draft and sends nothing', async () => {
@@ -240,6 +246,7 @@ const CASES = {
     await step('the answer is a card; an unknown limit is 未知 and has no bar', async () => {
       await write(app, '本周');
       const card = await until(() => ask(app, 'group', CARD.title), 'the card', 15000), bars = await ask(app, 'bars', CARD.title);
+      await picture(app, 'info-card-unknown-limit');
       return expect(['42.5%', '$1.50', '未知', '甲模型', '/usage'].every((x) => card.includes(x)) && !card.includes('$0') && same(bars, [42.5]), 'not the card of the script', { card, bars });
     });
     await step('a command added meanwhile is in the next list', async () => { const list = await listed('/added'); return expect(list.some((x) => x.includes('/usage')), 'the others are gone', { list }); });
@@ -256,6 +263,7 @@ const CASES = {
     }));
     await step('the header shows the verdict of the host, and none that the host did not give', async () => {
       const ready = app.got.findLast((f) => f.type === 'conversation_ready' && f.payload.history_mode === 'windowed').payload;
+      await picture(app, 'conversation-header');
       const got = { said: ready.parity?.state ?? null, apart: ready.separate_store === true, mark: await ask(app, 'marked', '与终端一致'), separate: await ask(app, 'marked', '另开的图形界面对话') };
       if (!got.said) cannot('keep-parity: 与终端一致', 'the lab gave no verdict for a session that starts in the GUI; unit tests cover the mark');
       return expect(got.mark === (got.said === 'same') && got.separate === got.apart, 'the header says something else', got);
@@ -266,9 +274,35 @@ const CASES = {
       const mark = app.sent.length, menu = (await app.menuOf({ pane: uid }))?.map((i) => i.text) ?? [];
       return expect(menu.includes(TO_TERMINAL) && !menu.includes(TO_GUI) && commands(app, 'switch_mode', mark).length === 0, 'not offered', { menu });
     });
-    cannot('keep-parity: back to the terminal and the GUI chosen on another device', 'the scripted program has no terminal of its own: it ends when it is started without its Agent mode');
+    await step('back to the terminal and into the GUI again, in the same place', async () => {
+      const mark = app.sent.length;
+      await app.rightClick({ pane: uid }); await app.choose(TO_TERMINAL);
+      await until(async () => await ask(app, 'draft') === null, 'the terminal', 30000); await sleep(1500);
+      await picture(app, 'switched-to-terminal');
+      await enterGui(app, uid); await sleep(500);
+      await picture(app, 'switched-back-to-gui');
+      const now = await app.panes(), got = { switched: commands(app, 'switch_mode', mark).map((c) => c.mode ?? c.target), same: same(now.map((p) => [p.uid, p.rect]), panes.map((p) => [p.uid, p.rect])), mark: await ask(app, 'marked', '与终端一致'), log: await ask(app, 'log') };
+      return expect(got.switched.length === 2 && got.same, 'not there and back', got);
+    });
+    cannot('keep-parity: the GUI chosen on another device', 'this run has one device; unit tests cover it');
     cannot('keep-parity: a refusal for another proxy, and a separate history', 'the lab cannot stage them; unit tests cover both');
     cannot('keep-parity: a real Pi', 'needs the real CLI with a scripted model on macmini, not this replay');
+  },
+
+  async 'long-turn'({ app, step, uid }) {
+    await enterGui(app, uid);
+    await write(app, '想很久');
+    await step('what was sent leaves the composer while the Agent still works', async () => {
+      await sleep(4000); await picture(app, 'long-turn-4s');
+      const got = { draft: await ask(app, 'draft'), confirming: await ask(app, 'reads', '正在确认发送'), log: await ask(app, 'log') };
+      return expect(got.log.includes('想很久') && got.draft === '' && !got.confirming, 'the host has the message, yet the page still waits for the word that it was sent', got);
+    });
+    await step('a turn of more than 15 seconds is not called unsent', async () => {
+      await sleep(12000); await picture(app, 'long-turn-16s');
+      const got = { draft: await ask(app, 'draft'), timedOut: await ask(app, 'reads', '发送确认超时') };
+      return expect(!got.timedOut, 'it says the sending timed out', got);
+    });
+    await until(async () => (await ask(app, 'log')).includes('想好了'), 'the answer', 15000);
   },
 
   async 'default-mode'({ app, step, uid }) {
@@ -277,6 +311,8 @@ const CASES = {
     await must(step('a new install says 终端; at 1400 by 1000 the group needs no scrolling', async () => {
       await app.view({ width: 1400, height: 1000, density: 1 });
       const got = { picked: picked(await settings()), whole: await ask(app, 'whole', GROUP) };
+      await picture(app, 'settings-1000');
+      await app.view({ width: 1400, height: 860, density: 1 }); await sleep(300); await picture(app, 'settings-860'); await app.view({ width: 1400, height: 1000, density: 1 });
       return expect(got.picked === '终端' && got.whole === true, 'another default, or cut off', got);
     }));
     await step('图形界面 survives a restart and changes no open session', async () => {
@@ -295,6 +331,7 @@ const CASES = {
     };
     await step('the form preselects it and the new tab is a conversation from the start', async () => {
       const mark = app.sent.length, before = await app.paneUids(), mode = picked(await form('新会话'));
+      await picture(app, 'new-agent');
       await press(app, '创建');
       await until(async () => await ask(app, 'draft') !== null, 'the conversation', 30000);
       const got = { mode, asked: frames(app, 'conversation_create', mark).length, terminal: frames(app, 'create_agent', mark).length, switched: commands(app, 'switch_mode', mark).length, opened: (await app.paneUids()).filter((x) => !before.includes(x)).length };
@@ -307,9 +344,9 @@ const CASES = {
       await app.openTab(uid); await form('在终端');
       await press(app, '终端', '打开方式', 'radiogroup'); await press(app, '创建');
       await until(() => frames(app, 'create_agent', mark).length === 1, 'the request', 5000);
-      // The scripted program has no terminal of its own, so the host may refuse; what counts is what was asked.
       await until(async () => await ask(app, 'choice', '打开方式') === null || await ask(app, 'spot', '取消'), 'the host to answer', 30000);
       if (await ask(app, 'choice', '打开方式')) await press(app, '取消');
+      await sleep(1000); await app.openTab(uid);
       const next = picked(await form('不提交'));
       await app.escape();
       return expect(next === '图形界面' && frames(app, 'conversation_create', mark).length === 0, 'the setting changed, or a conversation was asked for', { next });
