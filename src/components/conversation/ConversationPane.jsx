@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react';
 import ProviderIcon from '../sidebar/ProviderIcon.jsx';
-import { MoreIcon } from '../../lib/icons.jsx';
+import { CheckIcon, LayersIcon, MoreIcon } from '../../lib/icons.jsx';
+import { parityLabel } from '../../core/conversation/verdict.js';
 import ConversationTranscript from './ConversationTranscript.jsx';
 import ConversationComposer from './ConversationComposer.jsx';
+import InteractionBar from './InteractionBar.jsx';
 import ModelPicker from './ModelPicker.jsx';
 import SessionActionPanel from './SessionActionPanel.jsx';
 import UsagePanel from './UsagePanel.jsx';
@@ -17,11 +19,12 @@ const GROUPS = [
   ['显示', [['terminal', '切换到终端']]],
 ];
 
-function statusOf({ pendingMode, phase, running, queued }) {
+function statusOf({ pendingMode, phase, running, queued, interactions }) {
   if (pendingMode) return { text: pendingMode === 'terminal' ? '正在切换到终端…' : '正在切换到 GUI…', dot: 'unknown' };
   if (phase === 'connecting') return { text: '连接中…', dot: 'unknown' };
   if (phase === 'reconnecting') return { text: '正在重新连接…', dot: 'unknown' };
   if (phase === 'unavailable') return { text: '不可用', dot: 'unknown' };
+  if (interactions.length > 0) return { text: '等待你的回答', dot: 'waiting' };
   if (running === null) return { text: '状态未知', dot: 'unknown' };
   return { text: `${running ? '运行中' : '空闲'}${queued > 0 ? ` · 排队 ${queued}` : ''}`, dot: running ? 'working' : 'idle' };
 }
@@ -104,6 +107,7 @@ export default function ConversationPane({ conversation, agent, active, onNotice
   const status = statusOf(state);
   const name = session.name || agent.title || agent.ref;
   const renaming = action?.kind === 'rename';
+  const parity = parityLabel(state.parity);
 
   const openModels = () => {
     controller.openModels(); // says why when it cannot
@@ -112,7 +116,7 @@ export default function ConversationPane({ conversation, agent, active, onNotice
 
   return (
     <section className="cv-pane" aria-label={`对话：${name}`}>
-      <header className="cv-head">
+      <header className={`cv-head${parity || state.separateStore ? ' has-marks' : ''}`}>
         <ProviderIcon provider={agent.provider} size={16} active={state.running === true} />
         {renaming ? <RenameField action={action} name={name} controller={controller} /> : (
           <>
@@ -133,6 +137,16 @@ export default function ConversationPane({ conversation, agent, active, onNotice
         <span className="cv-head-space" />
         <span className={`cv-dot is-${status.dot}`} role="img" aria-label={status.text} title={status.text} />
         {!renaming && <span className="cv-status" aria-hidden="true">{status.text}</span>}
+        {parity && (
+          <span className="cv-mark is-parity" role="img" aria-label={parity.text} title={parity.detail || undefined}>
+            <CheckIcon size={12} strokeWidth={2.4} /><span>{parity.text}</span>
+          </span>
+        )}
+        {state.separateStore && (
+          <span className="cv-mark is-separate" role="img" aria-label="另开的图形界面对话" title="终端里的对话另外保留">
+            <LayersIcon size={12} /><span>另开的图形界面对话</span>
+          </span>
+        )}
         <span className="cv-segments" role="group" aria-label="显示模式">
           <button type="button" aria-pressed="true">GUI</button>
           <button type="button" aria-pressed="false" disabled={pendingMode !== null} onClick={() => controller.requestMode('terminal')}>终端</button>
@@ -152,6 +166,7 @@ export default function ConversationPane({ conversation, agent, active, onNotice
       </header>
 
       <ConversationTranscript state={state} controller={controller} onFailed={onNotice} />
+      <InteractionBar interactions={state.interactions} controller={controller} />
       <ConversationComposer state={state} controller={controller} active={active && !renaming} />
 
       {layer === 'models' && <ModelPicker anchor={modelRef} state={state} controller={controller} onClose={() => setLayer(null)} />}

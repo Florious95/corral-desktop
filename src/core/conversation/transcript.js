@@ -5,6 +5,8 @@
  * Pages, updates and items are the host's wire objects.
  */
 
+import { parseInfoCard } from './cards.js';
+
 const MAX_BODY_BYTES = 8 << 20;
 const MAX_TOMBSTONES = 2048;
 const MAX_PARKED = 256;
@@ -31,6 +33,7 @@ function toRow(item, body) {
     images: item.image_count || 0,
     tool: item.kind === 'tool'
       ? Object.freeze({ id: item.tool_id || item.id, name: item.tool_name || '', phase: item.tool_phase || '' }) : null,
+    card: item.card && item.card_omitted !== true ? parseInfoCard(item.card) : null,
   });
 }
 

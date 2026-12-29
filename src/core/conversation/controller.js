@@ -12,10 +12,13 @@
 
 import { createTranscript } from './transcript.js';
 import { createPlainStream, isConfirmedNewSession } from './plainStream.js';
+import { createInteractions } from './interactions.js';
+import { refusalText } from './verdict.js';
 
 const REQUEST_MS = 15_000;
 const SWITCH_MS = 45_000;
 const CATALOG_MS = 45_000;
+const SLASH_MS = 6_000;
 const OPERATION_MS = 155_000;
 const NOTICE_MS = 6_000;
 const RECOVERY_WINDOW_MS = 60_000;
@@ -36,13 +39,31 @@ const MUTATIONS = {
 const CHANGES_SESSION = new Set(['history', 'new', 'fork', 'clone']);
 const TYPED_ACTIONS = { '/compact': 'compact', '/new': 'new', '/clear': 'new' };
 const UNCONFIRMED = '发送结果未确认，草稿保留；请核对会话后再发送';
+const TERMINAL_ONLY = '此命令只能在终端中使用';
+const HOST_TERMINAL_ONLY = '请切回终端使用';
+const SLASH_STALE = '会话已变化，请重新输入 /';
+const SLASH_BUSY = '主机正忙，请稍后重新输入 /';
+const SLASH_REASONS = {
+  provider_not_supported: '这种 Agent 没有可读取的命令目录',
+  catalog_ref_unavailable: SLASH_STALE,
+  catalog_identity_changed: SLASH_STALE,
+  catalog_timeout: SLASH_BUSY,
+  catalog_busy: SLASH_BUSY,
+};
+const COMMAND_SOURCES = new Set(['builtin', 'extension', 'prompt', 'skill']);
+/** Refusals the host gives before it touches the process in the pane. */
+const PROCESS_KEPT = new Set(['busy', 'separate_store', 'switch_in_progress', 'adapter_disabled', 'directory_untrusted',
+  'session_not_persisted', 'flag_not_carried', 'identity_changed']);
 
 const utf8Length = (text) => new TextEncoder().encode(text).length;
 const text = (value) => (typeof value === 'string' && value !== '' ? value : null);
 const isToken = (value) => typeof value === 'string' && value !== '' && utf8Length(value) <= 128 && !/[\s\p{Cc}]/u.test(value);
 const validPath = (path) => typeof path === 'string' && path.startsWith('/') && utf8Length(path) <= 4096 && !/\p{Cc}/u.test(path);
 const quotePath = (path) => `'${path.replaceAll("'", "'\\''")}'`;
-const emptyCatalog = () => ({ models: [], levels: [], commands: [], errors: {}, pending: null, status: '', commandStatus: '' });
+const isCommandName = (name) => typeof name === 'string' && name !== '' && utf8Length(name) <= 256 && !/[\s\p{Cc}]/u.test(name);
+const isBusy = (data) => data?.busy === true || data?.reason_code === 'busy';
+const slashReason = (code) => (Object.hasOwn(SLASH_REASONS, code ?? '') ? SLASH_REASONS[code] : '暂时读不到主机命令');
+const emptyCatalog = () => ({ models: [], levels: [], commands: [], partial: false, errors: {}, pending: null, status: '', commandStatus: '' });
 const noAgent = () => ({ id: null, name: null, model: null, modelId: null, modelProvider: null, thinking: null });
 const emptyDraft = () => ({ text: '', attachments: [], unconfirmed: false });
 
@@ -77,34 +98,40 @@ export class ConversationController {
    * @param {Object} [opts.storage] scope drafts are shared in
    * @param {{now:()=>number,setTimeout:Function,clearTimeout:Function}} opts.clock
    * @param {()=>string} opts.newId
+   * @param {()=>number|null} [opts.requestSlash] asks the host for this session's commands; the request number
+   * @param {'gui'|'terminal'} [opts.initialMode] 'gui' for a session just created in its conversation
    * @param {()=>void} [opts.onChange] once per burst of changes; read getState()
    */
-  constructor({ ref, send, connection, native, storage, clock, newId, onChange = () => {} }) {
+  constructor({ ref, send, connection, native, storage, clock, newId, requestSlash = null, initialMode = 'terminal', onChange = () => {} }) {
     this.ref = ref;
     this.write = send;
     this.connection = connection;
     this.native = native;
     this.clock = clock;
     this.newId = newId;
+    this.requestSlash = requestSlash;
     this.onChange = onChange;
     this.drafts = draftsOf(storage);
 
-    this.link = null; // { route, token, windowed, epoch } while connected
+    this.link = null; // { route, token, windowed, slash, epoch } while connected
     this.disposed = false;
     this.name = '';
     this.hostWorking = false;
     this.eligible = true;
 
     this.lane = 'control'; // 'control' | 'windowed'
-    this.workerMode = null; // 'rpc' | 'tui' once the worker said so
+    this.workerMode = initialMode === 'gui' ? 'rpc' : null; // 'rpc' | 'tui' once the worker (or its creation) said so
     this.terminalRun = 0; // counts replacements of the pane's process: each ended its terminal stream
     this.switchId = null; // the switch whose outcome is still owed, also after the view ended
-    this.guiChosen = false;
+    this.guiChosen = initialMode === 'gui';
     this.managed = false;
     this.unavailable = false;
     this.phase = 'connecting';
     this.error = null;
-    this.switching = null; // { target, force, awaiting, id }
+    this.switching = null; // { target, force, awaiting, id, accept, store }: `store` asks about a separate conversation
+    this.parity = null; // the host's own verdict, never inferred
+    this.separateStore = false;
+    this.switchVerdict = false; // the verdict came with a switch; the next ready may leave it out
     this.controlProbed = false;
     this.recoveries = [];
     this.controlRecoveries = [];
@@ -133,8 +160,12 @@ export class ConversationController {
     this.prompt = null; // { id, text, revision, attachments, submitted }
     this.abort = null;
 
+    this.interactions = createInteractions({ now: () => clock.now() });
+    this.replies = new Map(); // command id → question id
+
     this.notice = null;
     this.catalog = emptyCatalog();
+    this.slashId = null; // the command list on its way
     this.requests = new Map(); // command id → { kind, scope }
     this.action = null; // { kind, phase, status, choices, needsForce }
     this.forceValue = null; // the choice `needsForce` asks about
@@ -163,7 +194,13 @@ export class ConversationController {
       if (link) this.#fail('unavailable', 'unavailable');
       return;
     }
-    this.link = { route: link.route, token: link.token, epoch: link.epoch, windowed: link.capabilities.includes('conversation_window_v1') };
+    this.link = {
+      route: link.route,
+      token: link.token,
+      epoch: link.epoch,
+      windowed: link.capabilities.includes('conversation_window_v1'),
+      slash: this.requestSlash !== null && link.capabilities.includes('slash_commands_v1'),
+    };
     this.recoveries = [];
     this.controlRecoveries = [];
     this.controlProbed = false;
@@ -241,6 +278,7 @@ export class ConversationController {
       case 'conversation_event': this.#event(payload); break;
       case 'conversation_resync': this.#resync(payload); break;
       case 'conversation_closed': this.#closed(payload.reason); break;
+      case 'slash_commands_result': this.#slashResult(payload); break;
       default: return;
     }
     this.#changed();
@@ -263,6 +301,7 @@ export class ConversationController {
       this.agent = noAgent();
       this.#adoptDraft(p.session_id);
     }
+    this.#adoptVerdict(p);
     this.lane = 'windowed';
     this.managed = true;
     this.controlProbed = false;
@@ -292,6 +331,7 @@ export class ConversationController {
   #controlOpened(p) {
     if (!text(p.stream)) return;
     const mode = p.mode === 'tui' ? 'tui' : 'rpc';
+    this.#adoptVerdict(p);
     this.managed = true;
     this.lane = 'control';
     this.#setWorkerMode(mode);
@@ -324,6 +364,13 @@ export class ConversationController {
     if (this.switching?.target === 'terminal') this.#finishSwitch(null);
   }
 
+  /** Whether the GUI and the terminal are the same command line, from a ready frame or a switch's answer. */
+  #adoptVerdict({ parity, separate_store: separate }) {
+    if (parity !== undefined || !this.switchVerdict) this.parity = ['same', 'refused'].includes(parity?.state) ? { ...parity } : null;
+    if (separate !== undefined || !this.switchVerdict) this.separateStore = separate === true;
+    this.switchVerdict = false;
+  }
+
   #update(p) {
     const view = this.view;
     if (!view || p.view_id === this.retiredView) return;
@@ -345,19 +392,25 @@ export class ConversationController {
   #event(p) {
     const event = p.event;
     if (!event || typeof event !== 'object') return;
+    this.#question(p, event);
     if (!this.link.windowed) {
       if (p.seq > 0 && p.seq <= this.plain.appliedSeq) return; // replayed
       this.plain.event(p);
       this.#adoptLive({ running: this.plain.running, queued: this.plain.queued });
-      if (isConfirmedNewSession(event) || event.type === 'session_reset') this.#readNativeState();
+      if (isConfirmedNewSession(event) || event.type === 'session_reset') {
+        this.#dropQuestions();
+        if (this.link.slash) this.#adoptCommands([], SLASH_STALE);
+        this.#readNativeState();
+      }
     }
     if (event.type === 'response' && typeof event.id === 'string') {
-      const foreign = (p.view_id && p.view_id !== this.view?.viewId) || (p.source_epoch && p.source_epoch !== this.view?.sourceEpoch);
+      const foreign = this.#foreign(p);
       // The receipt of a session change arrives after its view was retired; its id alone identifies it.
       if (event.id === this.pending?.id) {
         this.#actionResponse(event);
         this.#resumeView();
       } else if (event.id === this.switching?.id) this.#switchResponse(event);
+      else if (this.replies.has(event.id)) this.#replyResponse(event);
       else if (foreign) return;
       else if (this.requests.has(event.id)) this.#catalogResponse(event);
       else if (event.id === this.prompt?.id) this.#promptResponse(event);
@@ -365,6 +418,10 @@ export class ConversationController {
       else if (event.id === this.usageId) this.#usageResponse(event);
       else if (event.id === this.stateId) this.#stateResponse(event);
     } else if (event.type === 'worker_mode') this.#workerModeChanged(event.mode === 'tui' ? 'tui' : 'rpc');
+  }
+
+  #foreign(p) {
+    return Boolean((p.view_id && p.view_id !== this.view?.viewId) || (p.source_epoch && p.source_epoch !== this.view?.sourceEpoch));
   }
 
   #resync(p) {
@@ -435,6 +492,7 @@ export class ConversationController {
     this.#invalidateUsage('会话连接已结束，暂时无法读取用量');
     if (this.switching) this.#finishSwitch(null);
     for (const name of ['recover', 'recoverControl']) this.#clearTimer(name);
+    this.#adoptVerdict({});
     this.managed = false;
     this.unavailable = true;
     this.guiChosen = false;
@@ -447,6 +505,7 @@ export class ConversationController {
 
   #subscribe(lane) {
     if (!this.link) return;
+    this.#dropQuestions(); // the host asks again on the new subscription
     this.lane = this.link.windowed ? lane : 'control';
     for (const name of ['recover', 'recoverControl']) this.#clearTimer(name);
     if (this.phase !== 'reconnecting') this.phase = 'connecting';
@@ -684,19 +743,34 @@ export class ConversationController {
   /** The answer to `consent`. */
   confirmMode(accepted) {
     const pending = this.switching;
-    if (!pending?.awaiting) return;
+    if (!pending?.awaiting || pending.store) return;
     if (!accepted) {
-      this.#finishSwitch(null);
-      // A refused switch may have left only the control channel; go back to the live view.
-      if (this.guiChosen && this.link?.windowed && this.lane === 'control' && this.workerMode === 'rpc') this.#subscribe('windowed');
+      this.#declineSwitch();
     } else if (pending.target === 'gui' && this.workerMode === 'rpc') {
       this.#finishSwitch(null);
       this.#chooseGui();
     } else {
-      this.switching = { target: pending.target, force: true, awaiting: false, id: null };
+      this.switching = { target: pending.target, force: true, awaiting: false, id: null, accept: pending.accept };
       this.#sendSwitch();
     }
     this.#changed();
+  }
+
+  /** The answer to `newConversationConsent`; it says nothing about interrupting a running task. */
+  acceptNewConversation(accepted) {
+    const pending = this.switching;
+    if (!pending?.store) return;
+    if (accepted) {
+      this.switching = { target: pending.target, force: pending.force, awaiting: false, id: null, accept: true };
+      this.#sendSwitch();
+    } else this.#declineSwitch();
+    this.#changed();
+  }
+
+  #declineSwitch() {
+    this.#finishSwitch(null);
+    // A refused switch may have left only the control channel; go back to the live view.
+    if (this.guiChosen && this.link?.windowed && this.lane === 'control' && this.workerMode === 'rpc') this.#subscribe('windowed');
   }
 
   #chooseGui() {
@@ -714,7 +788,10 @@ export class ConversationController {
     const id = `mode-${this.newId()}`;
     this.switching.id = id;
     this.switchId = id;
-    if (!this.#command(id, { type: 'switch_mode', mode: this.switching.target === 'terminal' ? 'tui' : 'rpc', force: this.switching.force })) {
+    const { target, force, accept } = this.switching;
+    const command = { type: 'switch_mode', mode: target === 'terminal' ? 'tui' : 'rpc', force };
+    if (accept) command.accept_new_conversation = true;
+    if (!this.#command(id, command)) {
       this.#finishSwitch('切换请求未能发送');
       return;
     }
@@ -725,12 +802,17 @@ export class ConversationController {
   }
 
   #switchResponse(event) {
-    const { target, force } = this.switching;
+    const { target, force, accept } = this.switching;
     if (event.success !== true) {
-      if (event.data?.busy === true && !force) this.#askConsent(text(event.error)?.slice(0, 240));
-      else this.#finishSwitch(`切换失败：${text(event.error) ?? '主机拒绝'}`);
+      if (isBusy(event.data) && !force) this.#askConsent(text(event.error)?.slice(0, 240));
+      else if (event.data?.reason_code === 'separate_store' && !accept) {
+        this.#askConsent();
+        this.switching.store = true;
+      } else this.#finishSwitch(refusalText(event.data, event.error));
       return;
     }
+    this.#adoptVerdict({ parity: event.data?.parity, separate_store: event.data?.separate_store });
+    this.switchVerdict = true;
     const mode = (event.data?.mode ?? (target === 'terminal' ? 'tui' : 'rpc')) === 'tui' ? 'tui' : 'rpc';
     if (!this.link.windowed) {
       if (mode !== this.workerMode) this.#modeInvalidates();
@@ -751,10 +833,10 @@ export class ConversationController {
     this.workerMode = mode;
   }
 
-  /** A switch that failed late had already replaced the process; a `busy` refusal touched nothing. */
+  /** A switch that failed late had already replaced the process; a refusal in `PROCESS_KEPT` touched nothing. */
   #switchAnswered({ success, data }) {
     this.switchId = null;
-    if (success === true || data?.busy === true) return;
+    if (success === true || isBusy(data) || PROCESS_KEPT.has(data?.reason_code)) return;
     this.terminalRun += 1;
     this.#changed();
   }
@@ -788,7 +870,71 @@ export class ConversationController {
     if (notice) this.#notify(notice, NOTICE_MS);
   }
 
+  // ---- questions ----
+
+  #question(p, event) {
+    if (event.type !== 'extension_ui_request' && event.type !== 'interaction_resolved') return;
+    if (this.#foreign(p)) return;
+    if (event.type === 'extension_ui_request') this.interactions.request(event);
+    else if (this.interactions.resolve(event) && text(event.reason)) this.#notify(event.reason.slice(0, 240), NOTICE_MS);
+  }
+
+  /**
+   * The user's answer to one of `interactions`; nothing else calls this. Written once.
+   * @param {{value?:string,confirmed?:boolean,cancelled?:true,permanent?:true}} answer
+   */
+  answerInteraction(id, answer) {
+    const item = this.interactions.items.find((i) => i.id === id);
+    if (!item || !this.link) return;
+    const command = { type: 'interaction_reply', requestId: id };
+    if (answer?.cancelled === true) command.cancelled = true;
+    else if (item.method === 'confirm') {
+      if (typeof answer?.confirmed !== 'boolean') return;
+      command.confirmed = answer.confirmed;
+    } else {
+      if (typeof answer?.value !== 'string') return;
+      if (item.method === 'select' || item.method === 'permission') {
+        const option = item.options.find((o) => o.value === answer.value);
+        if (!option) return;
+        if (option.kind?.endsWith('_always')) {
+          if (answer.permanent !== true) return;
+          command.confirmPermanent = true;
+        }
+      }
+      command.value = answer.value;
+    }
+    if (!this.interactions.begin(id)) return;
+    const replyId = `reply-${this.newId()}`;
+    if (this.#oversized(replyId, command)) this.interactions.settle(id, '回答超过单次传输上限，请缩短');
+    else if (!this.#command(replyId, command)) this.interactions.settle(id, '回答未确认');
+    else {
+      this.replies.set(replyId, id);
+      this.#timer(replyId, REQUEST_MS, () => this.#endReply(replyId, '回答未确认'));
+    }
+    this.#changed();
+  }
+
+  #replyResponse(event) {
+    this.#endReply(event.id, event.success === true ? null : text(event.error)?.slice(0, 240) ?? '主机没有接受这个回答');
+  }
+
+  #endReply(replyId, error) {
+    this.#clearTimer(replyId);
+    this.interactions.settle(this.replies.get(replyId), error);
+    this.replies.delete(replyId);
+  }
+
+  #dropQuestions() {
+    for (const id of this.replies.keys()) this.#clearTimer(id);
+    this.replies.clear();
+    this.interactions.clear();
+  }
+
   // ---- commands and native state ----
+
+  #oversized(id, command) {
+    return utf8Length(JSON.stringify({ v: 1, type: 'conversation_command', payload: { ref: this.ref, id, command } })) > MAX_COMMAND_BYTES;
+  }
 
   #command(id, command) { return this.write('conversation_command', { ref: this.ref, id, command }); }
 
@@ -915,6 +1061,11 @@ export class ConversationController {
       if (!this.openAction(typed)) this.#notify(`会话操作暂不可用：${this.actionBlock(typed) ?? '请稍后重试'}`);
       return;
     }
+    const [word] = draft.trimStart().split(/\s/, 1);
+    if (this.catalog.commands.some((c) => c.terminalOnly && c.insert.trimEnd() === word)) {
+      this.offerTerminal();
+      return;
+    }
     this.prompt = { id: `prompt-${this.newId()}`, text: draft, revision: this.draftRevision, attachments: attachments.map((a) => a.id), submitted: false };
     this.draft = { ...this.draft, unconfirmed: false };
     this.notice = null;
@@ -954,7 +1105,7 @@ export class ConversationController {
     const command = { type: 'prompt', message: draft && reference ? `${draft}\n\n${reference}` : draft + reference };
     if (this.live?.running) command.streamingBehavior = 'steer';
     if (images.length > 0) command.attachment_paths = images;
-    if (utf8Length(JSON.stringify({ v: 1, type: 'conversation_command', payload: { ref: this.ref, id, command } })) > MAX_COMMAND_BYTES) {
+    if (this.#oversized(id, command)) {
       this.#finishPrompt('消息超过单次传输上限，请缩短或作为文件附上；草稿未丢失', false);
       return;
     }
@@ -968,6 +1119,10 @@ export class ConversationController {
 
   #promptResponse(event) {
     const { revision, attachments } = this.prompt;
+    if (event.success !== true && text(event.error)?.includes(HOST_TERMINAL_ONLY)) {
+      this.#finishPrompt(TERMINAL_ONLY, false);
+      return;
+    }
     if (event.success !== true) {
       this.#finishPrompt(`发送失败：${(text(event.error) ?? '原生会话拒绝了消息').slice(0, 160)} · 草稿已保留`, false);
       return;
@@ -1009,7 +1164,11 @@ export class ConversationController {
     this.#changed();
   }
 
+  /** The command only works in the terminal: says so, with the draft left as it is. */
+  offerTerminal() { this.#notify(TERMINAL_ONLY); }
+
   #invalidateInput() {
+    this.#dropQuestions();
     if (this.prompt) this.#finishPrompt('连接或视图已改变；草稿与附件已保留，请核对后重试', this.prompt.submitted);
     if (this.abort) this.#finishAbort('连接或视图已改变，停止结果未确认');
   }
@@ -1019,6 +1178,8 @@ export class ConversationController {
   #invalidateCatalog() {
     for (const id of this.requests.keys()) this.#clearTimer(id);
     this.requests.clear();
+    this.#clearTimer('slash');
+    this.slashId = null;
     this.settingsStateId = null;
     this.catalog = { ...emptyCatalog(), status: '会话已改变，请重新读取选项', commandStatus: '会话已改变，请重新读取命令' };
   }
@@ -1036,9 +1197,42 @@ export class ConversationController {
   }
 
   loadCommands() {
-    if (this.#controlReady) this.#request('get_commands');
-    else this.catalog = { ...this.catalog, commandStatus: '连接就绪后可读取主机命令' };
+    if (!this.#controlReady) this.catalog = { ...this.catalog, commandStatus: '连接就绪后可读取主机命令' };
+    else if (this.link.slash) this.#requestSlash();
+    else this.#request('get_commands');
     this.#changed();
+  }
+
+  #requestSlash() {
+    if (this.slashId !== null) return;
+    this.slashId = this.requestSlash() ?? null;
+    if (this.slashId === null) this.#adoptCommands([], slashReason(null));
+    else this.#timer('slash', SLASH_MS, () => this.#adoptCommands([], slashReason('catalog_timeout')));
+  }
+
+  /** The whole list from the host, or none and why. */
+  #adoptCommands(commands, commandStatus = '', partial = false) {
+    this.#clearTimer('slash');
+    this.slashId = null;
+    this.catalog = { ...this.catalog, commands, commandStatus, partial };
+  }
+
+  #slashResult({ req_id: id, state, completeness, items, reason }) {
+    if (this.slashId === null || id !== this.slashId) return;
+    if (state !== 'ready' || !Array.isArray(items) || items.length > 512) {
+      this.#adoptCommands([], slashReason(reason));
+      return;
+    }
+    const seen = new Set();
+    const commands = items.filter((c) => isCommandName(c?.name) && text(c.insert) && !seen.has(c.name) && seen.add(c.name)).map((c) => ({
+      name: c.name,
+      description: (text(c.description) ?? '').slice(0, 320),
+      hint: (text(c.argument_hint) ?? '').slice(0, 160),
+      insert: c.insert,
+      source: COMMAND_SOURCES.has(c.source) ? c.source : 'other',
+      terminalOnly: c.terminal_only === true,
+    }));
+    this.#adoptCommands([...commands.filter((c) => !c.terminalOnly), ...commands.filter((c) => c.terminalOnly)], '', completeness === 'partial');
   }
 
   chooseModel(provider, modelId) {
@@ -1119,9 +1313,16 @@ export class ConversationController {
         this.catalog = {
           ...this.catalog,
           commandStatus: '',
-          commands: data.commands.filter((c) => typeof c?.name === 'string' && c.name !== '' && utf8Length(c.name) <= 256 && !/[\s\p{Cc}]/u.test(c.name))
+          commands: data.commands.filter((c) => isCommandName(c?.name))
             .filter(once((c) => c.name))
-            .map((c) => ({ name: c.name, description: (text(c.description) ?? '').slice(0, 320), source: text(c.source) ?? 'extension' })),
+            .map((c) => ({
+              name: c.name,
+              description: (text(c.description) ?? '').slice(0, 320),
+              hint: '',
+              insert: `/${c.name} `,
+              source: text(c.source) ?? 'extension',
+              terminalOnly: false,
+            })),
         };
       }
     } else {
@@ -1557,7 +1758,12 @@ export class ConversationController {
       /** Grows whenever the pane's terminal needs a new subscription. */
       terminalRun: this.terminalRun,
       /** Asks before work is interrupted, or before leaving the terminal of a busy session. */
-      consent: switching?.awaiting ? { mode: switching.target, interrupts: !(switching.target === 'gui' && this.workerMode === 'rpc'), reason: switching.reason ?? null } : null,
+      consent: switching?.awaiting && !switching.store ? { mode: switching.target, interrupts: !(switching.target === 'gui' && this.workerMode === 'rpc'), reason: switching.reason ?? null } : null,
+      /** Asks before the GUI opens a conversation of its own beside the terminal's. */
+      newConversationConsent: switching?.store === true,
+      parity: this.parity,
+      separateStore: this.separateStore,
+      interactions: this.interactions.items,
       phase: this.phase,
       error: this.error,
       session: {
@@ -1575,6 +1781,7 @@ export class ConversationController {
       unconfirmed: draft.unconfirmed && !this.prompt,
       stopping: this.abort !== null,
       notice: this.notice,
+      terminalOffer: this.notice === TERMINAL_ONLY,
       models: {
         items: catalog.models,
         levels: catalog.levels,
@@ -1583,7 +1790,7 @@ export class ConversationController {
         pending: catalog.pending ?? (this.settingsStateId ? {} : null),
         status: catalog.status,
       },
-      commands: { items: catalog.commands, loading: this.#loading('get_commands'), status: catalog.commandStatus },
+      commands: { items: catalog.commands, loading: this.slashId !== null || this.#loading('get_commands'), status: catalog.commandStatus, partial: catalog.partial },
       action: this.action && { ...this.action, choices: this.action.choices, canClose: !this.exporting && !(this.pending && this.action.phase !== 'loading') },
       usage: this.usage && { ...this.usage },
     });

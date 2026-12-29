@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ConversationController } from '../../core/conversation/controller.js';
 import { selectConversations } from '../../core/conversation/select.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
@@ -13,7 +13,7 @@ const clock = {
 };
 
 /** One controller and the components that render it. */
-function open(dm, uid) {
+function open(dm, uid, initialMode) {
   const listeners = new Set();
   const controller = new ConversationController({
     ref: refOf(uid),
@@ -23,6 +23,8 @@ function open(dm, uid) {
     storage: globalThis.localStorage,
     clock,
     newId: () => safeRandomUUID(),
+    requestSlash: () => dm.requestSlashCommands(uid),
+    initialMode,
     onChange: () => { for (const listener of listeners) listener(); },
   });
   return {
@@ -46,13 +48,15 @@ export function useConversationState(conversation) {
 /**
  * Keeps one conversation per open pane whose host offers it, at most eight a host.
  * `relisted` changes when a host's catalog is back on a new link, even one equal to the last.
+ * @param {{current:Set<string>}} props.startsInGui sessions just created in their conversation; each counts once
  * @returns {{conversations:Map<string,Object>, onFrame:(e:{uid:string,type:string,payload:Object})=>void}}
  */
-export function useConversations({ dm, devices, agentByKey, relisted, openKeys, visibleKeys }) {
+export function useConversations({ dm, devices, agentByKey, relisted, openKeys, visibleKeys, startsInGui }) {
   const [conversations, setConversations] = useState(() => new Map());
   const current = useRef(conversations);
 
-  useEffect(() => {
+  // Before the paint: a pane that opens in its conversation never shows its terminal first.
+  useLayoutEffect(() => {
     // Without the desktop shell there is no way to read history, so there is nothing to offer.
     if (nativeCapabilities.environment !== 'tauri') return;
     const next = new Map();
@@ -71,7 +75,7 @@ export function useConversations({ dm, devices, agentByKey, relisted, openKeys, 
       const eligible = openKeys.filter((uid) => mine(uid) && agentByKey.get(uid)?.conversation === true
         && dm.conversationLink(uid)?.capabilities.includes('conversation_v1'));
       for (const uid of selectConversations({ visible: visibleKeys, open: openKeys, eligible })) {
-        const conversation = current.current.get(uid) ?? open(dm, uid);
+        const conversation = current.current.get(uid) ?? open(dm, uid, startsInGui.current.delete(uid) ? 'gui' : 'terminal');
         const agent = agentByKey.get(uid);
         conversation.controller.connected();
         conversation.controller.sessionState({ activity: agent.state, eligible: true, name: agent.title });
@@ -88,7 +92,7 @@ export function useConversations({ dm, devices, agentByKey, relisted, openKeys, 
     if (!changed) return;
     current.current = next;
     setConversations(next);
-  }, [dm, devices, agentByKey, relisted, openKeys, visibleKeys]);
+  }, [dm, devices, agentByKey, relisted, openKeys, visibleKeys, startsInGui]);
 
   useEffect(() => () => {
     for (const { controller } of current.current.values()) controller.dispose();

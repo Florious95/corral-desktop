@@ -3,7 +3,9 @@ import * as core from '../../deps/corral-core/web/js/protocol.js';
 export * from '../../deps/corral-core/web/js/protocol.js';
 
 /** Conversation features this client offers in `auth`; a host uses only those it echoes. */
-export const CONVERSATION_CAPABILITIES = Object.freeze(['conversation_v1', 'conversation_window_v1']);
+export const CONVERSATION_CAPABILITIES = Object.freeze([
+  'conversation_v1', 'conversation_window_v1', 'agent_gui_v1', 'corral_common_v1_1', 'corral_info_card_v1', 'slash_commands_v1',
+]);
 /** Largest JSON control message a conversation frame may occupy. */
 const MAX_CONVERSATION_FRAME = 65536;
 
@@ -12,6 +14,10 @@ const fields = Object.freeze({
   auth_ack: ['ok', 'reason', 'agent_launchers', 'capabilities'],
   create_agent: ['req_id', 'workspace', 'anchor_ref', 'provider', 'name', 'bypass', 'extra_args'],
   create_agent_result: ['req_id', 'ok', 'ref', 'name', 'naming', 'reason'],
+  conversation_create: ['req_id', 'workspace', 'anchor_ref', 'provider', 'name', 'bypass', 'extra_args'],
+  conversation_created: ['req_id', 'ok', 'ref', 'name', 'reason'],
+  slash_commands_request: ['req_id', 'ref'],
+  slash_commands_result: ['req_id', 'ref', 'runtime_id', 'provider', 'mode', 'revision', 'state', 'completeness', 'items', 'reason'],
   close_session: ['req_id', 'ref'],
   close_session_result: ['req_id', 'ok', 'reason'],
   level2_subscribe: ['workspace'],
@@ -28,7 +34,7 @@ const fields = Object.freeze({
   conversation_command: ['ref', 'id', 'command'],
   conversation_applied: ['ref', 'view_id', 'source_epoch', 'commit_seq'],
   conversation_ready: ['ref', 'stream', 'head_seq', 'reset', 'history_truncated', 'running', 'server_time_ms', 'mode', 'auto_rpc',
-    'history_mode', 'session_id', 'view_id', 'source_epoch', 'snapshot_seq', 'window_token', 'history_support', 'source_omitted', 'live_range'],
+    'history_mode', 'session_id', 'view_id', 'source_epoch', 'snapshot_seq', 'window_token', 'history_support', 'source_omitted', 'live_range', 'parity', 'separate_store'],
   conversation_event: ['ref', 'seq', 'ts', 'event', 'view_id', 'source_epoch'],
   conversation_update: ['ref', 'view_id', 'source_epoch', 'base_seq', 'commit_seq', 'upserts', 'removes', 'state'],
   conversation_resync: ['ref', 'view_id', 'source_epoch', 'reason'],
@@ -38,7 +44,11 @@ export const MAX_INPUT_BYTES = 1 << 20;
 export const SESSION_STATUS = Object.freeze(['working', 'idle', 'unknown']);
 export const INPUT_KEYS = Object.freeze([...core.INPUT_KEYS, 'backspace']);
 export const isKnownKey = (key) => INPUT_KEYS.includes(key);
-export const isConversationFrame = (type) => typeof type === 'string' && type.startsWith('conversation_');
+/** Named like conversation frames, but they concern a request, not one session's view. */
+const CREATION = new Set(['conversation_create', 'conversation_created']);
+const NUMBERED = new Set(['create_agent', 'create_agent_result', 'close_session', 'close_session_result',
+  'slash_commands_request', 'slash_commands_result', ...CREATION]);
+export const isConversationFrame = (type) => typeof type === 'string' && type.startsWith('conversation_') && !CREATION.has(type);
 const utf8Length = (text) => new TextEncoder().encode(text).length;
 export const isExtension = (type, p) => (type !== 'subscribe' && type !== 'auth' && Object.hasOwn(fields, type))
   || (type === 'auth' && p?.capabilities !== undefined)
@@ -166,7 +176,8 @@ export function validateFrame(type, p = {}) {
         || typeof launcher.display_name !== 'string' || !launcher.display_name
         || !['cli', 'tmux'].includes(launcher.naming)
         || typeof launcher.supports_bypass !== 'boolean'
-        || (launcher.supports_args !== undefined && typeof launcher.supports_args !== 'boolean')) {
+        || (launcher.supports_args !== undefined && typeof launcher.supports_args !== 'boolean')
+        || (launcher.supports_gui !== undefined && typeof launcher.supports_gui !== 'boolean')) {
         return 'auth_ack agent launcher is invalid';
       }
       if (seen.has(launcher.provider)) return `auth_ack duplicate agent launcher: ${launcher.provider}`;
@@ -174,19 +185,24 @@ export function validateFrame(type, p = {}) {
     }
     return null;
   }
-  if (type === 'create_agent' || type === 'create_agent_result' || type === 'close_session' || type === 'close_session_result') {
+  if (NUMBERED.has(type)) {
     if (!Number.isInteger(p.req_id) || p.req_id < 1 || p.req_id > 0xffffffff) {
       return `${type} req_id must be in uint32 range`;
     }
   }
-  if (type === 'create_agent') {
-    if (typeof p.workspace !== 'string' || !p.workspace) return 'create_agent workspace must be non-empty';
-    if (typeof p.anchor_ref !== 'string' || !p.anchor_ref) return 'create_agent anchor_ref must be non-empty';
-    if (typeof p.provider !== 'string' || !p.provider) return 'create_agent provider must be non-empty';
+  if (type === 'create_agent' || type === 'conversation_create') {
+    if (typeof p.workspace !== 'string' || !p.workspace) return `${type} workspace must be non-empty`;
+    if (typeof p.anchor_ref !== 'string' || !p.anchor_ref) return `${type} anchor_ref must be non-empty`;
+    if (typeof p.provider !== 'string' || !p.provider) return `${type} provider must be non-empty`;
     if (typeof p.name !== 'string' || !p.name.trim() || Array.from(p.name).length > 64
-      || Array.from(p.name).some((ch) => /\p{Cc}/u.test(ch))) return 'create_agent name is invalid';
-    if (typeof p.bypass !== 'boolean') return 'create_agent bypass must be boolean';
-    if (p.extra_args !== undefined && typeof p.extra_args !== 'string') return 'create_agent extra_args must be a string';
+      || Array.from(p.name).some((ch) => /\p{Cc}/u.test(ch))) return `${type} name is invalid`;
+    if (typeof p.bypass !== 'boolean' && (type === 'create_agent' || p.bypass !== undefined)) return `${type} bypass must be boolean`;
+    if (p.extra_args !== undefined && typeof p.extra_args !== 'string') return `${type} extra_args must be a string`;
+    return null;
+  }
+  if (type === 'conversation_created') {
+    if (typeof p.ok !== 'boolean') return 'conversation_created ok must be boolean';
+    if (p.ok && (typeof p.ref !== 'string' || !p.ref)) return 'successful conversation_created must carry a ref';
     return null;
   }
   if (type === 'create_agent_result') {

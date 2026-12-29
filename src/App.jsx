@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED } from './core/devices.js';
+import { DeviceManager, CLOSE_MAYBE_UNSUPPORTED, CONVERSATION_CREATE_TIMEOUT_MS } from './core/devices.js';
 import { DEFAULT_LOCAL_DEVICE, findLocalDevice, isLocalDevice, isLocalUrl } from './core/local.js';
 import { createUidListeners } from './core/uidListeners.js';
 import { geomTrace } from './term/geomTrace.js';
@@ -730,7 +730,10 @@ export default function App({ seedDevices } = {}) {
   }, []);
 
   const openKeys = useMemo(() => getAllWorkspaceSessions(workspace), [workspace]);
-  const { conversations, onFrame } = useConversations({ dm, devices, agentByKey, relisted, openKeys, visibleKeys: visibleLeaves });
+  const startsInGuiRef = useRef(new Set()); // sessions this window just created in their conversation
+  const { conversations, onFrame } = useConversations({
+    dm, devices, agentByKey, relisted, openKeys, visibleKeys: visibleLeaves, startsInGui: startsInGuiRef,
+  });
   onConversationRef.current = onFrame;
   // B1/B3: an ownership change learns exact bindings from the last trusted catalogs.
   // Every owner is passed as pending, so this never rebinds and never auto-opens.
@@ -979,7 +982,7 @@ export default function App({ seedDevices } = {}) {
     setNewAgentSpace(anchor.spaceKey);
   }, [hostWorkspaces, activeKey, readyDeviceIds]);
 
-  const handleCreateAgent = useCallback(({ name, provider, bypass, extraArgs }) => {
+  const handleCreateAgent = useCallback(({ name, provider, bypass, extraArgs, openMode }) => {
     const target = newAgentTarget;
     // Revalidate the anchor chosen when the dialog opened; never silently retarget.
     const anchor = target?.sessions?.find((session) => session.uid === newAgentAnchorRef.current);
@@ -996,6 +999,7 @@ export default function App({ seedDevices } = {}) {
       name,
       bypass,
       extraArgs,
+      openMode,
     });
     if (!result) {
       setToastMsg('创建请求未发送：设备未连接');
@@ -1009,8 +1013,8 @@ export default function App({ seedDevices } = {}) {
         pending?.deviceId === result.deviceId && pending.reqId === result.reqId ? null : pending
       ));
       setToastMsg('创建请求超时，等待会话列表确认');
-    }, LIFECYCLE_TIMEOUT_MS));
-    setCreatePending({ ...result, withArgs: !!extraArgs });
+    }, openMode === 'gui' ? CONVERSATION_CREATE_TIMEOUT_MS : LIFECYCLE_TIMEOUT_MS));
+    setCreatePending({ ...result, withArgs: !!extraArgs, gui: openMode === 'gui' });
   }, [dm, newAgentTarget]);
 
   onErrorRef.current = ({ deviceId, code, message }) => {
@@ -1092,12 +1096,12 @@ export default function App({ seedDevices } = {}) {
     if (!lifecycleEvent || handledLifecycleNonceRef.current === lifecycleEvent.nonce) return;
     handledLifecycleNonceRef.current = lifecycleEvent.nonce;
     const { kind, deviceId, reqId, payload } = lifecycleEvent;
-    if (kind === 'create_agent_result' && createPending?.deviceId === deviceId && createPending.reqId === reqId && !createPending.ref) {
+    if (kind === (createPending?.gui ? 'conversation_created' : 'create_agent_result') && createPending?.deviceId === deviceId && createPending.reqId === reqId && !createPending.ref) {
       const timerKey = `create:${deviceId}:${reqId}`;
       if (payload.ok === true && payload.ref) {
         // The result confirms tmux creation, not catalog publication. Keep the
         // dialog pending until listing/list_delta contains this exact ref.
-        setCreatePending({ deviceId, reqId, ref: payload.ref });
+        setCreatePending({ deviceId, reqId, ref: payload.ref, gui: createPending.gui });
       } else if (payload.ok === true) {
         clearTimeout(lifecycleTimerRef.current.get(timerKey));
         lifecycleTimerRef.current.delete(timerKey);
@@ -1111,6 +1115,10 @@ export default function App({ seedDevices } = {}) {
           unsupported_bypass: '该 Agent 不支持 Bypass',
           invalid_args: '补充参数有误，请检查引号是否成对',
           launch_failed: createPending.withArgs ? '没能启动，请检查补充参数' : 'Agent 创建未确认，请刷新会话列表',
+          ...(createPending.gui ? {
+            provider_unavailable: '这台设备现在不能用图形界面打开它，可以改选终端',
+            launch_failed: '没能以图形界面启动，可以改选终端再试',
+          } : {}),
         };
         clearTimeout(lifecycleTimerRef.current.get(timerKey));
         lifecycleTimerRef.current.delete(timerKey);
@@ -1127,11 +1135,16 @@ export default function App({ seedDevices } = {}) {
     const timerKey = `create:${createPending.deviceId}:${createPending.reqId}`;
     clearTimeout(lifecycleTimerRef.current.get(timerKey));
     lifecycleTimerRef.current.delete(timerKey);
+    if (createPending.gui) {
+      const shown = conversations.get(uid);
+      if (shown) shown.controller.requestMode('gui');
+      else startsInGuiRef.current.add(uid);
+    }
     setWorkspace((prev) => smartOpenSession(prev, uid, { gesture: 'double', tabId: newTabId() }));
     setNewAgentSpace(null);
     setCreatePending(null);
     setToastMsg('Agent 已创建');
-  }, [createPending, agentByKey]);
+  }, [createPending, agentByKey, conversations]);
 
   // H1: a create whose host is no longer checked and ready cannot be confirmed; it is never replayed.
   useEffect(() => {
@@ -1804,6 +1817,13 @@ export default function App({ seedDevices } = {}) {
         color: 'var(--text)',
         onClick: () => { closeMenu(); conversation.controller.requestMode('gui'); },
       },
+      mode === 'gui' && {
+        key: 'conversation',
+        label: '切换为终端模式',
+        icon: icon(TerminalIcon),
+        color: 'var(--text)',
+        onClick: () => { closeMenu(); conversation.controller.requestMode('terminal'); },
+      },
       {
         key: 'fav',
         label: agent?.fav ? '取消收藏' : '收藏',
@@ -2144,6 +2164,8 @@ export default function App({ seedDevices } = {}) {
         spaceName={spaces.find((sp) => sp.key === newAgentTarget?.cwd)?.name || newAgentTarget?.cwd || ''}
         launchers={newAgentLaunchers}
         loading={!!createPending}
+        defaultOpenMode={settings.agentOpenMode}
+        guiSupported={(provider) => nativeCapabilities.environment === 'tauri' && dm.supportsGui(newAgentTarget?.deviceId, provider)}
         onCreate={handleCreateAgent}
         onCancel={() => { if (!createPending) setNewAgentSpace(null); }}
       />

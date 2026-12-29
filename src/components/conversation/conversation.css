@@ -90,8 +90,12 @@
 .cv-dot { flex: none; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50% }
 .cv-dot.is-working { background: var(--green) }
 .cv-dot.is-idle { background: var(--icon-idle) }
+.cv-dot.is-waiting { background: var(--amber) }
 .cv-dot.is-unknown { border: 1.5px solid var(--dot-hollow) }
 .cv-status { flex: none; font-size: var(--fs-115); color: var(--text-muted); white-space: nowrap }
+
+.cv-mark { flex: none; display: flex; align-items: center; gap: 4px; font-size: var(--fs-11); color: var(--text-secondary); white-space: nowrap }
+.cv-mark.is-parity > svg { color: var(--green-deep) }
 
 .cv-segments { flex: none; display: flex; padding: 2px; border-radius: var(--r-7); background: var(--hover-3) }
 .cv-segments button { height: 20px; padding: 0 8px; border-radius: var(--r-5); font-size: var(--fs-11); color: var(--text-secondary) }
@@ -124,6 +128,10 @@
 .cv-rename-hint.is-error { color: var(--danger) }
 
 @container (width < 480px) { .cv-status { display: none } }
+@container (width < 800px) { .has-marks .cv-status { display: none } }
+@container (width < 680px) { .cv-mark.is-parity > span { display: none } }
+@container (width < 560px) { .cv-mark.is-separate > span { display: none } }
+@container (width < 360px) { .has-marks { gap: 5px; padding-left: 10px } }
 
 /* ——— 正文 ——— */
 .cv-body { flex: 1; min-height: 0; position: relative }
@@ -270,6 +278,65 @@
   color: var(--text);
 }
 
+.cv-info { padding: 12px 14px; border-radius: var(--r-10); background: var(--surface-1); box-shadow: inset 0 0 0 1px var(--border-subtle); font-size: var(--fs-125) }
+.cv-info-head { display: flex; align-items: baseline; gap: 10px }
+.cv-info-head .cv-text-btn { flex: none; font-size: var(--fs-11) }
+.cv-info-title { flex: 1; min-width: 0; font-size: var(--fs-13); font-weight: 600 }
+.cv-info-source { margin-top: 2px; font-family: var(--font-mono); font-size: var(--fs-11); color: var(--text-muted) }
+.cv-info-section { margin-top: 10px }
+.cv-info-kv { margin: 0; display: grid; gap: 4px }
+.cv-info-kv > div { display: flex; justify-content: space-between; gap: 16px }
+.cv-info-kv dt { flex: 0 1 auto; min-width: 0; color: var(--text-secondary) }
+.cv-info-kv dd { flex: 0 1 auto; min-width: 0; margin: 0; text-align: right; white-space: pre-wrap; font-variant-numeric: tabular-nums }
+.cv-info .cv-table :is(th, td) { white-space: nowrap }
+.cv-info-list { margin: 0; padding-left: 18px }
+.cv-info-text { white-space: pre-wrap }
+
+/* ——— 等待回答 ——— */
+.cv-body:has(+ .cv-ask) { min-height: 20%; overflow: hidden }
+.cv-ask {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  margin: 0 12px 8px;
+  padding: 10px 14px 12px;
+  border-radius: var(--r-14);
+  background: var(--surface-1);
+  box-shadow: inset 0 0 0 1px var(--card-ring-active);
+  font-size: var(--fs-125);
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* 放不下时只压缩说明与选项，按钮留在原处。 */
+.cv-ask > * { flex: none }
+.cv-ask > .cv-ask-message { flex: 0 1 auto; min-height: 3em }
+.cv-ask > .cv-ask-options { flex: 0 1 auto; min-height: 72px }
+.cv-ask-head { display: flex; gap: 10px; font-size: var(--fs-11); color: var(--text-muted); font-variant-numeric: tabular-nums }
+.cv-ask-title {
+  margin-top: 6px;
+  max-height: 3em;
+  overflow-y: auto;
+  font-size: var(--fs-13);
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.cv-ask-message { margin-top: 6px; max-height: 15em; overflow-y: auto; line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; white-space: pre-wrap }
+.cv-ask .cv-ask-field { margin: 8px 0 0 }
+.cv-ask textarea.cv-ask-field { height: auto; resize: none; line-height: 1.5 }
+.cv-ask-options { margin-top: 8px; max-height: 226px; padding: 1px; overflow-y: auto; display: grid; gap: 6px }
+.cv-ask-option { min-height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 12px; box-shadow: inset 0 0 0 1px var(--border-strong); text-align: left; overflow-wrap: anywhere }
+.cv-ask-option > span:first-child { min-width: 0 }
+.cv-ask-kind { flex: none; font-size: var(--fs-11); font-weight: 400; opacity: .75 }
+.cv-ask-again { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--warn-text) }
+.cv-ask-again > span { flex: 1 1 180px }
+.cv-ask-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px }
+.cv-ask-status { flex: 1 1 120px; min-width: 0; font-size: var(--fs-11); color: var(--text-muted); overflow-wrap: anywhere }
+.cv-ask-status.is-error { color: var(--danger) }
+
 /* ——— 输入卡 ——— */
 .cv-composer { flex: none; position: relative; padding: 0 12px }
 .cv-card {
@@ -353,6 +420,11 @@
 .cv-complete-item:hover { background: var(--hover-2) }
 .cv-complete-item[aria-selected='true'] { background: var(--sel-bg); color: var(--text) }
 .cv-complete-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--text) }
+
+.cv-complete-arg { color: var(--text-muted) }
+.cv-complete-tag { flex: none; margin-left: auto; font-size: var(--fs-11); color: var(--warn-text) }
+.cv-complete-note { padding: 6px 12px 8px; font-size: var(--fs-11); color: var(--text-muted) }
+.cv-hint .cv-text-btn { margin-left: 8px }
 
 /* ——— 弹层与面板 ——— */
 .cv-menu { width: 280px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); box-sizing: border-box; overflow-y: auto }
