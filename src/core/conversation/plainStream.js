@@ -252,7 +252,6 @@ export function createPlainStream() {
     redacted: item.redacted,
     images: item.images,
     tool: item.tool,
-    card: null, // only windowed history carries cards
   });
 
   return {

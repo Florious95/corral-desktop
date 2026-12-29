@@ -12,6 +12,7 @@
 
 import { createTranscript } from './transcript.js';
 import { createPlainStream, isConfirmedNewSession } from './plainStream.js';
+import { parseInfoCard } from './cards.js';
 import { createInteractions } from './interactions.js';
 import { refusalText } from './verdict.js';
 
@@ -50,7 +51,6 @@ const SLASH_REASONS = {
   catalog_timeout: SLASH_BUSY,
   catalog_busy: SLASH_BUSY,
 };
-const COMMAND_SOURCES = new Set(['builtin', 'extension', 'prompt', 'skill']);
 /** Refusals the host gives before it touches the process in the pane. */
 const PROCESS_KEPT = new Set(['busy', 'separate_store', 'switch_in_progress', 'adapter_disabled', 'directory_untrusted',
   'session_not_persisted', 'flag_not_carried', 'identity_changed']);
@@ -140,6 +140,7 @@ export class ConversationController {
     this.retiredView = null;
     this.refreshing = false; // a session change was confirmed; its new view is on the way
     this.staleRows = Object.freeze([]);
+    this.shownRows = new WeakMap(); // a row, or a list of them → the same with cards
     this.plain = createPlainStream();
     this.live = null; // { running, queued }
     this.olderState = 'complete';
@@ -696,12 +697,25 @@ export class ConversationController {
   }
 
   #keepRows() {
-    if (this.view?.transcript.adopted) this.staleRows = this.view.transcript.rows();
+    if (this.view?.transcript.adopted) this.staleRows = this.#cardRows(this.view.transcript);
+  }
+
+  /** The rows of a transcript or a plain stream with their cards, which only windowed history has. */
+  #cardRows(source) {
+    const shown = (key, make) => {
+      if (!this.shownRows.has(key)) this.shownRows.set(key, Object.freeze(make()));
+      return this.shownRows.get(key);
+    };
+    const rows = source.rows();
+    return shown(rows, () => rows.map((row) => shown(row, () => {
+      const { card, card_omitted: omitted } = source.item?.(row.id) ?? {};
+      return { ...row, card: card && omitted !== true ? parseInfoCard(card) : null };
+    })));
   }
 
   #rows() {
-    if (this.link ? !this.link.windowed : this.plain.stream !== null) return this.plain.rows();
-    return this.view?.transcript.adopted ? this.view.transcript.rows() : this.staleRows;
+    if (this.link ? !this.link.windowed : this.plain.stream !== null) return this.#cardRows(this.plain);
+    return this.view?.transcript.adopted ? this.#cardRows(this.view.transcript) : this.staleRows;
   }
 
   // ---- terminal ↔ conversation ----
@@ -1229,7 +1243,7 @@ export class ConversationController {
       description: (text(c.description) ?? '').slice(0, 320),
       hint: (text(c.argument_hint) ?? '').slice(0, 160),
       insert: c.insert,
-      source: COMMAND_SOURCES.has(c.source) ? c.source : 'other',
+      source: text(c.source) ?? 'other',
       terminalOnly: c.terminal_only === true,
     }));
     this.#adoptCommands([...commands.filter((c) => !c.terminalOnly), ...commands.filter((c) => c.terminalOnly)], '', completeness === 'partial');

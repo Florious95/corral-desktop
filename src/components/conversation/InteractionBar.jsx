@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react';
 
-const KINDS = { allow_once: '仅此一次', allow_always: '永久允许', reject_once: '拒绝这一次', reject_always: '永久拒绝' };
-
 /** The local clock, ticking once a second until `until`. */
 function useClock(until) {
   const [now, setNow] = useState(() => Date.now());
@@ -62,15 +60,14 @@ function Question({ item, more, controller }) {
               disabled={disabled}
               onClick={() => (option.kind?.endsWith('_always') ? setAsked(option.value) : answer({ value: option.value }))}
             >
-              <span>{option.label}</span>
-              {KINDS[option.kind] && <span className="cv-ask-kind">{KINDS[option.kind]}</span>}
+              {option.label}
             </button>
           ))}
         </div>
       )}
       {permanent && (
         <div className="cv-ask-again" role="group" aria-label="再次确认">
-          <span className="cv-wrap">「{permanent.label}」以后一直有效（{KINDS[permanent.kind] ?? '永久'}），确定吗？</span>
+          <span className="cv-wrap">「{permanent.label}」以后一直有效，确定吗？</span>
           <button type="button" className="chr-btn-reset chr-btn" disabled={disabled} onClick={() => setAsked(null)}>返回</button>
           <button type="button" className="chr-btn-reset chr-btn cad-danger" disabled={disabled} onClick={() => answer({ value: permanent.value, permanent: true })}>确定</button>
         </div>
