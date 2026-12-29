@@ -966,6 +966,17 @@
   color: var(--text-muted);
   margin-top: 1px;
 }
+.nad-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 0 0 0 12px;
+}
+.nad-open-title {
+  font-size: var(--fs-125);
+  font-weight: 600;
+}
 .nad-args {
   font-family: var(--font-mono);
 }
@@ -1567,6 +1578,18 @@
   border-radius: var(--r-8);
   border: 1px solid var(--border-subtle, var(--border-hairline));
   box-sizing: border-box;
+}
+.settings-theme-segmented.is-compact {
+  flex: none;
+}
+.settings-theme-segmented.is-compact > .settings-segmented-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 12px;
+}
+.settings-segmented-btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
 }
 .settings-segmented-btn {
   flex: 1;

@@ -5,6 +5,7 @@ import {
   DEFAULT_DIRECTORY_TRACKING,
   TERMINAL_FONT_FAMILIES,
   DEFAULT_THEME_MODE,
+  DEFAULT_SETTINGS,
   clampFontSize,
   saveSetting,
   saveFailureReason,
@@ -38,6 +39,7 @@ export default function SettingsDialog({
   const [fontSizeInput, setFontSizeInput] = useState(String(fontSize));
   const [directoryTracking, setDirectoryTracking] = useState(settings?.directoryTracking ?? DEFAULT_DIRECTORY_TRACKING);
   const [themeMode, setThemeMode] = useState(settings?.themeMode || DEFAULT_THEME_MODE);
+  const [agentOpenMode, setAgentOpenMode] = useState(settings?.agentOpenMode ?? DEFAULT_SETTINGS.agentOpenMode);
 
   const [saved, setSaved] = useState({ status: 'idle', reason: '' });
   const [scrolled, setScrolled] = useState(false);
@@ -52,6 +54,7 @@ export default function SettingsDialog({
     setFontSizeInput(String(size));
     setDirectoryTracking(stored.directoryTracking ?? DEFAULT_DIRECTORY_TRACKING);
     setThemeMode(stored.themeMode || DEFAULT_THEME_MODE);
+    setAgentOpenMode(stored.agentOpenMode ?? DEFAULT_SETTINGS.agentOpenMode);
   };
 
   useEffect(() => {
@@ -334,6 +337,33 @@ export default function SettingsDialog({
                 >
                   <span className="settings-switch-knob" />
                 </button>
+              </div>
+            </section>
+
+            <section className="settings-section" aria-labelledby="settings-agent-title">
+              <h3 className="settings-section-title" id="settings-agent-title">Agent</h3>
+              <div className="settings-card settings-tracking-card">
+                <div className="settings-tracking-copy">
+                  <span id="settings-open-mode-label" className="settings-label">新建 Agent 的打开方式</span>
+                  <p id="settings-open-mode-description" className="settings-hint">只影响之后新建的 Agent，已有会话不变。</p>
+                </div>
+                <div className="settings-theme-segmented is-compact" role="radiogroup" aria-labelledby="settings-open-mode-label" aria-describedby="settings-open-mode-description">
+                  {[['terminal', '终端'], ['gui', '图形界面']].map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      className={`chr-btn-reset settings-segmented-btn${agentOpenMode === mode ? ' is-active' : ''}`}
+                      aria-checked={agentOpenMode === mode}
+                      onClick={() => {
+                        setAgentOpenMode(mode);
+                        store('agentOpenMode', mode);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </section>
           </div>

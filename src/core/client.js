@@ -336,10 +336,21 @@ export class Client extends CoreClient {
   }
 
   /** Request one child Agent in its conversation; the result is delivered through onFrame. */
-  createConversation(request) { return null; }
+  createConversation({ workspace, anchor_ref, provider, name, bypass, extra_args }) {
+    if (!this.isReady || !this.capabilities.includes('agent_gui_v1')) return null;
+    const reqId = this.nextReqId++;
+    if (!this.sendControl('conversation_create', {
+      req_id: reqId, workspace, anchor_ref, provider, name, bypass: bypass || undefined, extra_args: extra_args || undefined,
+    })) return null;
+    return reqId;
+  }
 
   /** Ask for one session's command list; the result is delivered through onFrame. */
-  requestSlashCommands(ref) { return null; }
+  requestSlashCommands(ref) {
+    if (!this.isReady || !this.capabilities.includes('slash_commands_v1')) return null;
+    const reqId = this.nextReqId++;
+    return this.sendControl('slash_commands_request', { req_id: reqId, ref }) ? reqId : null;
+  }
 
   /** Terminate exactly one pane; the result is delivered through onFrame. */
   closeSession(ref) {
@@ -386,7 +397,7 @@ export class Client extends CoreClient {
   }
 
   sendControl(type, payload) {
-    if (isConversationFrame(type) && !this.capabilities.includes('conversation_v1')) return false;
+    if ((isConversationFrame(type) || type === 'conversation_create') && !this.capabilities.includes('conversation_v1')) return false;
     let ok;
     if (!isExtension(type, payload)) ok = super.sendControl(type, payload);
     else {

@@ -12,16 +12,19 @@ import './chrome.css';
  * @param {string} props.spaceName
  * @param {{provider:string,display_name:string,supports_bypass:boolean,supports_args?:boolean,naming:string}[]} [props.launchers]
  * @param {boolean} [props.loading]
- * @param {(v:{name:string,provider:string,bypass:boolean,extraArgs?:string}) => void} props.onCreate
+ * @param {'terminal'|'gui'} [props.defaultOpenMode] 设置里的打开方式，只用来预选
+ * @param {(provider:string) => boolean} [props.guiSupported] 目标设备能否用图形界面打开它
+ * @param {(v:{name:string,provider:string,bypass:boolean,extraArgs?:string,openMode?:'gui'}) => void} props.onCreate
  * @param {() => void} props.onCancel
  */
 export default function NewAgentDialog({
-  open, spaceName, launchers = [], loading = false, onCreate, onCancel,
+  open, spaceName, launchers = [], loading = false, defaultOpenMode = 'terminal', guiSupported = () => false, onCreate, onCancel,
 }) {
   const [name, setName] = useState('');
   const [provider, setProvider] = useState('');
   const [bypass, setBypass] = useState(false);
   const [args, setArgs] = useState('');
+  const [chosenMode, setChosenMode] = useState(null); // 这次窗口里亲手选的；没选过就跟设置
   const wasOpen = useRef(false);
   // 主机广告的 launcher 照单按序列出；默认清单只用于主机未广告任何 launcher。
   const effectiveLaunchers = Array.isArray(launchers) && launchers.length > 0 ? launchers : DEFAULT_LAUNCHERS;
@@ -41,6 +44,7 @@ export default function NewAgentDialog({
       setName('');
       setBypass(false);
       setArgs('');
+      setChosenMode(null);
     }
     setProvider((current) => resolveProviderSelection(current, effectiveLaunchers, opening));
   }, [open, effectiveLaunchers]);
@@ -74,6 +78,8 @@ export default function NewAgentDialog({
   const argsSupported = selected?.supports_args === true;
   // 原文交给主机，不拆分也不检查；不支持时草稿留在表单里，但不发出。
   const extraArgs = argsSupported ? args.trim() : '';
+  const guiAllowed = !!selected && provider !== 'terminal' && guiSupported(provider);
+  const openMode = guiAllowed ? chosenMode ?? defaultOpenMode : 'terminal';
   const canCreate = !loading && !!selected && !!name.trim() && !nameError;
 
   return (
@@ -91,6 +97,7 @@ export default function NewAgentDialog({
             if (!canCreate) return;
             onCreate({
               name: name.trim(), provider, bypass: !!selected.supports_bypass && bypass, ...(extraArgs ? { extraArgs } : {}),
+              ...(openMode === 'gui' ? { openMode } : {}),
             });
           }}
         >
@@ -148,6 +155,31 @@ export default function NewAgentDialog({
               <span className="nad-knob" />
             </button>
           </div>
+
+          {provider !== 'terminal' && (
+            <div className="nad-open">
+              <div className="nad-bypass-main">
+                <div id="new-agent-open" className="nad-open-title">打开方式</div>
+                {!guiAllowed && <div id="new-agent-open-note" className="nad-bypass-desc">这台设备暂不支持用图形界面打开它</div>}
+              </div>
+              <div className="settings-theme-segmented is-compact" role="radiogroup" aria-labelledby="new-agent-open">
+                {[['terminal', '终端'], ['gui', '图形界面']].map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    className={`chr-btn-reset settings-segmented-btn${openMode === mode ? ' is-active' : ''}`}
+                    aria-checked={openMode === mode}
+                    aria-describedby={mode === 'gui' && !guiAllowed ? 'new-agent-open-note' : undefined}
+                    disabled={loading || (mode === 'gui' && !guiAllowed)}
+                    onClick={() => setChosenMode(mode)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {argsSupported ? (
             <>

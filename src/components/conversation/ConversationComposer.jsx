@@ -3,8 +3,8 @@ import { ArrowUpIcon, PaperclipIcon, StopIcon, XIcon } from '../../lib/icons.jsx
 import PromptLibrary from './PromptLibrary.jsx';
 
 const BUILT_IN = [
-  { name: 'compact', description: '压缩上下文' },
-  { name: 'new', description: '开始新会话' },
+  { name: 'compact', description: '压缩上下文', insert: '/compact ' },
+  { name: 'new', description: '开始新会话', insert: '/new ' },
 ];
 
 function statusText({ notice, sending, stopping, unconfirmed, inputReady, running }) {
@@ -17,7 +17,7 @@ function statusText({ notice, sending, stopping, unconfirmed, inputReady, runnin
 }
 
 /** The host's commands for a draft like "/com"; the last row opens the template library. */
-function Completion({ id, items, status, selected, onChoose }) {
+function Completion({ id, items, status, partial, selected, onChoose }) {
   const listRef = useRef(null);
   useEffect(() => { listRef.current.children[selected]?.scrollIntoView({ block: 'nearest' }); }, [selected]);
   return (
@@ -34,9 +34,16 @@ function Completion({ id, items, status, selected, onChoose }) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onChoose(item)}
           >
-            {item ? <><span className="cv-complete-name">/{item.name}</span><span className="cv-ellipsis">{item.description}</span></> : '管理模板…'}
+            {item ? (
+              <>
+                <span className="cv-complete-name">/{item.name}{item.hint && <span className="cv-complete-arg"> {item.hint}</span>}</span>
+                <span className="cv-ellipsis">{item.description}</span>
+                {item.terminalOnly && <span className="cv-complete-tag">仅终端</span>}
+              </>
+            ) : '管理模板…'}
           </div>
         ))}
+        {partial && <div role="presentation" className="cv-complete-note">列表可能不完整</div>}
       </div>
     </div>
   );
@@ -68,9 +75,14 @@ export default function ConversationComposer({ state, controller, active }) {
 
   const query = /^\/\S*$/.test(draft) ? draft.slice(1).toLowerCase() : null;
   const asking = query !== null;
+  const slashed = draft.startsWith('/');
+  const loaded = useRef(false); // once for each time a slash is typed
+  useEffect(() => { if (!slashed) loaded.current = false; }, [slashed]);
   useEffect(() => {
     setDismissed(false);
-    if (asking) controller.loadCommands();
+    if (!asking || loaded.current) return;
+    loaded.current = true;
+    controller.loadCommands();
   }, [asking, controller]);
   const completing = asking && !dismissed;
   const matches = completing
@@ -80,7 +92,8 @@ export default function ConversationComposer({ state, controller, active }) {
   const choice = matches.length === 0 && selected === 0 ? -1 : Math.min(selected, matches.length);
 
   const choose = (item) => {
-    controller.setDraft(item ? `/${item.name} ` : '');
+    if (item?.terminalOnly) controller.offerTerminal();
+    else controller.setDraft(item ? item.insert : '');
     if (!item) setLibraryOpen(true);
     inputRef.current.focus();
   };
@@ -122,7 +135,7 @@ export default function ConversationComposer({ state, controller, active }) {
 
   return (
     <div className="cv-composer">
-      {completing && <Completion id={`cv-complete-${controller.ref}`} items={matches} status={commands.loading ? '正在读取主机命令…' : commands.status} selected={choice} onChoose={choose} />}
+      {completing && <Completion id={`cv-complete-${controller.ref}`} items={matches} status={commands.loading && commands.items.length === 0 ? '正在读取主机命令…' : commands.status} partial={commands.partial} selected={choice} onChoose={choose} />}
       <div className="cv-card">
         {attachments.length > 0 && (
           <div className="cv-attachments">
@@ -188,10 +201,13 @@ export default function ConversationComposer({ state, controller, active }) {
           </button>
         </div>
       </div>
-      <div className="cv-hint" role="status">{statusText(state)}</div>
+      <div className="cv-hint">
+        <span role="status">{statusText(state)}</span>
+        {state.terminalOffer && <button type="button" className="cv-text-btn" onMouseDown={keepFocus} onClick={() => controller.requestMode('terminal')}>切换到终端</button>}
+      </div>
       {libraryOpen && (
         <PromptLibrary
-          hostPrompts={commands.items.filter((c) => c.source === 'prompt')}
+          hostPrompts={controller.link?.slash ? [] : commands.items.filter((c) => c.source === 'prompt')}
           onInsert={(text) => {
             const current = controller.getState().draft;
             controller.setDraft(current ? `${current}\n${text}` : text);

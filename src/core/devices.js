@@ -28,6 +28,8 @@ import * as store from './store.js';
 
 const MODEL_DEBOUNCE_MS = 100;
 const LIFECYCLE_TIMEOUT_MS = 10000;
+/** A conversation is reported only once its agent answers, so it takes longer than opening a window. */
+export const CONVERSATION_CREATE_TIMEOUT_MS = 45000;
 const isUnsupported = (code, reason) => code === 'unsupported_type' || code === 'unknown frame type'
   || /unsupported_type|unknown frame type/.test(String(reason || ''));
 /**
@@ -129,7 +131,7 @@ export class DeviceManager {
    * @param {(e:{deviceId:string,reqId:number,uid:string,outcome:'closed'|'failed'|'unsupported'|'timeout'|'disconnected',reason:string|null})=>void} [opts.onCloseOutcome]
    *        one call per closeSession(); 'closed' only after this close's ok result AND this host's catalog lost the ref
    * @param {number} [opts.lifecycleTimeoutMs] deadline for a close/create answer (default 10 s)
-   * @param {(e:{uid:string,type:string,payload:Object})=>void} [opts.onConversation] every conversation frame, by session
+   * @param {(e:{uid:string,type:string,payload:Object})=>void} [opts.onConversation] every conversation frame and command list, by session
    * @param {(deviceId:string)=>void} [opts.onCapabilityChange]
    * @param {(e:{deviceId:string,code:string,message:string})=>void} [opts.onError]
    * @param {(e:{deviceId:string,sessions:{uid:string,deviceId:string,ref:string,cwd:string,name:string}[],pendingCloseUids:Set<string>})=>void} [opts.onWorkspaceCatalog]
@@ -712,15 +714,18 @@ export class DeviceManager {
     return t ? t.client.attachPreview(t.ref, path) : false;
   }
 
-  /** Request a new Agent on the exact device/workspace/anchor selected by UI. */
-  createAgent({ deviceId, workspace, anchorRef, provider, name, bypass = false, extraArgs }) {
+  /**
+   * Request a new Agent on the exact device/workspace/anchor selected by UI. `openMode` 'gui' starts it
+   * in its conversation; that request never falls back to a terminal.
+   */
+  createAgent({ deviceId, workspace, anchorRef, provider, name, bypass = false, extraArgs, openMode = 'terminal' }) {
     const client = this._clients.get(deviceId);
-    const reqId = client?.createAgent({
-      workspace, anchor_ref: anchorRef, provider, name, bypass, ...(extraArgs ? { extra_args: extraArgs } : {}),
-    });
+    const gui = openMode === 'gui';
+    const request = { workspace, anchor_ref: anchorRef, provider, name, bypass, ...(extraArgs ? { extra_args: extraArgs } : {}) };
+    const reqId = gui ? client?.createConversation(request) : client?.createAgent(request);
     if (reqId === null || reqId === undefined) return null;
     const key = `${deviceId}::${reqId}`;
-    const timer = setTimeout(() => this._creates.delete(key), this.lifecycleTimeoutMs);
+    const timer = setTimeout(() => this._creates.delete(key), gui ? CONVERSATION_CREATE_TIMEOUT_MS : this.lifecycleTimeoutMs);
     timer.unref?.();
     this._creates.set(key, timer);
     return { deviceId, reqId };
@@ -780,10 +785,16 @@ export class DeviceManager {
   }
 
   /** Whether this device can start `provider` in its conversation. */
-  supportsGui(deviceId, provider) { return false; }
+  supportsGui(deviceId, provider) {
+    return this._clients.get(deviceId)?.capabilities.includes('agent_gui_v1') === true
+      && this._launchers.get(deviceId)?.some((launcher) => launcher.provider === provider && launcher.supports_gui === true) === true;
+  }
 
   /** @returns {number|null} the request's number, or null when it was not written */
-  requestSlashCommands(uid) { return null; }
+  requestSlashCommands(uid) {
+    const t = this._route(uid);
+    return t ? t.client.requestSlashCommands(t.ref) : null;
+  }
 
   /** @returns {boolean} whether the conversation frame was written; false on a host without conversations. */
   sendConversation(uid, type, payload) {
@@ -1070,7 +1081,7 @@ export class DeviceManager {
   }
 
   _onFrame(deviceId, type, payload) {
-    if (isConversationFrame(type)) {
+    if (isConversationFrame(type) || type === 'slash_commands_result') {
       this.onConversation({ uid: `${deviceId}::${payload.ref}`, type, payload });
       return;
     }
@@ -1120,6 +1131,7 @@ export class DeviceManager {
         });
         return;
       }
+      case 'conversation_created':
       case 'create_agent_result':
         this._retireCreate(`${deviceId}::${payload.req_id}`);
         this.onLifecycleResult({ deviceId, kind: type, reqId: payload.req_id, payload });
