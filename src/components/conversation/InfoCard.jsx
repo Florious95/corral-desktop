@@ -9,7 +9,7 @@ function Meter({ section }) {
     <>
       <div className="cv-level-head"><span>{section.label}</span><span className="cv-level-value">{value}</span></div>
       {percent !== null && (
-        <div className="cv-level-bar" role="progressbar" aria-label={section.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)} aria-valuetext={value}>
+        <div className="cv-level-bar" role="progressbar" aria-label={section.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={value}>
           <div style={{ width: `${percent}%` }} />
         </div>
       )}

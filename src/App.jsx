@@ -1122,7 +1122,7 @@ export default function App({ seedDevices } = {}) {
         };
         clearTimeout(lifecycleTimerRef.current.get(timerKey));
         lifecycleTimerRef.current.delete(timerKey);
-        setToastMsg(labels[payload.reason] || `Agent 创建失败：${payload.reason || '未知原因'}`);
+        setToastMsg(labels[payload.reason] || (createPending.gui && payload.reason) || `Agent 创建失败：${payload.reason || '未知原因'}`);
         setCreatePending(null);
       }
     }
