@@ -6,10 +6,50 @@ import { leaf, tab, setup, fillRef, domNode, sleep } from './stage1-app-fixture.
 import { event } from './stage1-v2-component-fixture.js';
 import { R, CWD, uid, catalog, rows } from './stage1-v2-wire-fixture.js';
 import { all, ancestors, accessibleName, byClass, text } from './css-cascade.js';
-import { WINDOWED, item } from './conversation-fixture.js';
+import { WINDOWED, item, question, catalogOf } from './conversation-fixture.js';
 
 export const A = uid('A'), PLACEHOLDER = '发送消息，输入 / 查看命令…';
 export const isOff = (n) => Boolean(n.props?.disabled) || n.attrs['aria-disabled'] === true || n.attrs['aria-disabled'] === 'true';
+
+/** A name given by a label, by another element or by the content. */
+export const nameIn = (dom, n) => n.attrs['aria-label'] ?? (n.attrs['aria-labelledby'] ? n.attrs['aria-labelledby'].split(/\s+/).map((id) => text(all(dom, (x) => x.attrs.id === id)[0] ?? '')).join(' ').trim() : text(n).trim());
+/** A choice of a few, by the name of its group: { labels, picked, off(label), press(label) }, or null when it is not on screen. */
+export function choice(dom, name) {
+  const group = all(dom, (n) => n.attrs.role === 'radiogroup' && nameIn(dom, n) === name)[0];
+  if (!group) return null;
+  const label = (n) => (text(n) || text(ancestors(n).find((x) => x.tag === 'label') ?? '') || accessibleName(n)).trim();
+  const options = all(group, (n) => n.attrs.role === 'radio' || (n.tag === 'input' && n.attrs.type === 'radio'));
+  const on = (n) => [n.attrs['aria-checked'], n.attrs.checked, n.props?.checked].some((v) => v === true || v === 'true');
+  const at = (want) => { const n = options.find((x) => label(x) === want); assert.ok(n, `${name} offers ${want}`); return n; };
+  return {
+    group, labels: options.map(label), picked: options.filter(on).map(label), node: at, off: (want) => isOff(at(want)),
+    press(want) {
+      const n = at(want), e = event({ target: { checked: true, value: n.attrs.value }, currentTarget: { checked: true, value: n.attrs.value } });
+      assert.ok(!isOff(n), `${want} can be chosen`);
+      (n.props.onClick ?? n.props.onChange)(e);
+    },
+  };
+}
+/** The form "New Agent" that `dom()` shows. */
+export function agentForm(dom) {
+  const byId = (id) => all(dom(), (n) => n.attrs.id === id)[0];
+  const button = (match) => all(dom(), (n) => n.tag === 'button').find(match);
+  const form = {
+    open: () => Boolean(byId('new-agent-name')),
+    mode: () => choice(dom(), '打开方式'),
+    /** The same, required: a form without the choice is a finding. */
+    modes() { const c = form.mode(); assert.ok(c, 'the form offers how to open the new Agent'); return c; },
+    says: (part) => text(all(dom(), (n) => n.tag === 'form')[0] ?? '').includes(part),
+    pick: (label) => button((n) => n.attrs['aria-pressed'] !== undefined && text(n).endsWith(label)).props.onClick(),
+    write: (id, value) => { const n = byId(id); assert.ok(n, `${id} is on screen`); n.props.onChange({ target: { value }, currentTarget: { value } }); },
+    value: (id) => byId(id)?.attrs.value,
+    bypass: () => all(dom(), (n) => n.attrs.role === 'switch')[0],
+    busy: () => isOff(button((n) => n.attrs.type === 'submit')),
+    cancel: () => button((n) => text(n) === '取消').props.onClick(),
+    submit() { assert.ok(!form.busy(), 'the form can be submitted'); all(dom(), (n) => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} }); },
+  };
+  return form;
+}
 
 /** One test may open several Apps: they are taken down in reverse, so each finds the page it was opened in. */
 const scopes = new WeakMap();
@@ -21,14 +61,14 @@ function scope(t) {
   }
   return scopes.get(t);
 }
-export async function chat(t, { caps = WINDOWED, conversation = true, name = '会话甲', page = [item('a', 'k1', '第一行')], commands = {}, state = 'idle' } = {}) {
+export async function chat(t, { caps = WINDOWED, conversation = true, name = '会话甲', page = [item('a', 'k1', '第一行')], commands = {}, state = 'idle', provider = 'pi', launchers = [], data } = {}) {
   const refs = (node) => {
     if (node.props['data-stage'] && node.props.ref) { node.props.ref.current = u.f.stageEl; return; }
     if (node.props.className?.includes?.('terminalpane-host') && node.props.ref && !node.props.ref.current) node.props.ref.current = Object.assign(domNode(), { isConnected: true, exactGrid: true });
     fillRef(node);
   };
   const u = await desktop(scope(t), {
-    layout: setup([tab('one', leaf(A))]), checked: ['A'], onScreen: { stage: true, refs },
+    layout: setup([tab('one', leaf(A))]), checked: ['A'], onScreen: { stage: true, refs }, ...(data ? { data } : {}),
     commands: {
       conversation_history: async ({ body }) => { const q = JSON.parse(body); return JSON.stringify({ request_id: q.request_id, ...await u.answer(q) }); },
       open_external_link: () => null,
@@ -53,6 +93,17 @@ export async function chat(t, { caps = WINDOWED, conversation = true, name = '�
       assert.ok(command, 'the command was written');
       return u.receive('conversation_event', { ref: R, event: { type: 'response', id: command.id, command: command.command.type, success, data, error } });
     },
+    ask: (...args) => u.receive('conversation_event', { ref: R, event: question(...args) }),
+    replies: () => u.sent('interaction_reply').map((p) => p.command),
+    /** The host's answer to the last request for the command list. */
+    slash(items, over = {}) {
+      const asked = u.wire.of('slash_commands_request').at(-1);
+      assert.ok(asked, 'the command list is asked for by session');
+      return u.receive('slash_commands_result', { ref: asked.ref, req_id: asked.req_id, ...catalogOf(items, over) });
+    },
+    /** The one element with this role and name, in the pane unless told otherwise. */
+    named: (role, name, root = u.pane()) => all(root, (n) => n.attrs.role === role && nameIn(u.dom(), n) === name)[0],
+    toast: () => f.lookup(f.Toast).message,
     pane: () => all(u.dom(), (n) => n.attrs['data-pane-uid'] === A)[0],
     /** Opens the pane's own menu and returns its labels. */
     paneMenu() { u.pane().props.onContextMenu(event({ clientX: 100, clientY: 100 })); f.run(); return all(u.dom(), (n) => n.attrs.role === 'menuitem').map((n) => text(n).trim()); },
@@ -101,9 +152,9 @@ export async function chat(t, { caps = WINDOWED, conversation = true, name = '�
   });
   u.wire = f.wire('A');
   u.wire.open();
-  await u.receive('auth_ack', { ok: true, agent_launchers: [], ...(caps.length ? { capabilities: caps } : {}) });
+  await u.receive('auth_ack', { ok: true, agent_launchers: launchers, ...(caps.length ? { capabilities: caps } : {}) });
   const ask = u.wire.of('list').at(-1);
-  await u.receive('listing', { req_id: ask.req_id, seq: 1, workspaces: [catalog(rows([R], CWD).map((s) => ({ ...s, name, provider: 'pi', state, activity: state, conversation, ...(conversation ? { conversation_mode: 'rpc' } : {}) })), CWD)] });
+  await u.receive('listing', { req_id: ask.req_id, seq: 1, workspaces: [catalog(rows([R], CWD).map((s) => ({ ...s, name, provider, state, activity: state, conversation, ...(conversation ? { conversation_mode: 'rpc' } : {}) })), CWD)] });
   await f.catalogVisible(A);
   await u.settle();
   if (u.wire.of('conversation_subscribe').length) await u.ready();
