@@ -193,9 +193,9 @@ test('conversation frames keep every field of the server and what they carry', (
 test('auth names the conversation capabilities only when asked; without them its bytes are the core\'s', async () => {
   const { CONVERSATION_CAPABILITIES } = await import('../src/core/protocol.js');
   const core = await import('../deps/corral-core/web/js/protocol.js');
-  assert.deepEqual([...CONVERSATION_CAPABILITIES], ['conversation_v1', 'conversation_window_v1']);
+  assert.deepEqual([...CONVERSATION_CAPABILITIES], ['conversation_v1', 'conversation_window_v1', 'agent_gui_v1', 'corral_common_v1_1', 'corral_info_card_v1', 'slash_commands_v1']);
   assert.equal(encodeControl('auth', { token: 't' }), core.encodeControl('auth', { token: 't' }));
-  assert.deepEqual(JSON.parse(encodeControl('auth', { token: 't', capabilities: [...CONVERSATION_CAPABILITIES] })), { v: 1, type: 'auth', payload: { token: 't', capabilities: ['conversation_v1', 'conversation_window_v1'] } });
+  assert.deepEqual(JSON.parse(encodeControl('auth', { token: 't', capabilities: [...CONVERSATION_CAPABILITIES] })), { v: 1, type: 'auth', payload: { token: 't', capabilities: ['conversation_v1', 'conversation_window_v1', 'agent_gui_v1', 'corral_common_v1_1', 'corral_info_card_v1', 'slash_commands_v1'] } });
   assert.throws(() => encodeControl('auth', { token: '', capabilities: ['conversation_v1'] }), (e) => e instanceof ProtocolError && e.code === 'invalid_field');
   assert.deepEqual(decodeControl('{"v":1,"type":"auth_ack","payload":{"ok":true,"capabilities":["conversation_v1"]}}').payload, { ok: true, capabilities: ['conversation_v1'] });
 });

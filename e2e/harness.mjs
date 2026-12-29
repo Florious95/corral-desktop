@@ -660,6 +660,52 @@ const PAGE = String.raw`(() => {
   return true;
 })()`;
 
+/* ——— scripted host program (corral-acp-lab) ——— */
+
+/**
+ * The isolated host that CORRAL_ACP_LAB names, with one scripted Agent. "dir" is new and empty; the script is
+ * { schema: 'corral-scripted-turn.v1', turns }. What it proves is a replay (REPLAY_ONLY), never a real CLI.
+ */
+export class AcpLab {
+  constructor({ dir, turns, bin = process.env.CORRAL_ACP_LAB }) { Object.assign(this, { dir, turns, bin }); }
+
+  async start() {
+    if (!this.bin || !existsSync(this.bin)) throw new Error('CORRAL_ACP_LAB must name the corral-acp-lab program');
+    if (existsSync(this.dir)) throw new Error('already exists: ' + this.dir);
+    mkdirSync(this.dir, { recursive: true });
+    const script = this.dir + '.script.json';
+    writeFileSync(script, JSON.stringify({ schema: 'corral-scripted-turn.v1', turns: this.turns }));
+    this.child = spawn(this.bin, ['--dir', this.dir, '--script', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    this.gone = once(this.child, 'exit');
+    let out = '', said = '';
+    this.child.stdout.on('data', (d) => { out += d; });
+    this.child.stderr.on('data', (d) => { said = (said + d).slice(-2000); });
+    try {
+      const line = await until(() => { if (this.child.exitCode !== null) throw new Error('the lab ended early (' + this.child.exitCode + '): ' + said); return out.includes('\n') && out.split('\n')[0]; }, 'the ready line of the lab', 30000);
+      Object.assign(this, JSON.parse(line));
+      const { hostname, port } = new URL(this.endpoint.includes('://') ? this.endpoint : 'ws://' + this.endpoint);
+      if (hostname !== '127.0.0.1' || Number(port) === FORBIDDEN_PORT) throw new Error('not an isolated address: ' + this.endpoint);
+      if (this.evidence !== 'REPLAY_ONLY') throw new Error('a scripted Agent is a replay, not ' + this.evidence);
+      this.url = 'ws://' + hostname + ':' + port + '/ws';
+    } catch (error) { await this.stop(); throw error; }
+  }
+
+  get device() { return { id: 'acp-lab', name: '试验主机', url: this.url, token: this.token }; }
+  uid(ref) { return 'acp-lab::' + ref; }
+
+  /** @returns {{code:number|null, result:Object|null}} 0: every turn used, no refused connection, nothing left running. */
+  async stop() {
+    if (!this.child) return null;
+    if (this.child.exitCode === null) this.child.kill('SIGTERM');
+    const late = setTimeout(() => this.child.kill('SIGKILL'), 15000);
+    await this.gone;
+    clearTimeout(late);
+    const file = join(this.dir, 'result.json'), code = this.child.exitCode;
+    this.child = null;
+    return { code, result: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null };
+  }
+}
+
 /* ——— receipt ——— */
 
 export class Receipt {

@@ -37,6 +37,13 @@ test('user text, thinking, answer and tool call are one row each, in order', () 
   for (const r of x.s.rows()) assert.deepEqual(Object.keys(r).sort(), ['deferred', 'id', 'images', 'kind', 'redacted', 'revision', 'streaming', 'text', 'tool']);
   assert.equal(new Set(x.s.rows().map((r) => r.id)).size, 4);
 });
+test('a question of the agent is no row: it is asked above the input', () => {
+  const x = stream();
+  for (const method of ['confirm', 'select', 'permission', 'input', 'editor']) x.say({ type: 'extension_ui_request', id: method, method, title: '可以吗？', options: [] });
+  assert.deepEqual(x.rows(), []);
+  x.say({ type: 'extension_ui_request', id: 'n', method: 'notify', message: '只是告知' });
+  assert.match(JSON.stringify(x.rows()), /只是告知/);
+});
 test('text grows while it streams and its revision with it', () => {
   const x = stream();
   x.say({ type: 'agent_start' }, start, delta('text_start', 0), delta('text_delta', 0, { delta: '你' }));

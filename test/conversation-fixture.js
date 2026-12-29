@@ -8,8 +8,32 @@ const controller = await load('../src/core/conversation/controller.js');
 
 export const REF = '/tmp/tmux-1000/s4\x1f%0', ROUTE = 'ws://192.168.7.20:9900/ws', TOKEN = 'synthetic-pairing-token';
 export const WINDOWED = ['conversation_v1', 'conversation_window_v1'], BASIC = ['conversation_v1'];
+/** Everything this client offers (win:diff/conversation/gui), echoed by a host that serves any Agent in its GUI. */
+export const GUI = [...WINDOWED, 'agent_gui_v1', 'corral_common_v1_1', 'corral_info_card_v1', 'slash_commands_v1'];
 /** One item as the host sends it. */
 export const item = (id, order, summary = id, over = {}) => ({ id, revision: 1, order_key: order, kind: 'assistant', summary, body_state: 'complete', ...over });
+/** A question the Agent waits on, as the event of a conversation_event. */
+export const question = (id, method, over = {}) => ({ type: 'extension_ui_request', id, method, title: '允许运行这条命令？', message: 'npm test', ...over });
+export const PERMITS = [
+  { optionId: 'once', name: '允许一次', kind: 'allow_once' }, { optionId: 'always', name: '始终允许', kind: 'allow_always' },
+  { optionId: 'no', name: '拒绝', kind: 'reject_once' }, { optionId: 'never', name: '始终拒绝', kind: 'reject_always' },
+];
+export const SECTIONS = Object.freeze([
+  { kind: 'meter', label: '本周额度', used: 42.5, limit: 100, unit: 'percent', resets_at: null },
+  { kind: 'meter', label: '本月花费', used: 1.5, limit: null, unit: 'usd', resets_at: null },
+  { kind: 'kv', rows: [{ key: '套餐', value: '团队' }, { key: '席位', value: null }] },
+  { kind: 'table', columns: ['模型', '用量'], rows: [['甲模型', '12'], ['乙模型', null]] },
+  { kind: 'list', items: ['第一项', '第二项'] },
+  { kind: 'text', text: '以上为脚本数据' },
+]);
+/** A card with exactly the nine outer fields of the wire. */
+export const infoCard = (body = {}, over = {}) => ({
+  schema_version: 1, type: 'InfoCard', card_id: 'card-1', session_id: 'session-a', locator: 'a'.repeat(64), revision: 'b'.repeat(64), summary: '用量',
+  raw_resource: null, body: { title: '用量与额度', source_command: '/usage', fallback_text: '本周额度 42.5%', sections: structuredClone(SECTIONS), ...body }, ...over,
+});
+export const command = (name, over = {}) => ({ id: `c-${name}`, name, description: '', argument_hint: '', insert: `/${name} `, source: 'live-acp', ...over });
+/** slash_commands_result without its ref and req_id. */
+export const catalogOf = (items, over = {}) => ({ runtime_id: 'run-1', provider: 'codex', mode: 'rpc', revision: 1, state: 'ready', completeness: 'runtime', items, reason: '', ...over });
 export const texts = (rows) => rows.map((r) => r.text);
 export const turn = () => new Promise(setImmediate);
 
@@ -49,12 +73,12 @@ export function picked(name, type = '', { size, bytes = [1, 2, 3], log = [] } = 
  * The controller and its simulated host.
  * r.sent: frames written; r.asked: history requests; r.answer(q): the page for one, or a throw with an error code.
  */
-export function rig(t, { caps = WINDOWED, native = {}, activity = 'idle', eligible = true, name = '会话甲' } = {}) {
+export function rig(t, { caps = WINDOWED, native = {}, activity = 'idle', eligible = true, name = '会话甲', initialMode } = {}) {
   const time = fakeClock(), sent = [], asked = [];
   let ids = 0;
   const conn = { route: ROUTE, token: TOKEN, capabilities: caps, epoch: 1 };
   const r = {
-    ...time, sent, asked, conn, online: true, writable: true, changes: 0, storage: memory(), page: [item('a', 'k1', '第一行')],
+    slashAsked: [], ...time, sent, asked, conn, online: true, writable: true, changes: 0, storage: memory(), page: [item('a', 'k1', '第一行')],
     view: { view_id: 'view-1', source_epoch: 'src-1', snapshot_seq: 10, window_token: 'window-1', session_id: 'session-a', history_support: 'complete' },
     answer: () => r.pageOf(r.page),
     pageOf: (items, over = {}) => ({ view_id: r.view.view_id, source_epoch: r.view.source_epoch, snapshot_seq: r.view.snapshot_seq, items, has_more_before: false, has_more_after: false, history_support: 'complete', source_omitted: false, ...over }),
@@ -75,6 +99,8 @@ export function rig(t, { caps = WINDOWED, native = {}, activity = 'idle', eligib
     ref: REF, native: nativeSide, storage: r.storage, clock: time.clock, newId: () => `id-${++ids}`, onChange: () => { r.changes++; },
     send: (type, payload) => { if (!r.online || !r.writable) return false; sent.push([type, JSON.parse(JSON.stringify(payload))]); return true; },
     connection: () => (r.online ? conn : null),
+    requestSlash: () => { if (!r.online || !r.writable || !caps.includes('slash_commands_v1')) return null; r.slashAsked.push(r.slashAsked.length + 1); return r.slashAsked.length; },
+    ...(initialMode === undefined ? {} : { initialMode }),
   });
   t.after(() => c.dispose());
   Object.assign(r, {
@@ -91,6 +117,12 @@ export function rig(t, { caps = WINDOWED, native = {}, activity = 'idle', eligib
     event: (event, over = {}) => r.frame('conversation_event', { event, ...over }),
     workerMode: (mode) => r.event({ type: 'worker_mode', mode }),
     respond: (command, { success = true, data, error, ...over } = {}) => r.event({ type: 'response', id: command.id, command: command.command.type, success, data, error }, over),
+    /** The host's answer to the last request for commands. */
+    slash: (items, over = {}) => r.frame('slash_commands_result', { req_id: r.slashAsked.at(-1), ...catalogOf(items, over) }),
+    ask: (...args) => r.event(question(...args)),
+    replies: () => r.commands('interaction_reply').map((p) => p.command),
+    /** The questions on offer; a state that has no such list is a finding. */
+    questions() { const { interactions } = r.state(); assert.ok(Array.isArray(interactions), 'the state lists the questions that wait'); return interactions; },
     update: (base, commit, over = {}) => r.frame('conversation_update', { view_id: r.view.view_id, source_epoch: r.view.source_epoch, base_seq: base, commit_seq: commit, upserts: [], removes: [], ...over }),
     live: (base, commit, running, queued = 0) => r.update(base, commit, { state: { running, queued, mode: 'rpc' } }),
     resync: (reason) => r.frame('conversation_resync', { view_id: r.view.view_id, source_epoch: r.view.source_epoch, reason }),

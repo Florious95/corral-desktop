@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fixture, leaf, tab, setup, evt, agentMenu, pickClose } from './stage1-app-fixture.js';
 import { R, S, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 import { live, screen, inApp } from './live-tree.js';
+import { choice } from './conversation-app-fixture.js';
 import {
   MODES, ENVS, all, byClass, has, el, ancestors, accessibleName, computed, color, contrast, over, fill, hex, distance, inState, shadows,
   splitTop, transitionMs, toElements, text,
@@ -33,6 +34,7 @@ const none = () => {};
 /** One of every kind of control the contract lists: [what, how to reach it, where it is]. */
 const CONTROLS = [
   ['theme choice', settings, role('radio', { 'aria-checked': 'false' })],
+  ['open mode choice', settings, (dom) => { const c = choice(dom, '新建 Agent 的打开方式'); assert.ok(c, 'the open mode choice is on screen'); return c.node('图形界面'); }],
   ['font preset', settings, (dom) => all(dom, (n) => n.tag === 'button' && n.attrs['aria-pressed'] === 'false')[0]],
   ['size step', settings, named('增大字号')],
   ['settings close', settings, named('关闭设置')],

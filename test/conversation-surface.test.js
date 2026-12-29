@@ -44,7 +44,7 @@ test('covering the terminal sends nothing for it; a confirmed process change sub
 test('the header names the session, the model and what is going on', async (t) => {
   const u = await chat(t, { name: '修<b>登录</b>' });
   u.paneMenu(); u.press('切换为 GUI 模式'); await u.settle();
-  assert.ok(u.says('连接中…') && u.says('正在连接 Pi 会话…'));
+  assert.ok(u.says('连接中…') && u.says('正在连接会话…') && !/Pi 会话/.test(text(u.dom())));
   await u.windowReady();
   assert.ok(u.says('选择模型'), 'before the model is known');
   await u.respond(u.sent('get_state').at(-1), { data: { sessionId: 'session-a', sessionName: '修<b>登录</b>', model: { id: 'm', name: '甲模型', provider: 'p' } } });
@@ -59,7 +59,7 @@ test('consent names the session and says what will happen; cancelling changes no
   const u = await chat(t, { state: 'working' });
   const n = frames(u).length;
   u.paneMenu(); u.press('切换为 GUI 模式'); await u.settle();
-  const ask = () => u.dialog('Pi 正在运行任务') ?? all(u.dom(), (x) => x.attrs.role === 'alertdialog')[0];
+  const ask = () => u.dialog('Agent 正在运行任务') ?? all(u.dom(), (x) => x.attrs.role === 'alertdialog')[0];
   assert.ok(ask() && text(ask()).includes('会话甲'));
   assert.ok(u.says('会话正在工作中。切换到原生 GUI 不会停止任务，输出将在 GUI 中继续显示。'));
   await u.pressed('取消');
@@ -70,7 +70,7 @@ test('consent names the session and says what will happen; cancelling changes no
   assert.ok(u.composer());
   await u.click(all(u.pane(), (x) => ['button', 'input'].includes(x.tag) && accessibleName(x) === '终端')[0]);
   await u.respond(u.sent('switch_mode')[0], { success: false, data: { busy: true }, error: 'busy' });
-  assert.ok(u.says('切换到终端会先停止当前任务并清空排队输入，会话内容会保留并在 Pi 终端中继续。'));
+  assert.ok(u.says('切换到终端会先停止当前任务并清空排队输入，会话内容会保留并在终端中继续。'));
   await u.pressed('停止任务并切换');
   assert.deepEqual(u.sent('switch_mode').map((p) => p.command.force), [false, true]);
 });
