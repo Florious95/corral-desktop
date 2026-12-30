@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { clipToolOutput, highlight, parseMarkdown } from '../../lib/conversationMarkdown.js';
 import { nativeCapabilities } from '../../core/nativeCapabilities.js';
 import { reasonText } from './reasons.js';
+import InfoCard from './InfoCard.jsx';
 
 const PHASES = { pending: '等待结果', running: '运行中', succeeded: '完成', failed: '失败', interrupted: '已中断' };
 const OLDER = {
@@ -119,7 +120,7 @@ const Chevron = ({ open }) => <span className={`cv-chevron${open ? ' is-open' : 
 const Row = memo(function Row({ row, bodyState, expanded, onToggle, onLoad, onFailed }) {
   const ref = useRef(null);
   const folds = row.kind === 'tool' || row.kind === 'reasoning';
-  const wanted = row.deferred && !bodyState && (!folds || expanded);
+  const wanted = row.deferred && !row.card && !bodyState && (!folds || expanded);
   // Full texts are read for the rows being looked at only.
   useEffect(() => {
     if (!wanted) return undefined;
@@ -131,7 +132,8 @@ const Row = memo(function Row({ row, bodyState, expanded, onToggle, onLoad, onFa
   const state = <BodyState row={row} state={bodyState} onLoad={onLoad} />;
 
   let content;
-  if (row.kind === 'user') {
+  if (row.card) content = <InfoCard card={row.card} />;
+  else if (row.kind === 'user') {
     content = (
       <div className="cv-bubble">
         {row.text}
@@ -178,13 +180,13 @@ const Row = memo(function Row({ row, bodyState, expanded, onToggle, onLoad, onFa
   } else if (row.kind === 'assistant') content = <>{<Markdown text={row.text} onFailed={onFailed} />}{state}</>;
   else content = <div className="cv-notice">{row.kind === 'notice' ? '' : `${row.kind} · `}{row.text}{state}</div>;
 
-  return <div ref={ref} data-row={row.id} className={`cv-row is-${folds ? 'step' : row.kind === 'user' ? 'user' : 'text'}`}>{content}</div>;
+  return <div ref={ref} data-row={row.id} className={`cv-row is-${row.card ? 'text' : folds ? 'step' : row.kind === 'user' ? 'user' : 'text'}`}>{content}</div>;
 });
 
 const EMPTY = {
-  connecting: '正在连接 Pi 会话…',
+  connecting: '正在连接会话…',
   loading: '正在载入会话历史…',
-  reconnecting: '正在连接 Pi 会话…',
+  reconnecting: '正在连接会话…',
   failed: '会话历史载入失败',
   unavailable: '结构化会话不可用',
 };

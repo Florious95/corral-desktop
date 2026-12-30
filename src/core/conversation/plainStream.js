@@ -223,9 +223,6 @@ export function createPlainStream() {
       case 'auto_retry_end': if (e.success === false) notice(seq, '多次重试后仍然失败', e.finalError); return;
       case 'extension_ui_request':
         if (e.method === 'notify') notice(seq, string(e.message) ?? '扩展提示');
-        else if (['confirm', 'select', 'input', 'editor'].includes(e.method)) {
-          notice(seq, '扩展请求了确认', `「${string(e.title) ?? e.method}」需要在终端中作答，这里已安全取消。`);
-        }
         return;
       case 'extension_error': notice(seq, '扩展出错', e.error); return;
       case 'session_reset': clear(); return;

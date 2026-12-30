@@ -132,23 +132,14 @@ jobs:
           RELEASE_NOTES: |
             ## What's new
 
-            - **Sessions grouped by team:** sessions of the same team in the same folder are listed together, under a heading with the team name and the number of sessions. Sessions without a team are listed on their own. Favourites stays one flat list.
-            - **Extra arguments for a new agent:** the New Agent window has an optional field, "补充参数（可选）", for arguments such as `--agent core`. It appears when the selected tool supports it.
-            - **More choices in New Agent:** the window now lists everything the host offers, including Antigravity and a plain terminal. Plain terminals use the same icon as the Android app.
+            - **Conversation view:** the new Codex App–style layout brings replies, tool approvals and information cards (InfoCard) into one thread. Type `/` to see commands offered by the host via `slash_commands_v1`.
+            - **Choose how agents open:** set a default in Settings → Agent, or choose GUI or terminal (CLI) in New Agent. On supported sessions you can switch in place, keeping the same tmux socket and pane.
+            - **Pi:** use Steer to redirect a running turn. The host now checks that a mode switch can preserve the conversation (B0.1 parity). Where a separate conversation is offered, you choose whether to open it.
 
-            ## Fixes
+            ## Bundled WSL2 service
 
-            - **The terminal no longer freezes when a phone joins:** when a phone opened the same session, the desktop terminal could stop updating, although typing still reached the session. It now keeps updating.
-            - **A second address on this PC no longer replaces Local:** adding a `127.0.0.1` address on another port, such as a tunnel to another host, replaced the Local device and sent the token of the local WSL service to that address. Each port is now a device of its own, the app gives that token only to the local WSL service, and a missing Local device is added back.
-
-            ## After upgrading
-
-            - **Add affected tunnels again:** if an older version already overwrote a tunnel's record, that record keeps sending the WSL token to the tunnel until you add the same address again with the tunnel's own token.
-
-            ## Good to know
-
-            - Team headings, extra arguments and plain terminals need a host that runs Corral service package 16 or later. The WSL2 session service bundled with this app is unchanged from 0.1.20, so sessions on this PC do not have them yet.
-            - While a phone is watching, the text can fill only part of the terminal. Click the text itself to type: a click in the empty area beside it takes the keyboard away, as in earlier versions.
+            - The Linux x64 service now uses Corral Core `bdecfc08`. Information cards stay visible when a value in a key-value list or table is unknown. The new GUI features require a compatible host and an installed CLI.
+            - **Pi is the only enabled GUI adapter in 0.1.22.** Claude, Codex, Grok, Cursor and Antigravity remain CLI-only pending real CLI runs and companion/trust integration. A launcher in New Agent does not imply GUI support.
         run: |
           $result = node scripts/windows-release.mjs stage
           if ($LASTEXITCODE -ne 0) { throw 'Draft staging failed' }

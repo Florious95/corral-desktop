@@ -1,12 +1,12 @@
 # Corral Windows WSL runtime
 
 The Windows bundle installs a static Linux/amd64 daemon and probe. Desktop
-0.1.21 uses the revision marker `0.1.21+wsl-cef138af-v2`. The Web codec at
+0.1.22 uses the revision marker `0.1.22+wsl-bdecfc08-v1`. The Web codec at
 `deps/corral-core` and the Darwin capability retain their own independent pins.
 
 | Source | Base commit in [corral-core](https://github.com/Florious95/corral-core) | Patch | Staged tree after patch |
 | --- | --- | --- | --- |
-| Core | `cef138affef5f6da3c5f6390ea95d3b8be23c7fc` | `core-linux-amd64.patch` | `a978fba5f8c513d466ae933e00f84220ca7593a2` |
+| Core | `bdecfc08e0ec45fb3203c983b4ae9fd43b948762` | `core-linux-amd64.patch` | `ba121224f2b239d31aab1045f7e1cc5a1e440096` |
 | Nodeprobe | `8fabc9cc29172a39b0f4c9c3d1484c9dde9151be` | `nodeprobe-linux-amd64.patch` | `4ddb014fa82e1bb94ad16aea05011e2e484ddc86` |
 
 `agentmirrord-build.json` records both local build commits and trees. The
@@ -14,7 +14,10 @@ Linux manifest names the upstream probe commit and tree. Its file hashes
 cover the patched sources, including the Linux `agy` alias. The table above
 and the patches suffice to reconstruct the inputs without those local commits.
 
-Revision v2 changes only the WSL daemon. A resize releases input for that pane
+This revision updates the WSL daemon to Core `bdecfc08`, including the GUI
+parity checks, Pi Steer and slash commands. InfoCard key-value rows and table
+cells retain JSON nulls without dropping the card. The Linux activity, probe
+and redraw patches are unchanged. A resize releases input for that pane
 or a known sibling when tmux confirms the requested size. An opening session
 still holds input until its first picture and subscription are ready. Waiting
 for a redraw frees a pane job slot. Captures reclaim slots ahead of new jobs
@@ -28,15 +31,15 @@ DEC 2026. When a program pauses mid-redraw, the rest arrives as ordered deltas.
 
 ## Rebuild and verify
 
-For v2 keep the v1 probe, Pi extension, both tables and capability manifest
+Keep the 0.1.21 probe, Pi extension, both tables and capability manifest
 byte-for-byte. Set `D` to the Desktop root, `S` to the local Core repository
 and `OUT` to an empty staging directory, all absolute paths. Use an isolated
 Go 1.27.1 darwin/arm64 toolchain and private module cache on macmini.
 
 ```sh
 set -eu
-base=cef138affef5f6da3c5f6390ea95d3b8be23c7fc
-tree=a978fba5f8c513d466ae933e00f84220ca7593a2
+base=bdecfc08e0ec45fb3203c983b4ae9fd43b948762
+tree=ba121224f2b239d31aab1045f7e1cc5a1e440096
 export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
 test "$(go version)" = 'go version go1.27.1 darwin/arm64'
 (cd "$D/src-tauri/resources" && awk '$2 ~ /^nodeprobe-/ || $2 ~ /-manifest[.]json$/' "$D/docs/wsl-runtime/SHA256SUMS" | shasum -a 256 -c -)
@@ -60,7 +63,7 @@ cp "$OUT/service-1" "$OUT/agentmirrord-linux-amd64"
 ```
 
 The installer checks the packaged daemon and probe hashes before stopping
-the incumbent. The installed-version check is unchanged. The v2 daemon pin
+the incumbent. The installed-version check is unchanged. The daemon pin
 inside `install_script` must equal the build record's `sha256`.
 
 ### Reproducing the retained probe separately
@@ -91,14 +94,14 @@ cp "$D/src-tauri/resources/nodeprobe-pi-activity.js" "$OUT/"
 
 ### Build results and notices
 
-Both clean daemon builds produced 28,594,336 identical bytes. The probe remains
+Both clean daemon builds produced 30,175,392 identical bytes. The probe remains
 1,147,720 bytes. The daemon embeds the exact Linux manifest in the patch.
 Changing a probe input requires a new manifest, daemon rebuild, installer pin,
 revision and runtime checks.
 `collect-notices.py` uses the linked Go modules, locked Rust crates, compiler
-licenses and Debian musl/GCC notice files. The v2 build regenerated the Go
-notices and retained the probe and Debian texts. The combined notice remained
-byte-identical. On Debian with the same toolchain inputs run
+licenses and Debian musl/GCC notice files. This build regenerated the Go
+notices (adding the ACP Go SDK v0.20.0 license) and retained the probe and
+Debian texts. On Debian with the same toolchain inputs run
 
 ```sh
 python3 "$D/docs/wsl-runtime/collect-notices.py" "$OUT/core-1" "$N" \
@@ -138,9 +141,10 @@ python3 "$D/scripts/verify-wsl-install.py" "$D/src-tauri/resources" "$WAVE1" \
 ISOLATED
 ```
 
-The runtime check requires the two negotiated conversation capabilities, a
-new Pi session created through the daemon, a matching conversation entry in
-the listing and a ready windowed subscription. Verify that corrupting either
+The runtime check requires the conversation, window, GUI and slash capabilities,
+an Antigravity CLI launcher, Pi as the only GUI provider, a new Pi session
+created through the daemon, a matching conversation entry in the listing and
+a ready windowed subscription. Verify that corrupting either
 packaged executable leaves the incumbent running and the marker unchanged.
 Check the unrelated process, all five installed files, the exact new marker,
 repair after interruption and a second install with no rewrites. Unregister only
@@ -152,8 +156,9 @@ src-tauri/src/wsl.rs src-tauri/Cargo.toml` from the Desktop checkout. It runs
 the real installer against a temporary home and child process; only procfs
 and systemd inputs are supplied as fixtures.
 
-Linux retains ordinary tmux naming and has no Antigravity launcher or title
-reader. It reports activity only when a unique foreground `agy`/`antigravity`
+Linux advertises the Antigravity CLI launcher but not its GUI. It retains
+ordinary tmux naming and has no Antigravity title reader. It reports activity
+only when a unique foreground `agy`/`antigravity`
 process in the pane actually holds an exclusive flock on
 `antigravity-cli/presence/<UUID>.lock`. The UUID selects exactly one row in the
 same root's `conversation_summaries.db`, through the shared read-only SQLite
@@ -175,5 +180,5 @@ Corral pairing file.
 
 Those component gates do not replace the installed Windows/WebView2 checks.
 Use a separate Windows+WSL VM to verify a fresh install and an in-place update of
-0.1.18 against the exact NSIS file intended for publication. Do not run the
+0.1.21 against the exact NSIS file intended for publication. Do not run the
 installer against a live user distro and do not publish a tag before acceptance.

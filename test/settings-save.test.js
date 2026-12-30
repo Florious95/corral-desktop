@@ -6,6 +6,7 @@ import { fixture, leaf, tab, setup, evt, pick } from './stage1-app-fixture.js';
 import { R, uid, rows, catalog, storage } from './stage1-v2-wire-fixture.js';
 import { override } from './stage1-v2-component-fixture.js';
 import { live, screen, inApp } from './live-tree.js';
+import { choice } from './conversation-app-fixture.js';
 import { MODES, all, byClass, accessibleName, computed, color, contrast, fill, hex, text, toElements } from './css-cascade.js';
 
 const fault = (name, message = 'The operation is insecure at /secret/path terminal.fontSize') => Object.assign(new Error(message), { name });
@@ -46,7 +47,7 @@ test('saving returns what was stored and throws when the value did not stick', a
 test('saving without local storage is a failure, not a silent success', async (t) => {
   const { saveSetting, saveFailureReason } = await settingsModule();
   t.after(override({ localStorage: undefined }));
-  for (const [key, value] of [['terminal.fontSize', 15], ['terminal.fontFamily', 'Menlo'], ['themeMode', 'dark'], ['directoryTracking', true]]) {
+  for (const [key, value] of [['terminal.fontSize', 15], ['terminal.fontFamily', 'Menlo'], ['themeMode', 'dark'], ['directoryTracking', true], ['agentOpenMode', 'gui']]) {
     let error = null;
     try { saveSetting(key, value); } catch (e) { error = e; }
     assert.ok(error, key);
@@ -153,12 +154,13 @@ test('theme, font and tracking controls go back to the saved value when saving f
     () => all(d.dom(), (n) => n.attrs.role === 'radio')[1],
     () => all(d.dom(), (n) => n.attrs['aria-pressed'] === 'false')[0],
     () => all(d.dom(), (n) => n.attrs.role === 'switch')[0],
+    () => { const c = choice(d.dom(), '新建 Agent 的打开方式'); assert.ok(c, 'the open mode choice is on screen'); return c.node('图形界面'); },
   ];
   for (const find of tries) {
     find().props.onClick(evt(0, 0));
     assert.deepEqual(state(), before);
   }
-  assert.deepEqual(d.calls, { updated: [], failed: ['存储空间已满', '存储空间已满', '存储空间已满'] });
+  assert.deepEqual(d.calls, { updated: [], failed: ['存储空间已满', '存储空间已满', '存储空间已满', '存储空间已满'] });
 });
 test('closing the settings forgets the last result', async (t) => {
   const d = await dialog(t);

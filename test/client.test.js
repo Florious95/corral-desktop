@@ -84,7 +84,7 @@ test('lifecycle: connect → auth → ready → auto list', () => {
 
   ws._open();
   const authText = ws.sent[0];
-  assert.deepEqual(JSON.parse(authText), { v: 1, type: 'auth', payload: { token: 'tok-test', capabilities: ['conversation_v1', 'conversation_window_v1'] } });
+  assert.deepEqual(JSON.parse(authText), { v: 1, type: 'auth', payload: { token: 'tok-test', capabilities: ['conversation_v1', 'conversation_window_v1', 'agent_gui_v1', 'corral_common_v1_1', 'corral_info_card_v1', 'slash_commands_v1'] } });
   assert.equal(client.state, 'authenticating');
 
   ws._text(JSON.stringify({ v: 1, type: 'auth_ack', payload: { ok: true } }));
@@ -429,7 +429,7 @@ test('disconnect is permanent and drops the socket', () => {
 
 /* Stage 4 conversation capabilities: win:diff/transport/handshake, win:diff/conversation/modules. */
 const wireFrame = (type, payload) => JSON.stringify({ v: 1, type, payload });
-const CAPS = ['conversation_v1', 'conversation_window_v1'];
+const CAPS = ['conversation_v1', 'conversation_window_v1', 'agent_gui_v1', 'corral_common_v1_1', 'corral_info_card_v1', 'slash_commands_v1'];
 
 test('capabilities are what auth_ack echoed, nothing without an echo, and gone with the connection', () => {
   const { client, sockets } = makeClient();

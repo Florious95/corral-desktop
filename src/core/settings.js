@@ -26,7 +26,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   'terminal.fontSize': DEFAULT_FONT_SIZE,
   directoryTracking: false,
   themeMode: DEFAULT_THEME_MODE,
+  agentOpenMode: 'terminal',
 });
+
+/** How a new Agent opens: 'gui', or 'terminal' for anything else. */
+const openModeOf = (value) => (value === 'gui' ? 'gui' : 'terminal');
 
 /**
  * 将终端字号严格限制在 10px ~ 24px 之间
@@ -58,6 +62,7 @@ export function loadSettings() {
     'terminal.fontSize': fontSize,
     directoryTracking,
     themeMode,
+    agentOpenMode: openModeOf(localStorage.getItem('agentOpenMode')),
   };
 }
 
@@ -73,6 +78,7 @@ function normalizeSetting(key, value) {
   if (key === 'terminal.fontSize') return clampFontSize(value);
   if (key === 'terminal.fontFamily') return String(value || DEFAULT_FONT_FAMILY);
   if (key === 'directoryTracking') return Boolean(value);
+  if (key === 'agentOpenMode') return openModeOf(value);
   return (value === 'light' || value === 'dark' || value === 'system') ? value : DEFAULT_THEME_MODE;
 }
 

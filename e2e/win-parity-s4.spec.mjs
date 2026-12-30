@@ -318,7 +318,7 @@ const cases = {
       await sleep(1500);
       const mark = app.sent.length;
       await app.rightClick({ pane: uid }); await app.choose(TO_GUI);
-      const words = await until(async () => { const d = await ask(app, 'dialog'); return d?.includes('Pi 正在运行任务') ? d : null; }, 'the question');
+      const words = await until(async () => { const d = await ask(app, 'dialog'); return d?.includes('Agent 正在运行任务') ? d : null; }, 'the question');
       await shot('view-consent');
       const agree = !!(await ask(app, 'control', '停止任务并切换', false, true));
       await app.escape(); await sleep(800);
@@ -414,7 +414,7 @@ const cases = {
 
   fresh: { async run({ app, step, shot }) {
     let mine;
-    const question = async () => { await askForGui(app, mine); return until(async () => { const d = await ask(app, 'dialog'); return d?.includes('Pi 正在运行任务') ? d : null; }, 'the question', 20000); };
+    const question = async () => { await askForGui(app, mine); return until(async () => { const d = await ask(app, 'dialog'); return d?.includes('Agent 正在运行任务') ? d : null; }, 'the question', 20000); };
     await must(step('a Pi made in the app opens as a terminal', async () => { mine = await makePi(app, 'fresh', 'never-used'); await showTerminal(app, mine); await sleep(3000); }));
     await must(step('never used, it asks first with the reason of the host; "取消" sends nothing more and stays in the terminal', async () => {
       const mark = app.sent.length, words = await question(); await shot('fresh-consent');
