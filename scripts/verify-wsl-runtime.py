@@ -161,7 +161,30 @@ async def exchange(port, token, first, second, db, check_read_only):
         assert ready["ref"] == created["ref"] and ready.get("history_mode") == "windowed"
         assert ready.get("view_id") and ready.get("source_epoch") and ready.get("window_token")
         assert "snapshot_seq" in ready and ready.get("history_support")
+        assert ready.get("mode") == "rpc" and ready.get("session_id"), ready
         print("PASS: conversation, window, GUI and slash capabilities echoed; newly created Pi session listed and windowed view ready", flush=True)
+
+        # Like the desktop, reattach to the control stream in TUI mode, then
+        # request a new window. Switch replies outlive the view they retire.
+        for mode in ("tui", "rpc"):
+            command_id = f"pi-{mode}"
+            await send("conversation_command", ref=created["ref"], id=command_id,
+                       command={"type": "switch_mode", "mode": mode, "force": False})
+            while True:
+                reply = await receive("conversation_event", 45)
+                event = reply["event"]
+                if reply["ref"] == created["ref"] and event.get("id") == command_id:
+                    break
+            assert event.get("type") == "response" and event.get("command") == "switch_mode", event
+            assert event.get("success") is True and event["data"]["mode"] == mode, event
+            assert event["data"]["parity"]["state"] == "same", event
+            options = {"history_mode": "windowed"} if mode == "rpc" else {}
+            await send("conversation_subscribe", ref=created["ref"], **options)
+            switched = await receive("conversation_ready", 40)
+            assert switched["ref"] == created["ref"] and switched["mode"] == mode, switched
+        assert switched["history_mode"] == "windowed" and switched["view_id"] != ready["view_id"], switched
+        assert switched["session_id"] == ready["session_id"], "Pi switch changed the native session"
+        print("PASS: Pi RPC → TUI → RPC, parity same in both directions, original SID in a fresh window", flush=True)
 
 
 def main(resources):
@@ -238,9 +261,12 @@ def main(resources):
             assert port != 9900
             token = secrets.token_urlsafe(24)
             with (root / "daemon.log").open("w+") as log:
-                daemon = subprocess.Popen([str(resources / "agentmirrord-linux-amd64"), "-listen", f"127.0.0.1:{port}",
-                                           "-state-dir", str(root / "state"), "-upload-dir", str(root / "uploads"), "-token", token],
-                                          env=env, stdout=log, stderr=log)
+                # Same setsid invocation as SERVICE_START_SCRIPT. Popen inherits
+                # our process group, so setsid execs in place rather than forking.
+                binary = resources / "agentmirrord-linux-amd64"
+                daemon = subprocess.Popen(["/usr/bin/setsid", "--wait", binary, "-listen", f"127.0.0.1:{port}", "-token", token,
+                                           "-state-dir", root / "state", "-upload-dir", root / "uploads"],
+                                          env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
                 try:
                     for _ in range(80):
                         assert daemon.poll() is None, daemon.returncode
@@ -252,6 +278,12 @@ def main(resources):
                             time.sleep(.1)
                     else:
                         raise AssertionError("daemon readiness timed out")
+                    proc = Path(f"/proc/{daemon.pid}")
+                    assert (proc / "exe").samefile(binary), "expected the daemon, not a launcher"
+                    # Skip pid and the parenthesized comm: field 7 is tty_nr.
+                    tty_nr = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[4])
+                    assert tty_nr == 0 and os.getsid(daemon.pid) == daemon.pid, f"daemon not detached: tty_nr={tty_nr}"
+                    print("PASS: daemon runs in a new session with tty_nr=0", flush=True)
                     asyncio.run(asyncio.wait_for(exchange(port, token, windows["agy"], windows["antigravity"], db, check_read_only), 180))
                 except BaseException:
                     log.seek(0)

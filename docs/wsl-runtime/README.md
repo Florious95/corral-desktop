@@ -1,12 +1,12 @@
 # Corral Windows WSL runtime
 
 The Windows bundle installs a static Linux/amd64 daemon and probe. Desktop
-0.1.23 uses the revision marker `0.1.23+wsl-16752321-v1`. The Web codec at
+0.1.23 uses the revision marker `0.1.23+wsl-62219b8b-v1`. The Web codec at
 `deps/corral-core` and the Darwin capability retain their own independent pins.
 
 | Source | Base commit in [corral-core](https://github.com/Florious95/corral-core) | Patch | Staged tree after patch |
 | --- | --- | --- | --- |
-| Core | `16752321623d36cd2148ca5b605800c06dd63f55` | `core-linux-amd64.patch` | `120058c4c44803a056555c02b068d627c146bf6d` |
+| Core | `62219b8b4f4ee34817e160dfde1be7e347c389d4` | `core-linux-amd64.patch` | `6568875e040e61a960038eaf007497a0c1f6afed` |
 | Nodeprobe | `8fabc9cc29172a39b0f4c9c3d1484c9dde9151be` | `nodeprobe-linux-amd64.patch` | `4ddb014fa82e1bb94ad16aea05011e2e484ddc86` |
 
 `agentmirrord-build.json` records both local build commits and trees. The
@@ -14,7 +14,8 @@ Linux manifest names the upstream probe commit and tree. Its file hashes
 cover the patched sources, including the Linux `agy` alias. The table above
 and the patches suffice to reconstruct the inputs without those local commits.
 
-Core `16752321` adds paged session history and fork lists. Its pristine
+Core `62219b8b` retains paged session history and fork lists, batches tmux
+setup and resolves independent companion commands in parallel. Its pristine
 `SOURCE_PROVENANCE.json` covers the base inputs, not the patched tree.
 The unchanged `core-linux-amd64.patch` (SHA-256
 `e02bcde45541673e2087abb955ada3a9cd7b25ff10f142cbcc43f582c3c0301a`)
@@ -41,8 +42,8 @@ Go 1.27.1 darwin/arm64 toolchain and private module cache on macmini.
 
 ```sh
 set -eu
-base=16752321623d36cd2148ca5b605800c06dd63f55
-tree=120058c4c44803a056555c02b068d627c146bf6d
+base=62219b8b4f4ee34817e160dfde1be7e347c389d4
+tree=6568875e040e61a960038eaf007497a0c1f6afed
 export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
 test "$(go version)" = 'go version go1.27.1 darwin/arm64'
 (cd "$D/src-tauri/resources" && awk '$2 ~ /^nodeprobe-/ || $2 ~ /-manifest[.]json$/' "$D/docs/wsl-runtime/SHA256SUMS" | shasum -a 256 -c -)
@@ -56,7 +57,7 @@ for pass in 1 2; do
   GIT_AUTHOR_DATE="$stamp" GIT_COMMITTER_DATE="$stamp" git -C "$work" \
     -c user.name="Corral Windows" -c user.email=windows@corral.invalid \
     commit --no-gpg-sign -m "Apply WSL Linux amd64 patch for Corral 0.1.23"
-  test "$(git -C "$work" rev-parse HEAD)" = 036cae3a790192381affafb6935434c3c8cd372c
+  test "$(git -C "$work" rev-parse HEAD)" = 493ba0dd3d52c0201df39bb1a554c39617fa7288
   cmp "$work/server/internal/nodeprobe/accepted-source-linux-amd64.json" \
     "$D/src-tauri/resources/agentmirrord-nodeprobe-manifest.json"
   export GOCACHE="$OUT/go-build-$pass" GOMODCACHE="$OUT/go-mod-$pass"
@@ -103,7 +104,7 @@ cp "$D/src-tauri/resources/nodeprobe-pi-activity.js" "$OUT/"
 ### Build results and notices
 
 Both clean daemon builds produced 30,437,536 identical bytes (SHA-256
-`32e8ff57fad1f9e88c32c5e65ec4861c203cf545d5d30918fde0959cc57721aa`). The probe remains
+`f05cf0113c12d22b8d6009c635f7a0c090bd7747b22bb8ee696a312ef425112c`). The probe remains
 1,147,720 bytes. The daemon embeds the exact Linux manifest in the patch.
 Changing a probe input requires a new manifest, daemon rebuild, installer pin,
 revision and runtime checks.
@@ -151,7 +152,9 @@ The runtime check requires the conversation, window, GUI and slash capabilities,
 the Antigravity CLI launcher and exactly five GUI providers: Pi, Claude Code,
 Codex, Grok and Antigravity. Cursor, Copilot and the plain terminal have no
 GUI mode. It creates a real Pi session through the daemon, finds it in the
-listing and waits for a windowed subscription. For each provider, verify
+listing and waits for a windowed subscription. It checks the daemon has no
+controlling terminal (`setsid --wait`, `tty_nr=0`) and requires Pi to switch to
+TUI and back to a new RPC window with the same session ID. For each provider, verify
 creation and switching separately on the target WSL shell with the required
 CLI and companions. A launcher is not proof of session continuity.
 

@@ -1104,7 +1104,6 @@ export class DeviceManager {
         // A reply to a list sent before the close describes the catalog before it.
         this._closeEvidence(deviceId, (ref) => !listed.has(ref), payload.req_id);
         this._emitCatalog(deviceId, pending);
-        this._scheduleModel();
         return;
       }
       case 'list_delta': {
@@ -1115,7 +1114,6 @@ export class DeviceManager {
         const present = new Set([...(payload.added_sessions || []), ...(payload.changed_sessions || [])].map((s) => s.ref));
         this._closeEvidence(deviceId, (ref) => (removed.has(ref) ? true : present.has(ref) ? false : undefined));
         this._emitCatalog(deviceId, pending);
-        this._scheduleModel();
         return;
       }
       case 'presence_update': {
@@ -1197,6 +1195,8 @@ export class DeviceManager {
 
   /** This host's complete accepted catalog, wire order; cwd = session dir, else its parent dir. */
   _emitCatalog(deviceId, pendingCloseUids) {
+    // Queue first: the catalog listener may flush this exact update for a create.
+    this._scheduleModel();
     const client = this._clients.get(deviceId);
     if (!client || !this._devices.some((d) => d.id === deviceId && d.checked)) return;
     const parent = new Map();
@@ -1252,13 +1252,22 @@ export class DeviceManager {
     this.onDeviceChange(this.devices);
   }
 
+  /** A successful create can skip the wait, never the accepted catalog. */
+  flushCreated(uid, epoch) {
+    if (this._modelTimer === null || epoch === null || this.liveEpoch(uid) !== epoch) return;
+    clearTimeout(this._modelTimer);
+    this._publishModel();
+  }
+
+  _publishModel() {
+    this._modelTimer = null;
+    this.onModelChange(this.workspaces);
+  }
+
   /** Several devices push at once; coalesce so the UI re-renders once. */
   _scheduleModel() {
     if (this._modelTimer) return;
-    this._modelTimer = setTimeout(() => {
-      this._modelTimer = null;
-      this.onModelChange(this.workspaces);
-    }, this.modelDebounceMs);
+    this._modelTimer = setTimeout(() => this._publishModel(), this.modelDebounceMs);
     if (this._modelTimer.unref) this._modelTimer.unref();
   }
 

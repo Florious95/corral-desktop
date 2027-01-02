@@ -138,7 +138,7 @@ jobs:
 
             ## Bundled WSL2 service
 
-            - The Linux x64 service in 0.1.23 uses Corral Core `16752321`. It offers GUI mode for Pi, Claude Code, Codex, Grok and Antigravity. Cursor and Copilot remain CLI-only.
+            - The Linux x64 service in 0.1.23 uses Corral Core `62219b8b`. It offers GUI mode for Pi, Claude Code, Codex, Grok and Antigravity. Cursor and Copilot remain CLI-only.
             - Launching a session requires the corresponding CLI and any required companion on the host. Switching modes also depends on whether the host can preserve the session.
         run: |
           $result = node scripts/windows-release.mjs stage

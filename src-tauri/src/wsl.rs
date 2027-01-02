@@ -19,7 +19,7 @@ const NODEPROBE_RESOURCE: &str = "resources/nodeprobe-linux-amd64";
 const NODEPROBE_SHA256: &str = "7af5fca2d1a04b359634335203d382b59ac1c2fcc6592f01ef14cab64622432c";
 const AGENTMIRRORD_NAME: &str = "agentmirrord";
 // Bump the resource revision even for same-semver runtime-only upgrades.
-const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-16752321-v1");
+const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-62219b8b-v1");
 #[cfg(windows)]
 const SERVICE_READY_PORT: u16 = 9900;
 #[cfg(any(windows, test))]
@@ -265,7 +265,7 @@ if test -x "$dst" \
     exit 0
 fi
 # Reject a mismatched package before stopping any running service.
-test "$(sha256sum "$src" | awk '{{print $1}}')" = "32e8ff57fad1f9e88c32c5e65ec4861c203cf545d5d30918fde0959cc57721aa"
+test "$(sha256sum "$src" | awk '{{print $1}}')" = "f05cf0113c12d22b8d6009c635f7a0c090bd7747b22bb8ee696a312ef425112c"
 test "$(sha256sum "$nodeprobe_src" | awk '{{print $1}}')" = "{NODEPROBE_SHA256}"
 # Only stop foreground processes verified as Corral launches.
 owned=$(corral_owned_pids)
@@ -708,7 +708,7 @@ test -s "$NODEPROBE_FIXTURES"
 test -s "$NODEPROBE_PROVIDERS"
 test -s "$AGENTMIRROR_NODEPROBE_PI_EXTENSION"
 export AGENTMIRROR_NODEPROBE_BIN="$HOME/.local/bin/nodeprobe"
-exec env -u AGENTMIRROR_TOKEN "$HOME/.local/bin/agentmirrord" -listen 127.0.0.1:9900 -token "$2" -state-dir "$HOME/.config/corral" -upload-dir "$HOME/Downloads/corral-uploads"
+exec env -u AGENTMIRROR_TOKEN /usr/bin/setsid --wait "$HOME/.local/bin/agentmirrord" -listen 127.0.0.1:9900 -token "$2" -state-dir "$HOME/.config/corral" -upload-dir "$HOME/Downloads/corral-uploads"
 "#;
 
 #[cfg(any(windows, test))]
@@ -1010,10 +1010,9 @@ printf 'token='
 
 /// Start a whitelisted session service in the Ubuntu WSL distribution.
 ///
-/// The daemon intentionally remains the foreground command owned by `wsl.exe`.
-/// WSL tears down orphaned background jobs when the launcher exits, so `nohup`
-/// alone cannot make the service survive a cold launch. The Windows launcher is
-/// detached from the GUI process while its Linux child remains foreground.
+/// WSL can assign a controlling TTY even with null stdio. Start a new Linux
+/// session so Pi's shell probes do not inherit that TTY. Keep wsl.exe alive
+/// with --wait even when setsid must fork: WSL can tear down orphaned jobs.
 /// The login shell loads the user's PATH so binaries installed under
 /// `~/.local/bin` are resolvable; service and token stay positional arguments.
 #[tauri::command]
@@ -1038,9 +1037,6 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
         // Reuse the managed process while it is coming up.
         let mut launcher = None;
         if !managed_running {
-            // Keep the daemon in the foreground inside a console-free wsl.exe process.
-            // WSL therefore keeps the Linux session alive after this function and
-            // the GUI process return.
             // DETACHED_PROCESS would make Windows ignore CREATE_NO_WINDOW.
             let child = hidden_command("wsl.exe")
                 .args(service_start_args(&ubuntu.name, service, &token))
@@ -1558,7 +1554,6 @@ hostname() {{ echo '10.0.0.1 ::1'; }}
         assert!(SERVICE_START_SCRIPT.contains("test -s \"$NODEPROBE_PROVIDERS\""));
         assert!(SERVICE_START_SCRIPT.contains("test -s \"$AGENTMIRROR_NODEPROBE_PI_EXTENSION\""));
         assert!(SERVICE_START_SCRIPT.contains("AGENTMIRROR_NODEPROBE_BIN=\"$HOME/.local/bin/nodeprobe\""));
-        assert!(SERVICE_START_SCRIPT.contains("exec env -u AGENTMIRROR_TOKEN \"$HOME/.local/bin/agentmirrord\""));
         assert_eq!(
             service_start_args("Ubuntu", "agentmirrord", "TOKEN123"),
             [
@@ -1572,6 +1567,16 @@ hostname() {{ echo '10.0.0.1 ::1'; }}
                 "agentmirrord",
                 "TOKEN123",
             ]
+        );
+    }
+
+    #[test]
+    fn service_start_detaches_the_tty_but_waits_for_the_daemon() {
+        // setsid may fork when the WSL shell is a process group leader. The
+        // launcher must still wait; the managed process retains its exact argv.
+        assert_eq!(
+            SERVICE_START_SCRIPT.lines().last(),
+            Some(r#"exec env -u AGENTMIRROR_TOKEN /usr/bin/setsid --wait "$HOME/.local/bin/agentmirrord" -listen 127.0.0.1:9900 -token "$2" -state-dir "$HOME/.config/corral" -upload-dir "$HOME/Downloads/corral-uploads""#)
         );
     }
 
