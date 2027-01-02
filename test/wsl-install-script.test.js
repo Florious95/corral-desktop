@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const native = fileURLToPath(new URL('../src-tauri/', import.meta.url));
 const bundled = (name) => join(native, 'resources', name);
-const MARK = '0.1.23+wsl-16752321-v1';
+const MARK = '0.1.23+wsl-62219b8b-v1';
 // Git's shell on Windows never reports a Linux program as executable, so the script cannot finish there.
 const unixShellOnly = { skip: process.platform === 'win32' && 'WSL shell and POSIX modes require a Unix host' };
 
@@ -87,7 +87,7 @@ test('this machine can run the script', () => {
   assert.equal(spawnSync('sh', ['-c', 'command -v sha256sum base64 install awk']).status, 0);
 });
 
-for (const old of ['0.1.18+wsl-eb28663d-v2', '0.1.18+wsl-cef138af-v1', '0.1.21+wsl-cef138af-v2', '0.1.22+wsl-bdecfc08-v1']) {
+for (const old of ['0.1.18+wsl-eb28663d-v2', '0.1.18+wsl-cef138af-v1', '0.1.21+wsl-cef138af-v2', '0.1.22+wsl-bdecfc08-v1', '0.1.23+wsl-16752321-v1']) {
   test(`${old} is replaced by ${MARK}; a second run changes nothing`, unixShellOnly, async (t) => {
     const home = await oldInstallation(t, old);
     // An up-to-date probe, as the first wave left it: only the mark tells the versions apart.
