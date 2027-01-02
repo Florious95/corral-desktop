@@ -83,7 +83,11 @@ async def exchange(port, token, first, second, db, check_read_only):
         launchers = ack["agent_launchers"]
         agy = [x for x in launchers if x["provider"] == "antigravity"]
         assert len(agy) == 1 and agy[0]["display_name"] == "Antigravity" and agy[0]["naming"] == "tmux", ack
-        assert [x["provider"] for x in launchers if x.get("supports_gui")] == ["pi"], ack
+        gui = sorted(x["provider"] for x in launchers if x.get("supports_gui"))
+        cli_only = sorted(x["provider"] for x in launchers if not x.get("supports_gui"))
+        assert gui == ["antigravity", "claude_code", "codex", "grok", "pi"], ack
+        assert cli_only == ["copilot", "cursor", "terminal"], ack
+        print(f"PASS: GUI launchers {gui}; CLI only {cli_only}", flush=True)
         await send("list", req_id=1)
         listing = await receive("listing")
         sessions = {x["cwd"]: x for w in listing["workspaces"] for x in w.get("sessions", [])}
@@ -98,7 +102,7 @@ async def exchange(port, token, first, second, db, check_read_only):
         scoped = (await receive("level2_frame"))["sessions"]
         assert [(x["provider"], x["activity"], x["status"]) for x in scoped] == [("antigravity", "idle", "idle")], scoped
         check_read_only()
-        print("PASS: held-lock idle and open-without-lock unknown; both basenames, Antigravity CLI launcher, Pi-only GUI, tmux project names; DB/WAL/SHM bytes unchanged", flush=True)
+        print("PASS: held-lock idle and open-without-lock unknown; both basenames, Antigravity CLI launcher, tmux project names; DB/WAL/SHM bytes unchanged", flush=True)
         ref = sessions[str(first)]["ref"]
         await send("subscribe", ref=ref, rows=24, cols=80)
         while True:

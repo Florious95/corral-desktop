@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import './chrome.css';
 
 /**
@@ -48,11 +49,12 @@ export default function Toast({ message, stamp, onDone, duration = 2500 }) {
 
   if (!message) return null;
 
-  return (
+  return createPortal(
     <div className="toast-pos" ref={posRef}>
       <div className="toast" role="status">
         {message}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

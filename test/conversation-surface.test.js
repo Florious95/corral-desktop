@@ -131,3 +131,71 @@ test('bubbles and code have the agreed colours in both themes', async (t) => {
     assert.equal(hex(color(computed(u.at('plain_name', root), env).get('color'))), dark ? '#D5DCE6' : '#3A3835', env.theme);
   }
 });
+
+test('skill disclosure is plain text, preserves its open row when paging, and closes on removal or SID reuse', async (t) => {
+  const raw = '<skill name="review" location="/hidden">\n[secret](https://example.com/) <img src=x>\n</skill>';
+  const row = item('same', 'k2', raw + '\n\n 核对 ', { kind: 'user', image_count: 1 });
+  const u = await chat(t);
+  u.answer = (q) => q.op === 'initial' ? u.pageOf([row], { has_more_before: true, before_cursor: 'older' }) : u.pageOf([item('other', 'k1')]);
+  await u.open();
+  const log = () => all(u.pane(), (n) => n.attrs.role === 'log')[0];
+  const closed = () => {
+    assert.equal(String(u.button('/skill:review').attrs['aria-expanded']), 'false');
+    assert.doesNotMatch(text(log()) + JSON.stringify(all(log(), () => true).map((n) => n.attrs)), /\/hidden|secret|example\.com|<skill/);
+  };
+  closed();
+  assert.equal(text(byClass(log(), 'cv-bubble')[0]), '核对附 1 张图片');
+  await u.pressed('/skill:review');
+  assert.ok(u.says('[secret](https://example.com/) <img src=x>'));
+  assert.deepEqual(all(log(), (n) => n.tag === 'img' || n.attrs.role === 'link'), []);
+  await u.pressed('载入更早的消息');
+  assert.ok(u.says('secret'));
+  await u.update({ removes: [row.id] });
+  await u.update({ upserts: [row] });
+  closed();
+  await u.pressed('/skill:review');
+  Object.assign(u.view, { view_id: 'v2', source_epoch: 'ep2', session_id: 'b' });
+  u.answer = () => u.pageOf([{ ...row, summary: raw }]);
+  await u.windowReady();
+  closed();
+  assert.equal(byClass(log(), 'cv-bubble').length, 0);
+  assert.ok(u.says('附 1 张图片'));
+});
+
+test('a deferred skill loads on sight, never flashes its path on failure, and retries into a closed disclosure', async (t) => {
+  const original = globalThis.IntersectionObserver;
+  let visible;
+  globalThis.IntersectionObserver = class {
+    constructor(cb) { visible = () => cb([{ isIntersecting: true }]); }
+    observe() {}
+    disconnect() {}
+  };
+  t.after(() => { if (original) globalThis.IntersectionObserver = original; else delete globalThis.IntersectionObserver; });
+  const head = '<skill name="review" location="/secret-path">\nReferences are relative to /secret-path';
+  const u = await open(t, { page: [item('d', 'k1', head, { kind: 'user', body_state: 'deferred', body_ref: 'b' })] });
+  const hidden = () => {
+    const log = all(u.pane(), (n) => n.attrs.role === 'log')[0];
+    assert.doesNotMatch(text(log) + JSON.stringify(all(log, () => true).map((n) => n.attrs)), /secret-path|References|<skill/);
+    assert.ok(u.says('/skill:review'));
+  };
+  hidden();
+  assert.ok(!u.button('/skill:review') && u.says('正在载入全文'));
+  let finish;
+  u.answer = () => new Promise((resolve, reject) => { finish = () => reject(new Error('busy')); });
+  visible();
+  await u.settle();
+  hidden();
+  finish();
+  await u.settle();
+  hidden();
+  assert.ok(u.says('全文载入失败') && !u.button('/skill:review'));
+  u.answer = (q) => q.cursor === 'window-1' ? u.pageOf([], { body: head, body_cursor: 'next' })
+    : new Promise((resolve) => { finish = () => resolve(u.pageOf([], { body: '\n</skill>\n\n核对', body_complete: true })); });
+  await u.pressed('重试');
+  hidden();
+  assert.ok(!u.button('/skill:review') && !u.says('核对'));
+  finish();
+  await u.settle();
+  hidden();
+  assert.ok(u.says('核对') && u.button('/skill:review'));
+});

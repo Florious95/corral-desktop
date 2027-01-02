@@ -183,6 +183,18 @@ const SAMPLES = {
   conversation_resync: { ref: 'a', view_id: 'v', source_epoch: 's', reason: 'gap' },
   conversation_closed: { ref: 'a', reason: 'unavailable', detail: '说明' },
 };
+test('session catalogs keep the nested cursor on the command and reply without changing wire IDs', () => {
+  const cursor = 'z'.repeat(32);
+  for (const type of ['list_sessions', 'fork_points']) {
+    for (const value of ['', cursor]) {
+      const payload = { ref: 'pane', id: 'action-1', command: { type, cursor: value } };
+      assert.deepEqual(JSON.parse(encodeControl('conversation_command', payload)).payload, payload);
+    }
+    const payload = { ref: 'pane', event: { type: 'response', id: 'action-1', command: type, success: true, data: { next_cursor: cursor } } };
+    assert.deepEqual(decodeControl(JSON.stringify({ v: 1, type: 'conversation_event', payload })).payload, payload);
+  }
+});
+
 test('conversation frames keep every field of the server and what they carry', () => {
   for (const [type, payload] of Object.entries(SAMPLES)) assert.deepEqual(decodeControl(JSON.stringify({ v: 1, type, payload })), { type, payload }, type);
   for (const type of ['conversation_subscribe', 'conversation_unsubscribe', 'conversation_command', 'conversation_applied']) {

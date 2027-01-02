@@ -6,6 +6,8 @@
  * host's own tool bodies.
  */
 
+import { parseSkillInvocation } from './skillInvocation.js';
+
 const MAX_ROWS = 1500;
 const MAX_TEXT = 200_000;
 const FINISHED = new Set(['succeeded', 'failed', 'interrupted']);
@@ -15,25 +17,16 @@ const clip = (text) => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}\n�
 const texts = (blocks) => blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
 const thousands = (count) => (count >= 1000 ? `${Math.floor(count / 1000)}k` : `${count}`);
 
-/** The agent's own expansion of a skill call, shown as the call and the request instead of the skill's text. */
-function skillInvocation(text) {
-  const head = /^<skill name="([^"]+)" location="[^"]*">\n/.exec(text);
-  if (!head) return null;
-  for (let end = text.indexOf('\n</skill>', head[0].length - 1); end >= 0; end = text.indexOf('\n</skill>', end + 1)) {
-    const tail = text.slice(end + 9);
-    if (tail === '') return `/skill:${head[1]}`;
-    if (tail.startsWith('\n\n')) {
-      const request = tail.trim();
-      return request ? `/skill:${head[1]}\n\n${request}` : `/skill:${head[1]}`;
-    }
-  }
-  return null;
-}
-
-function userContent(content) {
+function userContent(message) {
+  const { content } = message;
   const blocks = Array.isArray(content) ? content : [];
   const raw = typeof content === 'string' ? content : texts(blocks);
-  return { text: clip(skillInvocation(raw) ?? raw), images: blocks.filter((b) => b?.type === 'image').length };
+  const skill = message.role === 'user' && message.content_state !== 'observed_suffix' ? parseSkillInvocation(raw) : null;
+  return {
+    text: clip(skill?.displayText ?? raw),
+    images: blocks.filter((b) => b?.type === 'image').length,
+    skill: skill && Object.freeze({ name: clip(skill.name), body: clip(skill.body), request: clip(skill.request) }),
+  };
 }
 
 function resultText(result) {
@@ -105,10 +98,10 @@ export function createPlainStream() {
   };
 
   const messageStart = (seq, message) => {
-    if (message.role === 'user') append(`m${seq}`, 'user', { ...userContent(message.content), timestamp: message.timestamp });
+    if (message.role === 'user') append(`m${seq}`, 'user', { ...userContent(message), timestamp: message.timestamp });
     else if (message.role === 'assistant') active = { key: `m${seq}`, blocks: new Map() };
     else if (message.role === 'compactionSummary' || message.role === 'branchSummary') notice(seq, '上下文已摘要');
-    else if (message.role === 'custom' && message.display === true) notice(seq, userContent(message.content).text || '扩展消息');
+    else if (message.role === 'custom' && message.display === true) notice(seq, userContent(message).text || '扩展消息');
   };
 
   const messageUpdate = (u) => {
@@ -176,7 +169,7 @@ export function createPlainStream() {
     if (message.role === 'assistant') assistantEnd(seq, message);
     else if (message.role === 'user') {
       const last = items.findLast((item) => item.kind === 'user');
-      if (last && (message.timestamp === undefined || last.timestamp === message.timestamp)) change(last, userContent(message.content));
+      if (last && (message.timestamp === undefined || last.timestamp === message.timestamp)) change(last, userContent(message));
       else messageStart(seq, message);
     }
   };
@@ -251,6 +244,7 @@ export function createPlainStream() {
     deferred: false,
     redacted: item.redacted,
     images: item.images,
+    ...(item.skill && { skill: item.skill }),
     tool: item.tool,
   });
 

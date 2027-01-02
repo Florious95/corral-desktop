@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ProviderIcon from '../sidebar/ProviderIcon.jsx';
 import { CheckIcon, LayersIcon, MoreIcon } from '../../lib/icons.jsx';
 import { parityLabel } from '../../core/conversation/verdict.js';
@@ -108,6 +108,12 @@ export default function ConversationPane({ conversation, agent, active, onNotice
   const name = session.name || agent.title || agent.ref;
   const renaming = action?.kind === 'rename';
   const parity = parityLabel(state.parity);
+  const notified = useRef(null);
+  useEffect(() => {
+    if (action?.phase !== 'error' || notified.current === action.failure) return;
+    notified.current = action.failure;
+    onNotice(action.status);
+  }, [action, onNotice]);
 
   const openModels = () => {
     controller.openModels(); // says why when it cannot
@@ -165,13 +171,13 @@ export default function ConversationPane({ conversation, agent, active, onNotice
         </button>
       </header>
 
-      <ConversationTranscript state={state} controller={controller} onFailed={onNotice} />
+      <ConversationTranscript key={JSON.stringify([session.id, state.stream])} state={state} controller={controller} onFailed={onNotice} />
       <InteractionBar interactions={state.interactions} controller={controller} />
       <ConversationComposer state={state} controller={controller} active={active && !renaming} />
 
       {layer === 'models' && <ModelPicker anchor={modelRef} state={state} controller={controller} onClose={() => setLayer(null)} />}
       {layer === 'menu' && <ActionsMenu anchor={menuRef} state={state} controller={controller} onClose={() => setLayer(null)} />}
-      {action && !renaming && <SessionActionPanel key={action.kind} action={action} controller={controller} />}
+      {action && !renaming && <SessionActionPanel key={action.kind} action={action} controller={controller} sessionName={name} />}
       {state.usage && <UsagePanel usage={state.usage} controller={controller} />}
     </section>
   );

@@ -78,7 +78,7 @@ export function useConversations({ dm, devices, agentByKey, relisted, openKeys, 
         const conversation = current.current.get(uid) ?? open(dm, uid, startsInGui.current.delete(uid) ? 'gui' : 'terminal');
         const agent = agentByKey.get(uid);
         conversation.controller.connected();
-        conversation.controller.sessionState({ activity: agent.state, eligible: true, name: agent.title });
+        conversation.controller.sessionState({ activity: agent.state, eligible: true, name: agent.title, provider: agent.provider });
         next.set(uid, conversation);
       }
     }

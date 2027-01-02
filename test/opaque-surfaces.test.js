@@ -2,9 +2,10 @@
 // keep their contrast. Contract: win:diff/chrome/dialogs, win:diff/chrome/surfaces, shared:sidebar/glyph.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture, leaf, tab, setup, agentMenu, pickClose } from './stage1-app-fixture.js';
+import { fixture, leaf, tab, setup, agentMenu, pickClose, expand } from './stage1-app-fixture.js';
 import { R, S, uid, rows, catalog } from './stage1-v2-wire-fixture.js';
 import { live, screen, inApp } from './live-tree.js';
+import { mount, Portal } from './stage1-v2-component-fixture.js';
 import {
   ENVS, MODES, all, byClass, has, computed, color, contrast, over, fill, hex, inState, shadows, splitTop, toElements, page, text, el,
 } from './css-cascade.js';
@@ -274,4 +275,22 @@ test('switching theme with a dialog open recolours it and keeps what was typed',
     is(color(computed(card, env).get('color')), TEXT[env.mode]['--text'], env.label);
   }
   assert.ok(text(f.dom('light')).length > 0);
+});
+
+test('the toast is a body portal above modal content and never takes pointer input', async (t) => {
+  const f = await app(t);
+  OPEN['new agent'](f);
+  const toast = mount(f.Toast, { message: '操作未确认', onDone() {} });
+  f.cleanup.push(() => toast.unmount());
+  const node = toast.run();
+  assert.equal(node.type, Portal);
+  assert.equal(node.props.container, document.body);
+  for (const env of MODES) {
+    const positioner = computed(byClass(page(toElements(expand(node.props.children)), env.theme), 'toast-pos')[0], env);
+    const modal = f.dom(env.theme);
+    assert.equal(positioner.get('pointer-events'), 'none');
+    for (const cls of ['chr-dialog-pos', 'chr-scrim']) {
+      assert.ok(+positioner.get('z-index') > +computed(byClass(modal, cls)[0], env).get('z-index'));
+    }
+  }
 });

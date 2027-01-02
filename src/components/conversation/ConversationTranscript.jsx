@@ -117,8 +117,23 @@ function BodyState({ row, state, onLoad }) {
 
 const Chevron = ({ open }) => <span className={`cv-chevron${open ? ' is-open' : ''}`} aria-hidden="true" />;
 
-const Row = memo(function Row({ row, bodyState, expanded, onToggle, onLoad, onFailed }) {
+// Mounted only while the complete body is here. Eviction, removal and a new revision all close it.
+function SkillDisclosure({ skill, beforeToggle }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className="cv-skill-head" aria-expanded={open} onClick={() => { beforeToggle(); setOpen(!open); }}>
+        <Chevron open={open} />/skill:{skill.name}
+      </button>
+      {open && <div className="cv-skill-body">{skill.body}</div>}
+    </>
+  );
+}
+
+const Row = memo(function Row({ row, bodyState, beforeToggle, onLoad, onFailed }) {
   const ref = useRef(null);
+  const [expanded, setExpanded] = useState(false);
+  const toggle = () => { beforeToggle(); setExpanded(!expanded); };
   const folds = row.kind === 'tool' || row.kind === 'reasoning';
   const wanted = row.deferred && !row.card && !bodyState && (!folds || expanded);
   // Full texts are read for the rows being looked at only.
@@ -134,17 +149,21 @@ const Row = memo(function Row({ row, bodyState, expanded, onToggle, onLoad, onFa
   let content;
   if (row.card) content = <InfoCard card={row.card} />;
   else if (row.kind === 'user') {
-    content = (
-      <div className="cv-bubble">
-        {row.text}
-        {row.images > 0 && <div className="cv-images">附 {row.images} 张图片</div>}
+    const images = row.images > 0 && <div className="cv-images">附 {row.images} 张图片</div>;
+    const { skill } = row;
+    content = skill ? (
+      <>
+        {skill.body === undefined
+          ? <div className="cv-skill-head">/skill:{skill.name}</div>
+          : <SkillDisclosure key={row.revision} skill={skill} beforeToggle={beforeToggle} />}
+        {skill.request ? <div className="cv-bubble">{skill.request}{images}</div> : images}
         {state}
-      </div>
-    );
+      </>
+    ) : <div className="cv-bubble">{row.text}{images}{state}</div>;
   } else if (row.kind === 'reasoning') {
     content = (
       <>
-        <button type="button" className="cv-think-head" aria-expanded={expanded} onClick={() => onToggle(row.id)}>
+        <button type="button" className="cv-think-head" aria-expanded={expanded} onClick={toggle}>
           <Chevron open={expanded} />{row.streaming ? '正在思考…' : '思考'}
         </button>
         {expanded && (
@@ -160,7 +179,7 @@ const Row = memo(function Row({ row, bodyState, expanded, onToggle, onLoad, onFa
     const output = expanded ? clipToolOutput(tool ? tool.output : row.text) : null;
     content = (
       <div className={`cv-tool is-${row.tool?.phase || 'unknown'}`}>
-        <button type="button" className="cv-tool-head" aria-expanded={expanded} onClick={() => onToggle(row.id)}>
+        <button type="button" className="cv-tool-head" aria-expanded={expanded} onClick={toggle}>
           <Chevron open={expanded} />
           <span className="cv-tool-name">{row.tool?.name || 'tool'}</span>
           <span className="cv-tool-preview">{tool ? tool.preview : row.text.split('\n')[0]}</span>
@@ -198,7 +217,6 @@ export default function ConversationTranscript({ state, controller, onFailed }) 
   const following = useRef(true);
   const anchor = useRef(null); // the row being read: { id, offset from the top of the view }
   const [away, setAway] = useState(false);
-  const [expanded, setExpanded] = useState(() => new Set());
 
   const measure = useCallback(() => {
     const view = scrollRef.current;
@@ -239,15 +257,10 @@ export default function ConversationTranscript({ state, controller, onFailed }) 
     return () => observer.disconnect();
   }, [settle]);
 
-  const toggle = useCallback((id) => {
+  const beforeToggle = useCallback(() => {
     // Opening a card at the end keeps its head where it is instead of following the new end.
     remember();
     following.current = false;
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
   }, [remember]);
   const load = useCallback((id) => controller.loadBody(id), [controller]);
 
@@ -275,8 +288,7 @@ export default function ConversationTranscript({ state, controller, onFailed }) 
               key={row.id}
               row={row}
               bodyState={bodies[row.id]}
-              expanded={expanded.has(row.id)}
-              onToggle={toggle}
+              beforeToggle={beforeToggle}
               onLoad={load}
               onFailed={onFailed}
             />

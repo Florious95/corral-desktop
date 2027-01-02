@@ -156,7 +156,28 @@
 .cv-row { overflow-wrap: anywhere }
 .cv-row + .cv-row { margin-top: 18px }
 .cv-row.is-step + .cv-row.is-step { margin-top: 8px }
-.cv-row.is-user { display: flex; justify-content: flex-end }
+.cv-row.is-user { display: flex; flex-direction: column; align-items: flex-end }
+.cv-skill-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 85%;
+  padding: 4px 6px;
+  border-radius: var(--r-6);
+  color: var(--text-secondary);
+  font: 600 var(--fs-125) var(--font-mono);
+}
+button.cv-skill-head:hover { background: var(--hover-2) }
+.cv-skill-body {
+  max-width: 85%;
+  padding: 8px 12px;
+  border-radius: var(--r-9);
+  color: var(--text-secondary);
+  background: var(--surface-1);
+  font-size: var(--fs-13);
+  white-space: pre-wrap;
+}
+.cv-skill-head + .cv-bubble, .cv-skill-body + .cv-bubble { margin-top: 6px }
 .cv-bubble {
   max-width: 85%;
   padding: 9px 14px;
@@ -455,9 +476,11 @@
 .cv-choice[aria-pressed='true'] { background: var(--selection-bg); color: var(--selection-fg); box-shadow: inset 0 0 0 1px var(--selection-border) }
 .cv-choice.is-pending { box-shadow: inset 0 0 0 1px var(--border-input); opacity: .6 }
 .cv-choice:disabled { opacity: .5 }
-.cv-choice.is-row { width: 100%; flex-direction: column; align-items: stretch; gap: 2px; padding: 8px 10px }
-.cv-choice-sub { font-size: var(--fs-11); color: var(--text-muted) }
-.cv-choice-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap }
+.cv-choice.is-row { flex: 0 0 48px; width: 100%; gap: 8px; padding: 6px 12px; font-size: var(--fs-13); font-weight: 500 }
+.cv-choice.is-row:disabled { opacity: 1; color: var(--text-secondary) }
+.cv-choice-lines { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px }
+.cv-choice-sub { font-size: var(--fs-11); color: var(--text-muted); font-weight: 400 }
+.cv-current { flex: none; padding: 2px 7px; border-radius: 12px; color: var(--accent); background: var(--sel-bg); font-size: var(--fs-11); font-weight: 600 }
 
 .cv-dialog { max-width: calc(100vw - 32px); max-height: calc(100vh - 32px) }
 .cv-consent-reason { margin-top: 8px; color: var(--text) }
@@ -465,6 +488,25 @@
 .cv-panel, .cv-library, .cv-usage { width: 540px; display: flex; flex-direction: column }
 .cv-panel > *, .cv-library > *, .cv-usage > * { flex: none }
 .cv-panel > .cv-panel-body, .cv-library > .cv-library-body, .cv-usage > .cv-usage-body { flex: 1; min-height: 0; overflow-y: auto }
+.cv-panel.is-clone { width: 420px }
+.cv-panel-title { display: flex; gap: 4px; margin-bottom: 12px; color: var(--text-muted); font-size: var(--fs-12); white-space: nowrap }
+.cv-panel-title > :last-child:not(:first-child) { flex: none }
+.cv-panel > .cv-picker {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 14px;
+  box-sizing: border-box;
+  max-height: 264px; /* 5 × 48px, four gaps and both insets */
+  overflow-y: auto;
+  background: var(--fill-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  border-radius: var(--r-9);
+}
+.cv-picker .cv-panel-status { text-align: center; padding: 18px 12px }
+.cv-refresh { margin-right: auto }
 .cv-panel-input { height: 100%; min-height: 60px; margin: 0; resize: none }
 .cv-panel-status { max-height: 72px; overflow-y: auto; padding: 8px 0 10px; font-size: var(--fs-12); color: var(--text-muted); white-space: pre-line; overflow-wrap: anywhere }
 .cv-panel-status:empty { padding: 5px 0 }

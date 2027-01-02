@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rig, BASIC, ROUTE, TOKEN } from './conversation-fixture.js';
-import { chat, all, isOff, text } from './conversation-app-fixture.js';
+import { chat, all, byClass, isOff, text } from './conversation-app-fixture.js';
 
 const json = (x) => JSON.stringify(x);
 /** Whether the panel still waits: while it does it cannot be closed. */
@@ -184,6 +184,10 @@ test('history lists the host\'s sessions; the current one cannot be chosen and t
     { session_id: 'session-b', name: '', first_message: '首条<b>消息</b>', modified_ms: 1_700_000_000_000 },
     { session_id: 'session-c', modified_ms: 0 },
   ] } });
+  const current = () => byClass(u.dialog('历史会话'), 'cv-current').map((pill) => text(pill.parent));
+  assert.equal(current().length, 1);
+  assert.match(current()[0], /现在这个/);
+  assert.ok(u.says('3 个会话'));
   assert.ok(u.says('现在这个') && u.says('首条<b>消息</b>') && u.says('session-c'));
   assert.ok(isOff(u.button('切换会话')), 'nothing chosen yet');
   await u.click(u.at('首条<b>消息</b>'));
@@ -192,9 +196,18 @@ test('history lists the host\'s sessions; the current one cannot be chosen and t
   assert.ok(!u.button('完成'), 'not before the session is ready');
   await u.respond(u.sent('resume_session')[0], { data: { session_id: 'session-b' } });
   assert.ok(!u.button('完成'));
+  assert.match(current()[0], /现在这个/);
   Object.assign(u.view, { view_id: 'view-2', source_epoch: 'src-2', session_id: 'session-b' });
   await u.windowReady();
   assert.ok(u.button('完成'));
+  assert.equal(current().length, 1);
+  assert.match(current()[0], /session-b/);
+  assert.ok(byClass(u.dialog('历史会话'), 'cv-choice').every((n) => String(n.attrs['aria-pressed']) === 'false'));
+  await u.pressed('完成');
+  await u.action('历史会话');
+  await u.respond(u.sent('list_sessions').at(-1), { data: { sessions: [{ session_id: 'session-a', current: true }, { session_id: 'session-b' }] } });
+  assert.equal(current().length, 1);
+  assert.match(current()[0], /session-b/, 'live SID beats the old flag');
 });
 test('a history with a missing or repeated id is refused as a whole; an empty one is fine', async (t) => {
   for (const sessions of [[{ session_id: 'x', name: '好的' }, { name: '缺标识' }], [{ session_id: 'x', name: '好的' }, { session_id: 'x', name: '重复' }]]) {
@@ -277,4 +290,58 @@ test('compacting sends what to keep, up to 8192 bytes', async (t) => {
   assert.deepEqual(u.sent('compact').map((p) => p.command), [{ type: 'compact', customInstructions: '保留接口决定' }]);
   u.key('Escape'); await u.settle();
   assert.ok(u.dialog('压缩'), 'cannot be closed while it waits');
+});
+
+test('history and fork clean 240/800 cuts including tooltips and accessible names; the refresh is a new choice', async (t) => {
+  const u = await open(t);
+  const source = '<skill name="review" location="/private/path">\nReferences are relative to /private/path\n' + 'x'.repeat(1200);
+  const sessions = [
+    { session_id: 'session-a', first_message: source.slice(0, 240) },
+    { session_id: 'other', name: '明确\n 名称', first_message: source.slice(0, 240) },
+  ];
+  const check = (name) => {
+    const choices = byClass(u.dialog(name), 'cv-choice');
+    assert.ok(choices.some((n) => text(n).includes('/skill:review')));
+    for (const n of choices) assert.doesNotMatch(text(n) + JSON.stringify(n.attrs), /private|References|<skill|pppppppp/);
+  };
+  await u.action('历史会话');
+  assert.ok(u.says('正在读取列表') && isOff(u.button('刷新')));
+  await u.respond(u.sent('list_sessions')[0], { data: { sessions } });
+  check('历史会话');
+  await u.click(u.at('明确 名称'));
+  await u.live(true);
+  await u.pressed('切换会话');
+  assert.ok(u.button('停止任务并继续'));
+  await u.pressed('刷新');
+  assert.equal(u.sent('list_sessions').at(-1).command.cursor, '');
+  assert.ok(!u.says('明确 名称') && !u.button('停止任务并继续'));
+  await u.respond(u.sent('list_sessions').at(-1), { data: { sessions } });
+  assert.ok(isOff(u.button('切换会话')));
+  u.key('Escape'); await u.settle();
+  await u.action('从消息分叉');
+  await u.respond(u.sent('fork_points')[0], { data: { session_id: 'session-a', points: [{ id: POINT, text: source.slice(0, 800) }] } });
+  check('从消息分叉');
+  assert.ok(u.says('在此消息之前分叉 · 原文将恢复到草稿'));
+});
+
+test('picker and clone refusals appear above the modal and remain inline; busy is consent, not failure', async (t) => {
+  const u = await open(t);
+  await u.action('历史会话');
+  await u.respond(u.sent('list_sessions')[0], { success: false, error: '没有会话目录' });
+  assert.equal(u.toast(), '没有会话目录');
+  assert.match(text(byClass(u.dialog('历史会话'), 'cv-picker')[0]), /没有会话目录/);
+  await u.pressed('刷新');
+  u.key('Escape'); await u.settle();
+  assert.ok(!u.dialog('历史会话'));
+  await u.action('克隆当前会话');
+  assert.ok(u.says('当前会话「会话甲」'));
+  assert.equal(byClass(u.dialog('克隆'), 'cv-panel-body').length, 0);
+  await u.pressed('克隆会话');
+  await u.respond(u.sent('clone_session')[0], { success: false, error: '正在运行', data: { busy: true } });
+  assert.notEqual(u.toast(), '正在运行');
+  await u.pressed('停止任务并继续');
+  await u.respond(u.sent('clone_session').at(-1), { success: false, error: '会话尚未持久化' });
+  assert.equal(u.toast(), '会话尚未持久化');
+  assert.match(text(u.dialog('克隆')), /会话尚未持久化/);
+  assert.ok(!u.button('完成'));
 });

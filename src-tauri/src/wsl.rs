@@ -19,7 +19,7 @@ const NODEPROBE_RESOURCE: &str = "resources/nodeprobe-linux-amd64";
 const NODEPROBE_SHA256: &str = "7af5fca2d1a04b359634335203d382b59ac1c2fcc6592f01ef14cab64622432c";
 const AGENTMIRRORD_NAME: &str = "agentmirrord";
 // Bump the resource revision even for same-semver runtime-only upgrades.
-const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-bdecfc08-v1");
+const AGENTMIRRORD_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+wsl-16752321-v1");
 #[cfg(windows)]
 const SERVICE_READY_PORT: u16 = 9900;
 #[cfg(any(windows, test))]
@@ -265,7 +265,7 @@ if test -x "$dst" \
     exit 0
 fi
 # Reject a mismatched package before stopping any running service.
-test "$(sha256sum "$src" | awk '{{print $1}}')" = "2142846564055640f4a23688f27419276e9b7e433267676175088a685441b601"
+test "$(sha256sum "$src" | awk '{{print $1}}')" = "32e8ff57fad1f9e88c32c5e65ec4861c203cf545d5d30918fde0959cc57721aa"
 test "$(sha256sum "$nodeprobe_src" | awk '{{print $1}}')" = "{NODEPROBE_SHA256}"
 # Only stop foreground processes verified as Corral launches.
 owned=$(corral_owned_pids)

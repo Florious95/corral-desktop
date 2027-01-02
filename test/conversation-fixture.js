@@ -73,7 +73,7 @@ export function picked(name, type = '', { size, bytes = [1, 2, 3], log = [] } = 
  * The controller and its simulated host.
  * r.sent: frames written; r.asked: history requests; r.answer(q): the page for one, or a throw with an error code.
  */
-export function rig(t, { caps = WINDOWED, native = {}, activity = 'idle', eligible = true, name = '会话甲', initialMode } = {}) {
+export function rig(t, { caps = WINDOWED, native = {}, activity = 'idle', eligible = true, name = '会话甲', provider, initialMode } = {}) {
   const time = fakeClock(), sent = [], asked = [];
   let ids = 0;
   const conn = { route: ROUTE, token: TOKEN, capabilities: caps, epoch: 1 };
@@ -126,13 +126,13 @@ export function rig(t, { caps = WINDOWED, native = {}, activity = 'idle', eligib
     update: (base, commit, over = {}) => r.frame('conversation_update', { view_id: r.view.view_id, source_epoch: r.view.source_epoch, base_seq: base, commit_seq: commit, upserts: [], removes: [], ...over }),
     live: (base, commit, running, queued = 0) => r.update(base, commit, { state: { running, queued, mode: 'rpc' } }),
     resync: (reason) => r.frame('conversation_resync', { view_id: r.view.view_id, source_epoch: r.view.source_epoch, reason }),
-    activity: async (value) => { c.sessionState({ activity: value, eligible, name }); await r.settle(); },
+    activity: async (value) => { c.sessionState({ activity: value, eligible, name, provider }); await r.settle(); },
     async do(fn) { fn(c); await r.settle(); },
     async drop() { r.online = false; c.disconnected(); await r.settle(); },
     async back() { r.online = true; conn.epoch++; c.connected(); await r.settle(); },
     /** Attached to the host; the worker has not answered yet. */
     async boot() {
-      c.sessionState({ activity, eligible, name });
+      c.sessionState({ activity, eligible, name, provider });
       c.start();
       await r.settle();
       if (!sent.length) { c.connected(); await r.settle(); }

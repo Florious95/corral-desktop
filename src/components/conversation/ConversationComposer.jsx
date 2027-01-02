@@ -7,12 +7,13 @@ const BUILT_IN = [
   { name: 'new', description: '开始新会话', insert: '/new ' },
 ];
 
-function statusText({ notice, sending, stopping, unconfirmed, inputReady, running }) {
+function statusText({ notice, sending, stopping, unconfirmed, inputReady, running, canSteer }) {
   if (notice) return notice;
   if (sending) return sending === 'uploading' ? '正在上传附件…' : '正在确认发送…';
   if (stopping) return '正在停止…';
   if (unconfirmed) return '发送结果未确认';
   if (!inputReady) return '连接就绪后可发送 · 草稿已保留';
+  if (running && !canSteer) return '生成中 · 完成或停止后再发送';
   return running ? '生成中 · 可发送中途指令' : 'Enter 发送 · Shift+Enter 换行';
 }
 
@@ -50,7 +51,7 @@ function Completion({ id, items, status, partial, selected, onChoose }) {
 }
 
 export default function ConversationComposer({ state, controller, active }) {
-  const { draft, attachments, inputReady, running, sending, stopping, commands } = state;
+  const { draft, attachments, inputReady, running, sending, stopping, commands, canSteer } = state;
   const inputRef = useRef(null);
   const fileRef = useRef(null);
   const composing = useRef(false);
@@ -85,8 +86,9 @@ export default function ConversationComposer({ state, controller, active }) {
     controller.loadCommands();
   }, [asking, controller]);
   const completing = asking && !dismissed;
+  const builtins = canSteer ? BUILT_IN : [];
   const matches = completing
-    ? [...BUILT_IN, ...commands.items.filter((c) => !BUILT_IN.some((b) => b.name === c.name))].filter((c) => c.name.toLowerCase().includes(query)) : [];
+    ? [...builtins, ...commands.items.filter((c) => !builtins.some((b) => b.name === c.name))].filter((c) => c.name.toLowerCase().includes(query)) : [];
   // Without a match nothing is preselected: Enter still sends what was typed.
   useEffect(() => setSelected(0), [query]);
   const choice = matches.length === 0 && selected === 0 ? -1 : Math.min(selected, matches.length);
@@ -113,7 +115,8 @@ export default function ConversationComposer({ state, controller, active }) {
         setDismissed(true);
         return;
       }
-      if (choice >= 0 && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) {
+      const literal = !canSteer && e.key === 'Enter' && /^\/(new|clear|compact)$/.test(draft);
+      if (!literal && choice >= 0 && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) {
         e.preventDefault();
         if (!e.repeat) choose(matches[choice]);
         return;
@@ -121,15 +124,16 @@ export default function ConversationComposer({ state, controller, active }) {
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!e.repeat) controller.submit();
+      if (!e.repeat && canSend) controller.submit();
     }
   };
 
   const filled = draft.trim() !== '' || attachments.length > 0;
   const canStop = inputReady && running === true && !stopping;
   const stopIsMain = running === true && !filled;
-  const canSend = inputReady && running !== null && !sending && !stopping && filled;
-  const mainLabel = stopIsMain ? '停止生成' : running ? '发送中途指令' : '发送消息';
+  const canSend = inputReady && running !== null && (!running || canSteer) && !sending && !stopping && filled;
+  const mainLabel = stopIsMain ? '停止生成' : running && canSteer ? '发送中途指令' : '发送消息';
+  const addLabel = canSteer ? '添加文件或图片' : '添加文件';
   // Pressing a button must not end a composition: an unfinished one is not sent.
   const keepFocus = (e) => e.preventDefault();
 
@@ -169,7 +173,7 @@ export default function ConversationComposer({ state, controller, active }) {
           onContextMenu={(e) => e.stopPropagation()}
         />
         <div className="cv-tools">
-          <button type="button" className="cv-icon-btn" title="添加文件或图片" aria-label="添加文件或图片" onClick={() => fileRef.current.click()}>
+          <button type="button" className="cv-icon-btn" title={addLabel} aria-label={addLabel} onClick={() => fileRef.current.click()}>
             <PaperclipIcon size={16} />
           </button>
           <input

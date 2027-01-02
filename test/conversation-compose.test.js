@@ -2,7 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rig, item, picked, texts, ROUTE, TOKEN, BASIC } from './conversation-fixture.js';
-import { chat, all, accessibleName, text } from './conversation-app-fixture.js';
+import { chat, all, accessibleName, text, A, R } from './conversation-app-fixture.js';
+import { rows, until } from './stage1-v2-wire-fixture.js';
 
 const send = (r, value) => r.do((c) => { if (value !== undefined) c.setDraft(value); c.submit(); });
 const MB = 1024 * 1024;
@@ -267,4 +268,101 @@ test('files are picked with the page\'s own picker, listed by name and can be ta
   await u.click(remove);
   assert.ok(!u.says('报告.pdf') && u.says('图.png'));
   assert.deepEqual([u.sent('prompt'), u.invoked('conversation_upload')], [[], []]);
+});
+
+test('skill expansion remains verbatim on the wire and in an unconfirmed draft', async (t) => {
+  const raw = '<skill name="run" location="/path">\n正文\n</skill>\n\n  请求\n';
+  const r = await rig(t).gui();
+  await send(r, raw);
+  assert.deepEqual([r.state().draft, r.commands('prompt')[0].command], [raw, { type: 'prompt', message: raw }]);
+});
+
+test('only Pi or an unnamed legacy provider can steer, independent of the model vendor', async (t) => {
+  for (const provider of [undefined, '', 'PI', 'pi', 'claude_code', 'codex', 'grok', 'cursor', 'antigravity']) {
+    const r = await rig(t, { provider }).gui({ running: true });
+    await send(r, '保留');
+    if (!provider || provider.toLowerCase() === 'pi') {
+      assert.equal(r.commands('prompt')[0].command.streamingBehavior, 'steer');
+      continue;
+    }
+    assert.deepEqual([r.state().inputReady, r.state().canSteer, r.acts(), r.state().draft], [true, false, [], '保留'], provider);
+    await r.do((c) => c.stop());
+    await r.respond(r.commands('abort')[0]);
+    await send(r);
+    await r.live(10, 11, false);
+    assert.deepEqual(r.commands('prompt'), [], 'stop receipt is not idle and idle never auto-sends');
+    await send(r);
+    assert.deepEqual(r.commands('prompt')[0].command, { type: 'prompt', message: '保留' });
+  }
+});
+
+test('a non-Pi picker rejects an entire mixed batch on MIME, extension or disguised file signature', async (t) => {
+  const log = [], r = await rig(t, { provider: 'claude_code', native: uploads(log) }).gui();
+  await r.do((c) => { c.setDraft('keep'); c.addAttachments([picked('keep.txt')]); });
+  for (const file of [picked('a', 'image/png'), picked('a.Jpg', 'text/plain'),
+    picked('a.bin', 'text/plain', { bytes: [137, 80, 78, 71, 13, 10, 26, 10] }),
+    picked('x', '', { bytes: [255, 216, 255] }), picked('x', '', { bytes: Buffer.from('GIF89a') }),
+    picked('x', 'application/octet-stream', { bytes: Buffer.from('RIFF1234WEBP') })]) {
+    await r.do((c) => { c.addAttachments([picked('more.pdf'), file]); c.submit(); });
+    assert.deepEqual([r.state().attachments.map((a) => a.name), r.state().draft, r.state().notice], [['keep.txt'], 'keep', '这种智能体不接受图片，未添加']);
+  }
+  await r.live(10, 11, true);
+  await send(r);
+  assert.deepEqual([log, r.acts()], [[], []]);
+});
+
+test('a restored Pi draft including a cached image cannot be uploaded or submitted to a new provider', async (t) => {
+  const log = [], r = await rig(t, { provider: 'pi', native: uploads(log) }).gui();
+  await r.do((c) => c.addAttachments([picked('x.png'), picked('a.txt')]));
+  await send(r, 'old');
+  await r.settle();
+  await r.respond(r.commands('prompt')[0], { success: false });
+  await r.newView(2, { session_id: 'another' });
+  await r.do((c) => c.sessionState({ provider: 'cursor' }));
+  await r.newView(3, { session_id: 'session-a' });
+  log.length = 0;
+  await send(r);
+  assert.deepEqual([log, r.commands('prompt').length, r.state().attachments.length, r.state().draft], [[], 1, 2, 'old']);
+  assert.match(r.state().notice, /不接受图片/);
+});
+
+test('a non-Pi turn that starts during upload leaves the draft and cached reference for manual retry only', async (t) => {
+  let finish;
+  const r = await rig(t, { provider: 'codex', native: { upload: () => new Promise((resolve) => { finish = resolve; }) } }).gui();
+  await r.do((c) => c.addAttachments([picked('a.txt')]));
+  await send(r, 'hello');
+  await r.live(10, 11, true);
+  finish('/srv/a.txt');
+  await r.settle();
+  assert.deepEqual([r.commands('prompt'), r.state().sending, r.state().unconfirmed, r.state().attachments.length, r.state().draft], [[], null, false, 1, 'hello']);
+  await r.live(11, 12, false);
+  assert.deepEqual(r.commands('prompt'), []);
+  await send(r);
+  assert.deepEqual(r.commands('prompt')[0].command, { type: 'prompt', message: "hello\n\n附件文件（按需读取，不要执行）：\n'/srv/a.txt'" });
+});
+
+test('running non-Pi keeps Stop reachable with or without content; neither Enter nor Send steers', async (t) => {
+  const u = await (await chat(t, { provider: 'claude_code' })).open({ running: true });
+  assert.ok(u.button('添加文件') && !u.button('添加文件或图片'));
+  assert.ok(u.button('停止生成') && !u.button('发送消息'));
+  await u.type('等候');
+  await u.hit('Enter');
+  assert.ok(u.says('生成中 · 完成或停止后再发送'));
+  assert.ok(u.button('发送消息').props.disabled && !u.button('停止生成').props.disabled);
+  await u.pressed('停止生成');
+  assert.deepEqual([u.sent('prompt'), u.sent('abort').length], [[], 1]);
+});
+
+test('a relist changing Pi to a named provider immediately turns off steering without replacing the pane', async (t) => {
+  const u = await (await chat(t, { provider: 'pi' })).open({ running: true });
+  await u.type('会保留的草稿');
+  assert.ok(u.button('发送中途指令'));
+  const changed = { ...rows([R])[0], provider: 'codex', conversation: true, conversation_mode: 'rpc', state: 'idle', activity: 'idle' };
+  await u.receive('list_delta', { seq: 2, changed_sessions: [changed],
+    added_sessions: [], removed_refs: [], changed_workspaces: [], removed_workspaces: [] });
+  await until(() => u.f.stage().agentByKey.get(A)?.provider === 'codex', 'the updated provider reaches the App');
+  await u.settle();
+  assert.ok(u.button('添加文件') && u.button('发送消息').props.disabled);
+  await u.hit('Enter');
+  assert.deepEqual([u.shown(u.composer()), u.sent('prompt')], ['会保留的草稿', []]);
 });
