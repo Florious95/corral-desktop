@@ -1014,7 +1014,7 @@ export default function App({ seedDevices } = {}) {
       ));
       setToastMsg('创建请求超时，等待会话列表确认');
     }, openMode === 'gui' ? CONVERSATION_CREATE_TIMEOUT_MS : LIFECYCLE_TIMEOUT_MS));
-    setCreatePending({ ...result, withArgs: !!extraArgs, gui: openMode === 'gui' });
+    setCreatePending({ ...result, epoch: dm.liveEpoch(anchor.uid), withArgs: !!extraArgs, gui: openMode === 'gui' });
   }, [dm, newAgentTarget]);
 
   onErrorRef.current = ({ deviceId, code, message }) => {
@@ -1065,6 +1065,9 @@ export default function App({ seedDevices } = {}) {
       const implicitBlank = !state.previewUid && !!tab && isBlankTab(tab) && tab.isImplicitBlank === true;
       return autoOpenUid && (armed || implicitBlank) ? smartOpenSession(state, autoOpenUid, { gesture: 'single' }) : state;
     });
+    if (createPending?.deviceId === deviceId && createPending.ref) {
+      dm.flushCreated(`${deviceId}::${createPending.ref}`, createPending.epoch);
+    }
   };
 
   const submitCloseAgent = useCallback((agent) => {
@@ -1101,7 +1104,7 @@ export default function App({ seedDevices } = {}) {
       if (payload.ok === true && payload.ref) {
         // The result confirms tmux creation, not catalog publication. Keep the
         // dialog pending until listing/list_delta contains this exact ref.
-        setCreatePending({ deviceId, reqId, ref: payload.ref, gui: createPending.gui });
+        setCreatePending({ ...createPending, ref: payload.ref });
       } else if (payload.ok === true) {
         clearTimeout(lifecycleTimerRef.current.get(timerKey));
         lifecycleTimerRef.current.delete(timerKey);
@@ -1131,7 +1134,12 @@ export default function App({ seedDevices } = {}) {
   useEffect(() => {
     if (!createPending?.ref) return;
     const uid = `${createPending.deviceId}::${createPending.ref}`;
-    if (!agentByKey.has(uid)) return;
+    if (dm.liveEpoch(uid) !== createPending.epoch) return;
+    if (!agentByKey.has(uid)) {
+      // The catalog may already be accepted but still waiting for its model timer.
+      dm.flushCreated(uid, createPending.epoch);
+      return;
+    }
     const timerKey = `create:${createPending.deviceId}:${createPending.reqId}`;
     clearTimeout(lifecycleTimerRef.current.get(timerKey));
     lifecycleTimerRef.current.delete(timerKey);
@@ -1144,7 +1152,7 @@ export default function App({ seedDevices } = {}) {
     setNewAgentSpace(null);
     setCreatePending(null);
     setToastMsg('Agent 已创建');
-  }, [createPending, agentByKey, conversations]);
+  }, [createPending, agentByKey, conversations, dm]);
 
   // H1: a create whose host is no longer checked and ready cannot be confirmed; it is never replayed.
   useEffect(() => {

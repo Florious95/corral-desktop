@@ -72,6 +72,26 @@ for (const first of ['the result', 'the listing']) {
     assert.ok(u.opened().includes(A), 'the session of before stays');
   });
 }
+test('only the exact accepted create opens immediately, in either arrival order', async (t) => {
+  for (const ackFirst of [true, false]) {
+    const u = await start(t);
+    const publish = t.mock.method(u.f.manager(), 'onModelChange');
+    const ack = () => u.wire.receive('conversation_created', { req_id: u.requests()[0].req_id, ok: true, ref: NEW, name: '新任务' });
+    const list = () => u.wire.delta({ seq: 3, add: rows([NEW]).map((s) => ({ ...s, provider: 'codex', conversation: true, conversation_mode: 'rpc' })) });
+    const [first, second] = ackFirst ? [ack, list] : [list, ack];
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      u.form.submit(); u.dom();
+      u.wire.delta({ seq: 2, add: rows(['other']) });
+      first(); u.dom();
+      assert.equal(publish.mock.callCount(), 0, 'unrelated updates still coalesce');
+      second(); u.dom();
+      assert.ok(u.opened().includes(N), 'before the 100 ms timer can fire');
+      t.mock.timers.tick(100);
+      assert.equal(publish.mock.callCount(), 1, 'no trailing duplicate');
+    } finally { t.mock.timers.reset(); }
+  }
+});
 test('a session nobody here asked for opens as a terminal', async (t) => {
   const u = await start(t);
   await u.submit();

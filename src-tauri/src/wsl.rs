@@ -708,7 +708,7 @@ test -s "$NODEPROBE_FIXTURES"
 test -s "$NODEPROBE_PROVIDERS"
 test -s "$AGENTMIRROR_NODEPROBE_PI_EXTENSION"
 export AGENTMIRROR_NODEPROBE_BIN="$HOME/.local/bin/nodeprobe"
-exec env -u AGENTMIRROR_TOKEN "$HOME/.local/bin/agentmirrord" -listen 127.0.0.1:9900 -token "$2" -state-dir "$HOME/.config/corral" -upload-dir "$HOME/Downloads/corral-uploads"
+exec env -u AGENTMIRROR_TOKEN /usr/bin/setsid --wait "$HOME/.local/bin/agentmirrord" -listen 127.0.0.1:9900 -token "$2" -state-dir "$HOME/.config/corral" -upload-dir "$HOME/Downloads/corral-uploads"
 "#;
 
 #[cfg(any(windows, test))]
@@ -1010,10 +1010,9 @@ printf 'token='
 
 /// Start a whitelisted session service in the Ubuntu WSL distribution.
 ///
-/// The daemon intentionally remains the foreground command owned by `wsl.exe`.
-/// WSL tears down orphaned background jobs when the launcher exits, so `nohup`
-/// alone cannot make the service survive a cold launch. The Windows launcher is
-/// detached from the GUI process while its Linux child remains foreground.
+/// WSL can assign a controlling TTY even with null stdio. Start a new Linux
+/// session so Pi's shell probes do not inherit that TTY. Keep wsl.exe alive
+/// with --wait even when setsid must fork: WSL can tear down orphaned jobs.
 /// The login shell loads the user's PATH so binaries installed under
 /// `~/.local/bin` are resolvable; service and token stay positional arguments.
 #[tauri::command]
@@ -1038,9 +1037,6 @@ fn start_wsl_service_blocking(app: tauri::AppHandle, service_cmd: Option<String>
         // Reuse the managed process while it is coming up.
         let mut launcher = None;
         if !managed_running {
-            // Keep the daemon in the foreground inside a console-free wsl.exe process.
-            // WSL therefore keeps the Linux session alive after this function and
-            // the GUI process return.
             // DETACHED_PROCESS would make Windows ignore CREATE_NO_WINDOW.
             let child = hidden_command("wsl.exe")
                 .args(service_start_args(&ubuntu.name, service, &token))
@@ -1558,7 +1554,6 @@ hostname() {{ echo '10.0.0.1 ::1'; }}
         assert!(SERVICE_START_SCRIPT.contains("test -s \"$NODEPROBE_PROVIDERS\""));
         assert!(SERVICE_START_SCRIPT.contains("test -s \"$AGENTMIRROR_NODEPROBE_PI_EXTENSION\""));
         assert!(SERVICE_START_SCRIPT.contains("AGENTMIRROR_NODEPROBE_BIN=\"$HOME/.local/bin/nodeprobe\""));
-        assert!(SERVICE_START_SCRIPT.contains("exec env -u AGENTMIRROR_TOKEN \"$HOME/.local/bin/agentmirrord\""));
         assert_eq!(
             service_start_args("Ubuntu", "agentmirrord", "TOKEN123"),
             [
@@ -1572,6 +1567,16 @@ hostname() {{ echo '10.0.0.1 ::1'; }}
                 "agentmirrord",
                 "TOKEN123",
             ]
+        );
+    }
+
+    #[test]
+    fn service_start_detaches_the_tty_but_waits_for_the_daemon() {
+        // setsid may fork when the WSL shell is a process group leader. The
+        // launcher must still wait; the managed process retains its exact argv.
+        assert_eq!(
+            SERVICE_START_SCRIPT.lines().last(),
+            Some(r#"exec env -u AGENTMIRROR_TOKEN /usr/bin/setsid --wait "$HOME/.local/bin/agentmirrord" -listen 127.0.0.1:9900 -token "$2" -state-dir "$HOME/.config/corral" -upload-dir "$HOME/Downloads/corral-uploads""#)
         );
     }
 
