@@ -143,12 +143,13 @@ test('bundles the Linux nodeprobe that the manifest accepts and the installer ch
 
 test('the runtime is built from the agreed core and probe, and its version mark says so', async () => {
   const [build, manifest, installer] = [await bundledJson('agentmirrord-build.json'), await bundledJson('agentmirrord-nodeprobe-manifest.json'), await readFile(new URL('../src-tauri/src/wsl.rs', import.meta.url), 'utf8')];
-  assert.equal(build.base_commit, 'bdecfc08e0ec45fb3203c983b4ae9fd43b948762');
+  assert.equal(build.base_commit, '16752321623d36cd2148ca5b605800c06dd63f55');
   assert.equal(manifest.source_commit, '8fabc9cc29172a39b0f4c9c3d1484c9dde9151be');
-  assert.match(installer, /const AGENTMIRRORD_VERSION: &str = concat!\(env!\("CARGO_PKG_VERSION"\), "\+wsl-bdecfc08-v1"\);/);
+  assert.match(installer, /const AGENTMIRRORD_VERSION: &str = concat!\(env!\("CARGO_PKG_VERSION"\), "\+wsl-16752321-v1"\);/);
   assert.equal(installer.match(/\+wsl-/g).length, 1, 'one mark in the installer');
   const daemon = await bundled('agentmirrord-linux-amd64');
   assert.deepEqual([daemon.byteLength, sha256(daemon)], [build.size, build.sha256]);
+  assert.equal(installer.match(/sha256sum "\$src" [^\n]*\)" = "([a-f0-9]{64})"/)?.[1], build.sha256);
 });
 
 // win:diff/wsl/payload: one mark stands for one daemon, and this revision changes only the daemon.
@@ -156,6 +157,7 @@ test('the WSL update ships another daemon and leaves the probe, its manifest, th
   const digest = async (name) => sha256(await bundled(name));
   assert.notEqual(await digest('agentmirrord-linux-amd64'), '251587cf7f62e14b6db4b1d8bcff5d2a4c2b3360b83c3d069584bddc5c1bf5f6', 'still the daemon of +wsl-cef138af-v1');
   assert.notEqual(await digest('agentmirrord-linux-amd64'), 'b6690d57bb187d43dd3427670ff8bc734f0655c5d3d4ae05ebb296b5d0350d0e', 'still the daemon of +wsl-cef138af-v2');
+  assert.notEqual(await digest('agentmirrord-linux-amd64'), '2142846564055640f4a23688f27419276e9b7e433267676175088a685441b601', 'still the daemon of +wsl-bdecfc08-v1');
   const kept = {
     'nodeprobe-linux-amd64': '7af5fca2d1a04b359634335203d382b59ac1c2fcc6592f01ef14cab64622432c',
     'agentmirrord-nodeprobe-manifest.json': 'b4a43bb757ad997ed2ed0e0e34bc6e3f468940ef1c5490a8ddb8c927881656f5',

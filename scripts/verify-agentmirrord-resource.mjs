@@ -51,6 +51,11 @@ for (const [source, resourceName] of [
 }
 const build = JSON.parse(readFileSync(resolve('src-tauri/resources/agentmirrord-build.json')));
 assert.equal(build.repository, 'https://github.com/Florious95/corral-core');
+assert.match(build.base_commit, /^[0-9a-f]{40}$/, 'expected an exact Core base commit');
+assert.equal(installerSource.match(/const AGENTMIRRORD_VERSION: &str = concat!\(env!\("CARGO_PKG_VERSION"\), "([^"]+)"\);/)?.[1],
+  `+wsl-${build.base_commit.slice(0, 8)}-v1`, 'WSL version must identify the bundled Core base');
+assert.equal(installerSource.match(/sha256sum "\$src" [^\n]*\)" = "([a-f0-9]{64})"/)?.[1], build.sha256,
+  'WSL upgrade must expect the recorded daemon digest');
 assert.match(build.commit, /^[0-9a-f]{40}$/, 'expected an exact daemon source commit');
 assert.match(build.tree, /^[0-9a-f]{40}$/, 'expected an exact daemon source tree');
 assert.equal(digest(contents), build.sha256, 'daemon differs from recorded build');
