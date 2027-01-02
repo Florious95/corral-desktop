@@ -203,3 +203,22 @@ test('a failed launch points at the arguments only when some were sent', async (
   form.writeArgs('  ');
   assert.equal(attempt(), 'Agent 创建未确认，请刷新会话列表');
 });
+
+test('the advertised launchers keep four equal tracks with bounded full-name labels at 5, 8 and 9 tiles', async (t) => {
+  const { f } = await start(t);
+  const names = ['Pi Coding Agent', 'Codex CLI', 'Cursor Agent', 'Grok', 'Claude Code', 'Copilot', 'Antigravity', '纯终端', '名称很长'.repeat(15)];
+  for (const count of [5, 8, 9]) {
+    const launchers = names.slice(0, count).map((name, i) => launcher('p' + i, name, { supports_args: true }));
+    const tree = live(f.NewAgentDialog, { open: true, spaceName: 'x', launchers, onCreate() {}, onCancel() {} });
+    const dom = inApp(toElements(tree.run()));
+    const tiles = byClass(dom, 'nad-tile');
+    assert.deepEqual(tiles.map((tile) => tile.attrs.title), names.slice(0, count));
+    assert.deepEqual(tiles.map(accessibleName), names.slice(0, count));
+    assert.ok(formOf(() => dom).args());
+    const style = (cls) => computed(byClass(dom, cls)[0], ENVS[0]);
+    assert.equal(style('nad-grid').get('grid-template-columns'), 'repeat(4, minmax(0, 1fr))');
+    assert.equal(style('nad-tile').get('min-width'), '0');
+    assert.equal(style('nad-tile-name').get('text-overflow'), 'ellipsis');
+    tree.unmount();
+  }
+});

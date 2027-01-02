@@ -346,3 +346,30 @@ test('a lost record stream resumes after the last record; meanwhile nothing can 
   await r.do((c) => c.submit());
   assert.equal(r.commands('prompt').length, 1);
 });
+
+test('a 1024-byte skill cut stays name-only through failed, retried and delayed multi-chunk reads', async (t) => {
+  const r = rig(t);
+  const raw = '<skill name="review" location="/private">\nReferences are relative to /private\n' + 'x'.repeat(1200) + '\n</skill>\n\n请求';
+  const summary = raw.slice(0, 1024);
+  let complete;
+  r.page = [item('s', 'k1', summary, { kind: 'user', body_state: 'deferred', body_ref: 'b' })];
+  const check = () => {
+    assert.equal(r.state().rows[0].text, '/skill:review');
+    assert.doesNotMatch(JSON.stringify(r.state().rows), /private|References|请求/);
+  };
+  await r.gui();
+  check();
+  r.answer = () => { throw new Error('busy'); };
+  await r.do((c) => c.loadBody('s'));
+  check();
+  assert.equal(r.state().bodies.s, 'busy');
+  r.answer = (q) => q.cursor === 'window-1' ? r.pageOf([], { body: raw.slice(0, -2), body_cursor: 'next' })
+    : new Promise((resolve) => { complete = () => resolve(r.pageOf([], { body: '请求', body_complete: true })); });
+  await r.do((c) => c.loadBody('s'));
+  check();
+  assert.equal(r.state().bodies.s, 'loading');
+  complete();
+  await r.settle();
+  assert.equal(r.state().rows[0].text, '/skill:review\n\n请求');
+  assert.equal(r.state().rows[0].skill.request, '请求');
+});

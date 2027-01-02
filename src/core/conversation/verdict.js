@@ -14,6 +14,7 @@ const REFUSALS = {
   entry_unresolved: '在你的 shell 里找不到这个命令',
   cwd_changed: '工作目录不同',
   session_changed: '会话不同',
+  session_unknown: '无法确认当前会话，可从图形界面新开',
 };
 
 const text = (value) => (typeof value === 'string' && value !== '' ? value : null);

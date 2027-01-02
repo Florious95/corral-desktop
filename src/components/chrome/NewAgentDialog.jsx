@@ -88,7 +88,7 @@ export default function NewAgentDialog({
       <div className="chr-dialog-pos">
         <form
           autoComplete="off"
-          className="chr-dialog"
+          className="chr-dialog nad-dialog"
           role="dialog"
           aria-modal="true"
           aria-label="新建 Agent"
@@ -129,6 +129,8 @@ export default function NewAgentDialog({
                 type="button"
                 className="chr-btn-reset nad-tile"
                 aria-pressed={provider === launcher.provider}
+                title={launcher.display_name}
+                aria-label={launcher.display_name}
                 disabled={loading}
                 onClick={() => setProvider(launcher.provider)}
               >

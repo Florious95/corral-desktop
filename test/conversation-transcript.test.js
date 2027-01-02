@@ -103,3 +103,34 @@ test('a host keeps at most eight conversations: the visible ones first, then in 
   assert.deepEqual(selectConversations({ visible: ['x', 's0', 's0'], open: ['s0', 's1', 's1'], eligible: both(['s0', 's1']), limit: 1 }), ['s0']);
   assert.deepEqual(selectConversations({ visible: [], open: [], eligible: new Set() }), []);
 });
+
+test('deferred skills expose no body, path or request from a preview, stale revision or evicted cache entry', () => {
+  const t = make();
+  const head = '<skill name="review" location="/s/SKILL.md">\n';
+  const raw = head + 'References are relative to /s\n正文\n</skill>\n\n核对';
+  const cut = item('s', 'k1', head + 'References are', { kind: 'user', image_count: 2, body_state: 'deferred' });
+  t.adoptInitial(page([cut, item('b', 'k2', '大', { body_state: 'deferred' })]));
+  const row = () => t.rows()[0];
+  assert.equal(t.item('s'), cut);
+  assert.deepEqual([row().text, row().skill, row().images, row().deferred], ['/skill:review', { name: 'review' }, 2, true]);
+  assert.equal(t.storeBody('s', 1, raw), true);
+  assert.deepEqual([row().text, row().skill.body, row().skill.request], ['/skill:review\n\n核对', 'References are relative to /s\n正文', '核对']);
+  const current = row();
+  assert.equal(row(), current);
+  t.applyUpdate(update(10, 11, { upserts: [{ ...cut, revision: 2 }] }));
+  assert.deepEqual([row().text, row().skill, row().deferred], ['/skill:review', { name: 'review' }, true]);
+  t.storeBody('s', 2, raw);
+  t.storeBody('b', 1, 'x'.repeat(8 << 20));
+  assert.deepEqual([row().text, row().skill, row().deferred], ['/skill:review', { name: 'review' }, true]);
+  const literal = head + 'References are relative to /s';
+  t.storeBody('s', 2, literal);
+  assert.deepEqual([row().text, row().skill], [literal, undefined], 'malformed complete content is literal');
+});
+
+test('only whole users, never observed suffixes or other rows, are projected', () => {
+  const t = make(), raw = '<skill name="abc" location="/s">\n正文\n</skill>';
+  const others = [{ kind: 'user', content_state: 'observed_suffix' }, { kind: 'assistant' }, { kind: 'tool' }, { kind: 'notice' }, { kind: 'reasoning' }];
+  t.adoptInitial(page([item('u', '0', raw, { kind: 'user' }), ...others.map((fields, i) => item('i' + i, String(i + 1), raw, fields))]));
+  assert.equal(t.rows()[0].text, '/skill:abc');
+  for (const row of t.rows().slice(1)) assert.deepEqual([row.text, row.skill], [raw, undefined]);
+});

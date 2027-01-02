@@ -5,6 +5,8 @@
  * Pages, updates and items are the host's wire objects.
  */
 
+import { parseSkillInvocation, skillPreviewName } from './skillInvocation.js';
+
 const MAX_BODY_BYTES = 8 << 20;
 const MAX_TOMBSTONES = 2048;
 const MAX_PARKED = 256;
@@ -18,12 +20,30 @@ const validItem = (item) => typeof item?.id === 'string' && item.id !== '' && Nu
 function toRow(item, body) {
   const deferred = item.body_state === 'deferred';
   const current = deferred && body?.revision === item.revision;
-  // The previous revision of a growing body is still the fullest text there is.
-  const text = body && (current || body.text.length > (item.summary || '').length) ? body.text : item.summary || '';
+  // A previous revision may still be the fullest streaming output, but never reuse an old user request.
+  const summary = item.summary || '';
+  let text = current || (item.kind !== 'user' && body?.text.length > summary.length) ? body.text : summary;
+  let skill;
+  if (item.kind === 'user' && item.content_state !== 'observed_suffix') {
+    if (current || item.body_state === 'complete') {
+      const value = parseSkillInvocation(text);
+      if (value) {
+        text = value.displayText;
+        skill = Object.freeze({ name: value.name, body: value.body, request: value.request });
+      }
+    } else {
+      const name = skillPreviewName(text);
+      if (name) {
+        text = '/skill:' + name;
+        skill = Object.freeze({ name });
+      }
+    }
+  }
   return Object.freeze({
     id: item.id,
     kind: item.kind,
     text,
+    ...(skill && { skill }),
     revision: item.revision,
     streaming: item.streaming === true,
     deferred: deferred && !current,

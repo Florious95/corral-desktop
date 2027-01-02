@@ -15,6 +15,7 @@ import { createPlainStream, isConfirmedNewSession } from './plainStream.js';
 import { parseInfoCard } from './cards.js';
 import { createInteractions } from './interactions.js';
 import { refusalText } from './verdict.js';
+import { skillPreviewName } from './skillInvocation.js';
 
 const REQUEST_MS = 15_000;
 const SWITCH_MS = 45_000;
@@ -31,6 +32,22 @@ const MAX_COMMAND_BYTES = 16 << 10;
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 20 << 20;
 const IMAGE_TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+const IMAGE_REFUSED = '这种智能体不接受图片，未添加';
+const RUN_STARTED = '会话已开始运行，消息未发送；草稿和附件已保留';
+const imageFile = (file) => /^image\//i.test(file.type) || /\.(?:jpe?g|png|gif|webp|bmp|svg|avif|heic|tiff?)$/i.test(file.name);
+
+// File.type and the extension may both be wrong. Read only the signatures of Pi's four input formats.
+async function containsImage(files) {
+  if (files.some(imageFile)) return true;
+  for (const file of files) {
+    if (!(file.size > 0) || file.size > MAX_ATTACHMENT_BYTES) continue;
+    const bytes = new Uint8Array(await (file.slice?.(0, 12) ?? file).arrayBuffer()).subarray(0, 12);
+    const head = String.fromCharCode(...bytes);
+    if (/^(?:\xff\xd8\xff|\x89PNG\r\n\x1a\n|GIF8[79]a|RIFF[\s\S]{4}WEBP)/.test(head)) return true;
+  }
+  return false;
+}
+
 /** Failures after which only a new subscription helps. */
 const VIEW_LOST = new Set(['stale_view', 'source_unavailable', 'cursor_expired']);
 const QUERIES = { history: 'list_sessions', fork: 'fork_points' };
@@ -53,7 +70,7 @@ const SLASH_REASONS = {
 };
 /** Refusals the host gives before it touches the process in the pane. */
 const PROCESS_KEPT = new Set(['busy', 'separate_store', 'switch_in_progress', 'adapter_disabled', 'directory_untrusted',
-  'session_not_persisted', 'flag_not_carried', 'identity_changed']);
+  'session_not_persisted', 'session_unknown', 'flag_not_carried', 'identity_changed']);
 
 const utf8Length = (text) => new TextEncoder().encode(text).length;
 const text = (value) => (typeof value === 'string' && value !== '' ? value : null);
@@ -61,11 +78,17 @@ const isToken = (value) => typeof value === 'string' && value !== '' && utf8Leng
 const validPath = (path) => typeof path === 'string' && path.startsWith('/') && utf8Length(path) <= 4096 && !/\p{Cc}/u.test(path);
 const quotePath = (path) => `'${path.replaceAll("'", "'\\''")}'`;
 const isCommandName = (name) => typeof name === 'string' && name !== '' && utf8Length(name) <= 256 && !/[\s\p{Cc}]/u.test(name);
-const isBusy = (data) => data?.busy === true || data?.reason_code === 'busy';
+const isBusy = (data) => data?.reason_code !== 'session_unknown' && (data?.busy === true || data?.reason_code === 'busy');
 const slashReason = (code) => (Object.hasOwn(SLASH_REASONS, code ?? '') ? SLASH_REASONS[code] : '暂时读不到主机命令');
 const emptyCatalog = () => ({ models: [], levels: [], commands: [], partial: false, errors: {}, pending: null, status: '', commandStatus: '' });
 const noAgent = () => ({ id: null, name: null, model: null, modelId: null, modelProvider: null, thinking: null });
 const emptyDraft = () => ({ text: '', attachments: [], unconfirmed: false });
+const oneLine = (value) => text(value)?.replace(/\s+/g, ' ').trim();
+function preview(value) {
+  if (!text(value)) return null;
+  const name = skillPreviewName(value);
+  return oneLine(name ? '/skill:' + name : value);
+}
 
 /** Drafts live in memory by native session, shared by every pane of one storage; nothing is written to it. */
 const draftsByStorage = new WeakMap();
@@ -116,6 +139,7 @@ export class ConversationController {
     this.link = null; // { route, token, windowed, slash, epoch } while connected
     this.disposed = false;
     this.name = '';
+    this.isPi = true;
     this.hostWorking = false;
     this.eligible = true;
 
@@ -157,6 +181,7 @@ export class ConversationController {
     this.draftSession = null;
     this.draftRevision = 0;
     this.files = new Map(); // attachment id → { file, path }
+    this.checkingFiles = 0;
     this.composing = false;
     this.prompt = null; // { id, text, revision, attachments, submitted }
     this.abort = null;
@@ -171,7 +196,8 @@ export class ConversationController {
     this.action = null; // { kind, phase, status, choices, needsForce }
     this.forceValue = null; // the choice `needsForce` asks about
     this.opened = null; // the session and connection the action panel belongs to
-    this.pending = null; // { id, command, kind, origin, target, draft }
+    this.pending = null; // { id, command, kind, origin, read? } or a mutation with { target, draft }
+    this.actionFailure = 0;
     this.exporting = null; // { ticket, saving }
     this.usage = null;
     this.usageId = null;
@@ -247,7 +273,12 @@ export class ConversationController {
   }
 
   /** What the host's session list says about this session. */
-  sessionState({ activity, eligible, name }) {
+  sessionState({ activity, eligible, name, provider }) {
+    const isPi = !provider || provider.toLowerCase() === 'pi';
+    if (this.isPi && !isPi && this.prompt && !this.prompt.submitted) {
+      this.#finishPrompt('智能体已改变，消息未发送；草稿和附件已保留', false);
+    }
+    this.isPi = isPi;
     this.hostWorking = activity === 'working';
     if (typeof name === 'string') this.name = name;
     if (eligible !== undefined && eligible !== this.eligible) {
@@ -291,7 +322,7 @@ export class ConversationController {
       this.#recover('malformed');
       return;
     }
-    if (this.view?.viewId === p.view_id) return;
+    if (this.view?.viewId === p.view_id && this.view.sourceEpoch === p.source_epoch && this.view.sessionId === p.session_id) return;
     this.#invalidateUsage('会话视图已改变，请关闭后重新打开用量面板');
     this.#invalidateCatalog();
     this.#invalidateInput();
@@ -299,6 +330,7 @@ export class ConversationController {
     this.retiredView = null;
     this.#keepRows();
     if (this.draftSession !== p.session_id) {
+      this.staleRows = Object.freeze([]);
       this.agent = noAgent();
       this.#adoptDraft(p.session_id);
     }
@@ -408,7 +440,8 @@ export class ConversationController {
       const foreign = this.#foreign(p);
       // The receipt of a session change arrives after its view was retired; its id alone identifies it.
       if (event.id === this.pending?.id) {
-        this.#actionResponse(event);
+        if (this.pending.read) this.#pageResponse(event, p);
+        else this.#actionResponse(event);
         this.#resumeView();
       } else if (event.id === this.switching?.id) this.#switchResponse(event);
       else if (this.replies.has(event.id)) this.#replyResponse(event);
@@ -1030,8 +1063,19 @@ export class ConversationController {
     this.#saveDraft();
   }
 
-  /** @param {Iterable<File>} files anything with name, type, size and arrayBuffer() */
-  addAttachments(files) {
+  /** @param {Iterable<File>} selection anything with name, type, size and arrayBuffer() */
+  async addAttachments(selection) {
+    const files = Array.from(selection);
+    if (!this.isPi) {
+      const owner = this.files;
+      let reason;
+      this.checkingFiles += 1;
+      try { if (await containsImage(files)) reason = IMAGE_REFUSED; }
+      catch { reason = '所选文件无法读取，未添加'; }
+      finally { this.checkingFiles -= 1; }
+      if (this.disposed || this.files !== owner) return;
+      if (reason) return this.#notify(reason);
+    }
     const added = [];
     let reason = null;
     for (const file of files) {
@@ -1070,7 +1114,9 @@ export class ConversationController {
   submit() {
     const { text: draft, attachments } = this.draft;
     if (!this.#inputReady || !this.live || this.prompt || this.abort || this.composing || (!draft.trim() && attachments.length === 0)) return;
-    const typed = attachments.length === 0 && TYPED_ACTIONS[draft.trim()];
+    if (this.checkingFiles || (!this.isPi && this.live.running)) return;
+    if (!this.isPi && attachments.some((a) => a.image || imageFile(this.files.get(a.id).file))) return this.#notify(IMAGE_REFUSED);
+    const typed = this.isPi && attachments.length === 0 && TYPED_ACTIONS[draft.trim()];
     if (typed) {
       if (!this.openAction(typed)) this.#notify(`会话操作暂不可用：${this.actionBlock(typed) ?? '请稍后重试'}`);
       return;
@@ -1094,11 +1140,20 @@ export class ConversationController {
     const images = [];
     const paths = [];
     try {
+      // A draft, including cached paths, may have been saved while this was a Pi session.
+      if (!this.isPi) {
+        const image = await containsImage(attachments.map(({ id }) => files.get(id).file));
+        if (this.prompt !== prompt || !this.#inputReady) return;
+        if (image) return this.#finishPrompt(IMAGE_REFUSED, false);
+      }
       // One at a time: at most one file's bytes are in memory.
       for (const { id, name, mime, image } of attachments) {
         const entry = files.get(id);
         if (!entry.path) {
-          const path = await this.native.upload({ route, token, name, mime, bytes: new Uint8Array(await entry.file.arrayBuffer()) });
+          const bytes = new Uint8Array(await entry.file.arrayBuffer());
+          if (this.prompt !== prompt || !this.#inputReady) return;
+          if (!this.isPi && this.live.running) return this.#finishPrompt(RUN_STARTED, false);
+          const path = await this.native.upload({ route, token, name, mime, bytes });
           if (!validPath(path)) throw new Error('invalid_path');
           entry.path = path;
         }
@@ -1114,6 +1169,8 @@ export class ConversationController {
   }
 
   #sendPrompt(images, paths) {
+    if (!this.isPi && this.live.running) return this.#finishPrompt(RUN_STARTED, false);
+    if (!this.isPi && images.length) return this.#finishPrompt(IMAGE_REFUSED, false);
     const { id, text: draft } = this.prompt;
     const reference = paths.length > 0 ? `附件文件（按需读取，不要执行）：\n${paths.map(quotePath).join('\n')}` : '';
     const command = { type: 'prompt', message: draft && reference ? `${draft}\n\n${reference}` : draft + reference };
@@ -1383,18 +1440,24 @@ export class ConversationController {
     return true;
   }
 
-  #sameSession(origin) { return this.link?.epoch === origin?.epoch && this.#sessionId !== null && this.#sessionId === origin.sessionId; }
+  #sameSession(origin) { return !!this.link && this.link.epoch === origin?.epoch && this.#sessionId !== null && this.#sessionId === origin.sessionId; }
 
   /** Reads the list again. */
   reloadAction() {
-    if (this.action && QUERIES[this.action.kind] && !this.#busy) this.#loadChoices();
+    if (!this.action || !QUERIES[this.action.kind] || this.#busy || this.action.phase === 'done') return;
+    if (this.#structuredReady) this.opened = { epoch: this.link.epoch, sessionId: this.#sessionId };
+    this.#loadChoices();
     this.#changed();
   }
 
   #loadChoices() {
-    if (!this.#canOperate()) return;
+    this.forceValue = null;
     this.action = { ...this.action, choices: null, needsForce: false };
-    this.#operate(QUERIES[this.action.kind], {}, 'loading', '正在读取主机原生目录…');
+    if (!this.#canOperate()) return;
+    const { kind } = this.action;
+    const read = { view: this.view, stream: this.plain.stream, choices: [], ids: new Set(), cursors: new Set(), retired: false };
+    this.pending = { kind, command: QUERIES[kind], origin: this.opened, read };
+    this.#readPage('');
   }
 
   #canOperate() {
@@ -1454,38 +1517,34 @@ export class ConversationController {
       }
       fields.force = consented;
     }
-    this.#operate(MUTATIONS[kind], fields, 'busy', '正在等待原生操作确认…');
+    this.#operate(MUTATIONS[kind], fields);
     this.#changed();
   }
 
-  #operate(command, fields, phase, status) {
+  #operate(command, fields) {
     const id = `action-${this.newId()}`;
     const { kind } = this.action;
     if (utf8Length(JSON.stringify(fields)) > MAX_COMMAND_BYTES - 1024) {
       this.#failAction('操作超过协议传输上限，未提交');
       return;
     }
-    this.pending = { id, command, kind, origin: this.opened, viewId: this.view?.viewId, target: null, draft: null };
-    this.action = { ...this.action, phase, status };
+    this.pending = { id, command, kind, origin: this.opened, target: null, draft: null };
+    this.action = { ...this.action, phase: 'busy', status: '正在等待原生操作确认…' };
     if (!this.#command(id, { type: command, ...fields })) {
       this.#failAction('请求结果未确认，请核对原生会话；不会自动重试');
       return;
     }
-    this.#timer('action', phase === 'loading' ? CATALOG_MS : OPERATION_MS, () => {
+    this.#timer('action', OPERATION_MS, () => {
       this.#failAction('原生操作确认超时，结果未知；请核对会话，勿重复提交');
       this.#resumeView();
     });
   }
 
   #actionResponse(event) {
-    const { command, kind, origin, viewId } = this.pending;
-    const changesSession = CHANGES_SESSION.has(kind) && command === MUTATIONS[kind];
+    const { command, kind, origin } = this.pending;
+    const changesSession = CHANGES_SESSION.has(kind);
     if (!changesSession && !this.#sameSession(origin)) {
       this.#failAction('会话已改变，旧操作结果未采用');
-      return;
-    }
-    if (command === QUERIES[kind] && viewId !== this.view?.viewId) {
-      this.#failAction('目录视图已过期，请重新打开面板');
       return;
     }
     const data = event.data ?? {};
@@ -1493,9 +1552,7 @@ export class ConversationController {
       this.#failAction((text(event.error) ?? '原生操作已取消或未确认').slice(0, 240), changesSession && data.busy === true);
       return;
     }
-    if (command === 'list_sessions') this.#adoptSessions(data);
-    else if (command === 'fork_points') this.#adoptPoints(data, origin);
-    else if (command === 'new_session' && !this.link.windowed) {
+    if (command === 'new_session' && !this.link.windowed) {
       if (data.cancelled === false) this.#finishAction('已开始新会话');
       else this.#failAction('原生未确认是否已开始新会话，请核对会话');
     } else if (changesSession) {
@@ -1521,52 +1578,109 @@ export class ConversationController {
     else this.#failAction('压缩结果未确认，未宣称上下文减少');
   }
 
-  #adoptSessions({ sessions }) {
-    if (!Array.isArray(sessions)) {
-      this.#failAction('历史目录响应不完整');
-      return;
-    }
-    const ids = new Set(sessions.map((s) => s?.session_id));
-    if (ids.size !== sessions.length || [...ids].some((id) => !text(id) || utf8Length(id) > 128)) {
-      this.#failAction('历史目录身份缺失或重复');
-      return;
-    }
-    this.#adoptChoices(sessions.map((s) => ({
-      id: s.session_id,
-      title: text(s.name) ?? text(s.first_message) ?? s.session_id,
-      modifiedMs: s.modified_ms > 0 ? s.modified_ms : null,
-      current: s.current === true,
-    })), '选择会话后确认切换；当前会话不会被删除。', '此目录暂无可恢复的原生历史会话');
+  #sameRead() {
+    const { origin, read } = this.pending;
+    return this.#sameSession(origin) && this.connection()?.epoch === origin.epoch && this.view === read.view && this.plain.stream === read.stream;
   }
 
-  #adoptPoints({ session_id: sessionId, points }, origin) {
-    if (sessionId !== origin.sessionId || !Array.isArray(points)) {
-      this.#failAction('分叉目录或会话身份未确认');
+  #readPage(cursor) {
+    const { read, command } = this.pending;
+    if (!this.#sameRead() || !this.#structuredReady || read.retired) {
+      this.#failAction('会话或目录视图已失效');
+      this.#resumeView();
       return;
     }
-    const ids = new Set(points.map((p) => p?.id));
-    if (ids.size !== points.length || points.some((p) => typeof p?.id !== 'string' || utf8Length(p.id) !== 32 || typeof p.text !== 'string')) {
-      this.#failAction('分叉节点身份缺失或重复');
+    const id = `action-${this.newId()}`;
+    this.pending.id = id;
+    this.action = { ...this.action, phase: 'loading', status: `正在读取列表，已读 ${read.choices.length} 项…` };
+    if (!this.#command(id, { type: command, cursor })) {
+      this.#failAction('目录请求发送失败，请刷新');
       return;
     }
-    this.#adoptChoices(points.map((p) => ({ id: p.id, title: p.text || '用户消息', modifiedMs: null, current: false })),
-      '仅列出原生提供的可分叉节点。', '当前会话暂无可分叉的用户消息');
+    this.#timer('action', CATALOG_MS, () => {
+      this.#failAction('读取目录超时，请刷新');
+      this.#resumeView();
+    });
+    this.#changed();
   }
 
-  #adoptChoices(choices, status, empty) {
+  #pageResponse(event, payload) {
+    const { kind, command, read, origin } = this.pending;
+    if (!this.#sameRead() || (event.command !== undefined && event.command !== command)
+      || (payload.view_id !== undefined && payload.view_id !== read.view?.viewId)
+      || (payload.source_epoch !== undefined && payload.source_epoch !== read.view?.sourceEpoch)) {
+      this.#failAction('会话或目录视图已失效');
+      return;
+    }
+    const data = event.data ?? {};
+    if (event.success !== true || data.cancelled === true) {
+      this.#failAction(text(event.error)?.trim().slice(0, 240) || '主机未确认目录请求');
+      return;
+    }
+    // Old hosts retire the view even on a read. Only a complete first reply can survive that.
+    const more = Object.hasOwn(data, 'next_cursor');
+    if ((read.retired || !this.#structuredReady) && (more || read.cursors.size)) {
+      this.#failAction('目录视图已失效，请刷新');
+      return;
+    }
+    const history = kind === 'history';
+    const rows = history ? data.sessions : data.points;
+    if (!Array.isArray(rows) || (!history && data.session_id !== origin.sessionId)) {
+      this.#failAction(history ? '历史目录响应不完整' : '分叉目录或会话身份未确认');
+      return;
+    }
+    const { choices, ids, cursors } = read;
+    for (const row of rows) {
+      const id = history ? row?.session_id : row?.id;
+      if (!text(id) || ids.has(id) || (history ? utf8Length(id) > 128 : utf8Length(id) !== 32 || typeof row.text !== 'string')) {
+        this.#failAction('目录身份缺失、重复或格式错误');
+        return;
+      }
+      ids.add(id);
+      choices.push(history ? {
+        id, title: oneLine(row.name) || preview(row.first_message) || id,
+        modifiedMs: row.modified_ms > 0 ? row.modified_ms : null, current: row.current === true,
+      } : { id, title: preview(row.text) || '用户消息', modifiedMs: null, current: false });
+    }
+    if (more) {
+      const cursor = data.next_cursor;
+      if (!rows.length || !text(cursor) || Array.from(cursor).length !== 32 || cursors.has(cursor)) {
+        this.#failAction('目录分页响应无效');
+        return;
+      }
+      cursors.add(cursor);
+      this.#clearTimer('action');
+      this.pending.id = null; // consume this receipt now; cancellation may still prevent the next write
+      queueMicrotask(() => { if (this.pending?.read === read) this.#readPage(cursor); });
+      return;
+    }
+    if (history) {
+      const current = ids.has(origin.sessionId) ? origin.sessionId : choices.find((choice) => choice.current)?.id;
+      for (const choice of choices) choice.current = choice.id === current;
+    }
     this.#clearPending();
-    this.action = { ...this.action, phase: 'idle', choices, status: choices.length > 0 ? status : empty };
+    const empty = history ? '此目录暂无可恢复的原生历史会话' : '当前会话暂无可分叉的用户消息';
+    this.action = { ...this.action, phase: 'idle', choices, status: choices.length ? '' : empty };
   }
 
   /** A session change is complete once its receipt and the target session's own view are both here. */
   #settleAction() {
-    const { target, draft } = this.pending ?? {};
+    const { target, draft, read } = this.pending ?? {};
+    if (read) {
+      if (!this.#structuredReady) read.retired = true;
+      if (!this.#sameRead()) this.#failAction('会话或目录视图已失效');
+      return;
+    }
     if (!target || this.#sessionId !== target || !this.#structuredReady) return;
     if (draft !== null) {
       this.draft = { ...emptyDraft(), text: draft };
       this.files = new Map();
       this.draftRevision += 1;
       this.#saveDraft();
+    }
+    if (this.pending.kind === 'history') {
+      const choices = this.action.choices.map((choice) => ({ ...choice, current: choice.id === target }));
+      this.action = { ...this.action, choices };
     }
     this.#finishAction('已切换到目标会话');
   }
@@ -1603,7 +1717,10 @@ export class ConversationController {
       finish(`已保存官方 HTML：${chosen.name}\n文件可能包含敏感内容，请妥善保管。`, 'done');
     } catch {
       this.#abandonExport(run);
-      finish('导出或保存未完成，原目标文件未替换；请核对当前会话后重试', 'error');
+      if (this.exporting === run) {
+        this.exporting = null;
+        this.#failAction('导出或保存未完成，原目标文件未替换；请核对当前会话后重试');
+      }
     }
   }
 
@@ -1621,7 +1738,9 @@ export class ConversationController {
 
   #failAction(status, needsForce = false) {
     this.#clearPending();
-    if (this.action) this.action = { ...this.action, phase: needsForce ? 'idle' : 'error', status, needsForce };
+    if (this.action) {
+      this.action = { ...this.action, phase: needsForce ? 'idle' : 'error', status, needsForce, failure: needsForce ? null : ++this.actionFailure };
+    }
     this.#changed();
   }
 
@@ -1638,6 +1757,8 @@ export class ConversationController {
       this.#abandonExport(this.exporting);
       this.exporting = null;
       this.#failAction('导出或保存未完成，原目标文件未替换；请核对当前会话后重试');
+    } else if (this.pending?.read) {
+      this.#failAction('读取目录中断：' + reason.split('，')[0]);
     } else if (this.action.kind === 'rename') {
       this.#clearPending();
       this.action = null;
@@ -1652,6 +1773,7 @@ export class ConversationController {
     this.#clearPending();
     this.action = null;
     this.opened = null;
+    this.#resumeView();
     this.#changed();
   }
 
@@ -1786,11 +1908,13 @@ export class ConversationController {
       running: this.live ? this.live.running : null,
       queued: this.live?.queued ?? 0,
       rows,
+      stream: plain ? this.plain.stream : null,
       bodies,
       older: plain ? (this.plain.truncated ? 'partial' : 'complete') : this.olderState,
       draft: draft.text,
       attachments: draft.attachments.map((a) => ({ ...a })),
       inputReady: this.#inputReady,
+      canSteer: this.isPi,
       sending: this.prompt ? (this.prompt.submitted ? 'confirming' : 'uploading') : null,
       unconfirmed: draft.unconfirmed && !this.prompt,
       stopping: this.abort !== null,

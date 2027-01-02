@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GUI, WINDOWED } from './conversation-fixture.js';
-import { chat, agentForm, R, A } from './conversation-app-fixture.js';
+import { chat, agentForm, byClass, text, R, A } from './conversation-app-fixture.js';
 import { CWD, rows, storage, uid } from './stage1-v2-wire-fixture.js';
 import * as w from '../src/lib/workspaceLayout.js';
 
@@ -96,6 +96,8 @@ test('a failure says why, keeps the form and is never turned into a terminal', a
     assert.equal(u.requests().length, 1, 'one request for a conversation is written');
     await u.result({ ok: false, ref: undefined, reason });
     assert.equal(u.toast(), words);
+    const [toast] = byClass(u.dom(), 'toast-pos');
+    assert.equal(text(toast), words, 'the failure is rendered alongside the open form');
     assert.deepEqual([u.form.open(), u.form.value('new-agent-name'), u.form.value('new-agent-args'), u.form.modes().picked, u.form.busy()], [true, '新任务', '--agent core', ['图形界面'], false], reason);
     assert.deepEqual([u.wire.of('create_agent'), u.wire.closeCount], [[], 0], `${reason}: connected, and nothing else is tried`);
     await u.submit();

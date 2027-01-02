@@ -123,3 +123,19 @@ test('at most 1500 rows are kept, the newest, and the loss is marked', () => {
   for (let i = 0; i < 1501; i++) x.say(...user(`第 ${i} 条`, i + 1));
   assert.deepEqual([x.s.rows().length, x.s.rows()[0].text, x.s.rows().at(-1).text, x.s.truncated], [1500, '第 1 条', '第 1500 条', true]);
 });
+
+test('only a user expansion projects, before clipping; a replacement clears obsolete skill fields', () => {
+  const x = stream();
+  const body = '正文'.repeat(110_000);
+  const raw = '<skill name="review" location="/s">\n' + body + '\n</skill>\n\n 看看 ';
+  x.say(user([{ type: 'text', text: raw }, { type: 'image' }])[0]);
+  const [row] = x.s.rows();
+  assert.deepEqual([row.text, row.images, row.skill.name, row.skill.request, row.skill.body.length], ['/skill:review\n\n看看', 1, 'review', '看看', 200_002]);
+  x.say(user('改成普通文字')[1]);
+  assert.equal(x.s.rows()[0].skill, undefined);
+  const literal = '<skill name="a" location="/s">\n正文\n</skill>';
+  x.say({ type: 'message_start', message: { role: 'custom', display: true, content: literal } },
+    { type: 'message_start', message: { role: 'user', content_state: 'observed_suffix', content: literal } },
+    end([{ type: 'text', text: literal }]));
+  assert.deepEqual(x.rows(), [['user', '改成普通文字'], ['notice', literal], ['user', literal], ['assistant', literal]]);
+});

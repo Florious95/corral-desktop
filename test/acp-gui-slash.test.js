@@ -140,8 +140,8 @@ test('one slash is one request; typing on filters, a new slash asks again', asyn
   assert.equal(requests(u).length, 2);
   await u.slash([command('usage', { argument_hint: '[周期]' }), command('compact', { description: '主机的同名命令' })]);
   const list = options(u);
-  assert.ok(list[0].includes('/compact') && list[1].includes('/new'), 'the two built in come first');
-  assert.equal(list.filter((x) => x.includes('/compact')).length, 1, 'and are not repeated');
+  assert.ok(list[0].includes('/usage') && list[1].includes('主机的同名命令') && !u.says('/new'), 'Codex offers the negotiated list, not Pi built-ins');
+  assert.equal(list.filter((x) => x.includes('/compact')).length, 1, 'the negotiated compact is not repeated');
   assert.ok(list.some((x) => x.includes('/usage') && x.includes('[周期]')), 'the hint follows the name');
 });
 const REF_OF = (u) => u.wire.of('conversation_subscribe')[0].ref;
@@ -171,5 +171,17 @@ test('an incomplete list and a failed one are told where the commands are', asyn
   assert.ok(u.says('列表可能不完整'));
   await u.type(''); await u.type('/');
   await u.slash([], { state: 'unsupported', completeness: 'partial', reason: 'provider_not_supported' });
-  assert.ok(u.says('这种 Agent 没有可读取的命令目录') && u.says('/compact') && u.says('/new') && !u.says('/usage'));
+  assert.ok(u.says('这种 Agent 没有可读取的命令目录') && !u.says('/compact') && !u.says('/new') && !u.says('/usage'));
+});
+
+test('Codex Enter sends typed /compact verbatim, unless the negotiated entry is terminal-only', async (t) => {
+  for (const terminal_only of [false, true]) {
+    const u = await open(t);
+    await u.type('/compact');
+    await u.slash([command('compact', { terminal_only })]);
+    await u.hit('Enter');
+    assert.deepEqual(u.sent('prompt').map((p) => p.command), terminal_only ? [] : [{ type: 'prompt', message: '/compact' }]);
+    if (terminal_only) assert.ok(u.says('此命令只能在终端中使用'));
+    assert.equal(u.sent('compact').length, 0);
+  }
 });

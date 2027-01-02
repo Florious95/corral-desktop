@@ -9,7 +9,7 @@ const SAME = { state: 'same', proof: 'environment', launcher: 'codex', version: 
 const REASONS = {
   switch_in_progress: '切换正在进行', identity_changed: 'Agent 进程已变化', session_not_persisted: '会话还没有保存', flag_not_carried: '有启动参数带不过去', adapter_disabled: '这种 Agent 还不能用图形界面',
   directory_untrusted: '这个目录还没有在终端里确认信任', environment_changed: '网络或环境设置不同', environment_unreadable: '读不到环境，无法确认一致', executable_changed: '程序文件不同',
-  entry_unresolved: '在你的 shell 里找不到这个命令', cwd_changed: '工作目录不同', session_changed: '会话不同',
+  entry_unresolved: '在你的 shell 里找不到这个命令', cwd_changed: '工作目录不同', session_changed: '会话不同', session_unknown: '无法确认当前会话',
 };
 const bare = (s) => String(s).replace(/^未切换：/, '');
 
@@ -61,6 +61,13 @@ test('a refused switch keeps the terminal, says why and is not tried another way
     await r.advance(120_000);
     assert.deepEqual([r.state().mode, r.state().pendingMode, switches(r).length], ['terminal', null, 1]);
   }
+});
+test('session_unknown refused before touching the process: no new terminal or force retry', async (t) => {
+  const r = await asking(t);
+  const { terminalRun } = r.state(), before = r.subscribes();
+  await refuse(r, { reason_code: 'session_unknown' });
+  assert.deepEqual([r.state().terminalRun, r.state().consent, switches(r), r.subscribes()], [terminalRun, null, [TO_GUI], before]);
+  assert.match(r.state().notice, /无法确认当前会话/);
 });
 test('a separate history is agreed to first; refusing writes nothing', async (t) => {
   const r = await asking(t);

@@ -170,3 +170,15 @@ test('templates are saved on this computer and inserted after the draft without 
   assert.match(u.shown(u.composer()), /^已有草稿\s*请复查这次改动$/);
   assert.deepEqual(u.sent('prompt'), []);
 });
+
+test('non-Pi slash text is ordinary input; only Pi intercepts built-ins for confirmation', async (t) => {
+  for (const [command, kind] of [['/compact', 'compact'], ['/new', 'new'], ['/clear', 'new']]) {
+    const r = await rig(t, { provider: 'codex' }).gui();
+    const message = ' ' + command + '  ';
+    await r.do((c) => { c.setDraft(message); c.submit(); });
+    assert.deepEqual([r.state().action, r.commands('prompt')[0].command], [null, { type: 'prompt', message }]);
+    await r.respond(r.commands('prompt')[0]);
+    await r.do((c) => { c.sessionState({ provider: 'Pi' }); c.setDraft(message); c.submit(); });
+    assert.deepEqual([r.state().action.kind, r.acts().length], [kind, 1]);
+  }
+});
